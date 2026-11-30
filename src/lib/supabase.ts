@@ -144,7 +144,6 @@ export type Ride = {
   booking_fee?: number | null
   status: RideStatus
   ride_category?: string | null
-  // FIX GOV: Cash + Card both allowed - was 'cash' only, broke Card UI
   payment_method?: 'cash' | 'card' | null
   payment_status?: 'awaiting_payment' | 'paid' | 'cash_due' | 'failed' | 'refunded' | null
   payment_reference?: string | null
@@ -167,7 +166,6 @@ export type Ride = {
   driver_rating?: number | null
 }
 
-// GOV CHECKLIST TYPES - for Panic + Complaints
 export type EmergencyLog = {
   id: string
   ride_id: string | null
@@ -192,19 +190,47 @@ export async function getOwnerId(fallbackId?: string | null): Promise<string | n
   return user?.id || fallbackId || null
 }
 
-// FIX: updateRide was missing / returned Ride - DriverHome + PassengerHome expect builder
-// Return Supabase query builder so callers can do:
-// await updateRide(id, { status: 'accepted' }).select('id').maybeSingle()
-// const { data } = await updateRide(id, { status: 'completed' })
 export function updateRide(rideId: string, patch: Partial<Ride> & Record<string, any>) {
   return supabase.from('rides').update(patch as any).eq('id', rideId) as any
 }
 
-// FIX: Helper for DriverHome / PassengerHome - was inline supabase.from everywhere, inconsistent
 export function getRide(rideId: string) {
   return supabase.from('rides').select('*').eq('id', rideId).single() as any
 }
 
 export function createRide(payload: Partial<Ride> & Record<string, any>) {
   return supabase.from('rides').insert(payload as any).select().single() as any
+}
+
+// ===== FIX PAYSTACK: Direct fetch helper - replaces supabase.functions.invoke() =====
+export async function startPaystackCheckout(payload: { amount: number, email: string, ride_id?: string, bundle_type?: string }) {
+  if (!url || !anonKey) throw new Error('Supabase not configured');
+  const res = await fetch(`${url}/functions/v1/start-paystack-checkout`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'apikey': anonKey,
+      'Authorization': `Bearer ${anonKey}`
+    },
+    body: JSON.stringify(payload)
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Paystack checkout failed');
+  return data as { authorization_url: string, reference: string };
+}
+
+export async function verifyPaystackPayment(reference: string) {
+  if (!url || !anonKey) throw new Error('Supabase not configured');
+  const res = await fetch(`${url}/functions/v1/verify-paystack`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'apikey': anonKey,
+      'Authorization': `Bearer ${anonKey}`
+    },
+    body: JSON.stringify({ reference })
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Verify failed');
+  return data;
 }
