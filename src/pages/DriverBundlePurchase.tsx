@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { supabase, startPaystackCheckout, type Profile } from '../lib/supabase'
+import { supabase, type Profile } from '../lib/supabase'
 
 // FIX: Blue Lite only - was orange #ff6b00, fought whole app Blue #0066FF
 const BRAND = '#0066FF'
@@ -64,13 +64,13 @@ export function DriverBundlePurchase({ profile, onBack }: { profile: Profile; on
     setLoadingBundles(true)
     try {
       const normalized = normalizeCategory(cat)
-      const { data, error } = await supabase.from('bundle_prices').select('*').eq('category', normalized).order('trips', { ascending: true })
+      const { data, error } = await supabase.from('bundle_prices').select('*').eq('category', normalized).eq('active', true).order('trips', { ascending: true })
       if (!error && data && data.length > 0) {
         const mapped: Bundle[] = (data as any[]).map((r, i) => ({
-          id: String(r.id || `bundle_${r.trips}`),
+          id: String(r.id),
           name: String(r.name || r.label || `${r.trips} trips`),
-          trips: Number(r.trips || r.trip_count || r.quantity || 0),
-          price: Number(r.price || r.amount || (r.price_cents ? r.price_cents / 100 : 0) || 0),
+          trips: Number(r.trips || 0),
+          price: Number(r.price || 0),
           saving: r.saving || `R${(Number(r.price || 0) / Math.max(1, Number(r.trips || 1))).toFixed(0)}/trip`,
           popular: i === 1 || r.popular === true || r.is_popular === true,
           category: normalized,
@@ -97,19 +97,31 @@ export function DriverBundlePurchase({ profile, onBack }: { profile: Profile; on
     const clean = new URL(window.location.href)
     clean.searchParams.delete('bundle_payment'); clean.searchParams.delete('reference')
     window.history.replaceState({}, '', clean.toString())
-    // FIX: Direct fetch to verify-bundle-payment - invoke() fails with new keys
-    const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string
-    const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string
-    void fetch(`${supabaseUrl}/functions/v1/verify-bundle-payment`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'apikey': anonKey, 'Authorization': `Bearer ${anonKey}` },
-      body: JSON.stringify({ reference })
-    }).then(r => r.json()).then(async (data) => {
-      if (!active) return
-      if (data?.paid !== true) { setIsError(true); setMsg(data?.error || 'Payment has not been confirmed. Your bundle has not been activated.'); return }
-      setMsg('Payment confirmed. Your bundle credits are now active.')
-      await loadCredits()
-    }).catch((e: any) => { setIsError(true); setMsg(e.message) })
+    // FIX: verify must use USER JWT, not anon
+    ;(async () => {
+      try {
+        const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string
+        const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string
+        const { data: { session } } = await supabase.auth.getSession()
+        const res = await fetch(`${supabaseUrl}/functions/v1/verify-bundle-payment`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'apikey': anonKey, 'Authorization': `Bearer ${session?.access_token || anonKey}` },
+          body: JSON.stringify({ reference })
+        })
+        const data = await res.json()
+        if (!active) return
+        if (data?.paid !== true && data?.status !== 'success') { 
+          setIsError(true)
+          setMsg(data?.error || 'Payment has not been confirmed. Your bundle has not been activated.')
+          return
+        }
+        setMsg('Payment confirmed. Your bundle credits are now active.')
+        await loadCredits()
+      } catch (e: any) {
+        setIsError(true)
+        setMsg(e.message)
+      }
+    })()
     return () => { active = false }
   }, [profile.id])
 
@@ -127,16 +139,19 @@ export function DriverBundlePurchase({ profile, onBack }: { profile: Profile; on
     setMsg('')
     setIsError(false)
     try {
-      // FIX: Use direct fetch helper + correct function start-paystack-checkout
-      // Sends amount + email + bundle info, not bundle_price_id
-      const email = profile.email || ''
-      const data = await startPaystackCheckout({
-        amount: bundle.price,
-        email,
-        bundle_type: normalizeCategory(selectedCategory),
-        ride_id: `bundle-${bundle.id}-${profile.id}`,
+      const { data: { session } } = await supabase.auth.getSession()
+      if (!session?.access_token) throw new Error('Please login again - session expired')
+      const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string
+      const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string
+      const res = await fetch(`${supabaseUrl}/functions/v1/start-bundle-checkout`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'apikey': anonKey, 'Authorization': `Bearer ${session.access_token}` },
+        body: JSON.stringify({ bundle_price_id: bundle.id, category: normalizeCategory(selectedCategory) })
       })
-      if (!data?.authorization_url) throw new Error((data as any)?.error || 'Paystack checkout URL was not returned')
+      const data = await res.json()
+      console.log('checkout result', res.status, data)
+      if (!res.ok) throw new Error(data.error || 'Paystack failed')
+      if (!data?.authorization_url) throw new Error(data.error || 'Paystack checkout URL was not returned')
       window.location.assign(data.authorization_url)
     } catch (e: any) {
       setIsError(true)
