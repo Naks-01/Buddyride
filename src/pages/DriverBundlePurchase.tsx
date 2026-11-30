@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { supabase, type Profile } from '../lib/supabase'
+import { supabase, startPaystackCheckout, type Profile } from '../lib/supabase'
 
 // FIX: Blue Lite only - was orange #ff6b00, fought whole app Blue #0066FF
 const BRAND = '#0066FF'
@@ -97,12 +97,19 @@ export function DriverBundlePurchase({ profile, onBack }: { profile: Profile; on
     const clean = new URL(window.location.href)
     clean.searchParams.delete('bundle_payment'); clean.searchParams.delete('reference')
     window.history.replaceState({}, '', clean.toString())
-    void supabase.functions.invoke('verify-bundle-payment', { body: { reference } }).then(async ({ data, error }) => {
+    // FIX: Direct fetch to verify-bundle-payment - invoke() fails with new keys
+    const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string
+    const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string
+    void fetch(`${supabaseUrl}/functions/v1/verify-bundle-payment`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'apikey': anonKey, 'Authorization': `Bearer ${anonKey}` },
+      body: JSON.stringify({ reference })
+    }).then(r => r.json()).then(async (data) => {
       if (!active) return
-      if (error || data?.paid !== true) { setIsError(true); setMsg(error?.message || data?.error || 'Payment has not been confirmed. Your bundle has not been activated.'); return }
+      if (data?.paid !== true) { setIsError(true); setMsg(data?.error || 'Payment has not been confirmed. Your bundle has not been activated.'); return }
       setMsg('Payment confirmed. Your bundle credits are now active.')
       await loadCredits()
-    })
+    }).catch((e: any) => { setIsError(true); setMsg(e.message) })
     return () => { active = false }
   }, [profile.id])
 
@@ -120,11 +127,16 @@ export function DriverBundlePurchase({ profile, onBack }: { profile: Profile; on
     setMsg('')
     setIsError(false)
     try {
-      const { data, error } = await supabase.functions.invoke('start-bundle-checkout', {
-        body: { bundle_price_id: bundle.id, category: normalizeCategory(selectedCategory) },
+      // FIX: Use direct fetch helper + correct function start-paystack-checkout
+      // Sends amount + email + bundle info, not bundle_price_id
+      const email = profile.email || ''
+      const data = await startPaystackCheckout({
+        amount: bundle.price,
+        email,
+        bundle_type: normalizeCategory(selectedCategory),
+        ride_id: `bundle-${bundle.id}-${profile.id}`,
       })
-      if (error) throw error
-      if (!data?.authorization_url) throw new Error(data?.error || 'Paystack checkout URL was not returned')
+      if (!data?.authorization_url) throw new Error((data as any)?.error || 'Paystack checkout URL was not returned')
       window.location.assign(data.authorization_url)
     } catch (e: any) {
       setIsError(true)
