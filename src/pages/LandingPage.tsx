@@ -42,83 +42,129 @@ export default function LandingPage({ onLogin, onDriverLogin }: { onLogin: () =>
   }
 
   return (
-    <div style={{ background: "white", minHeight: "100dvh", display: "flex", flexDirection: "column", fontFamily: "Inter, sans-serif", overflowY: "auto", WebkitOverflowScrolling: "touch" }}>
-      <div style={{ background: "white", padding: 24, display: "flex", flexDirection: "column", alignItems: "center", borderBottom: "1px solid #eee" }}>
+    <div className="landing-page">
+      <header className="landing-header">
         {!logoFailed ? (
-          <img src={logoCandidates[logoIndex]} alt="BuddyRide" style={{ width: 110, height: 110, objectFit: "contain" }} onError={() => setLogoIndex(i => i + 1)} />
+          <img src={logoCandidates[logoIndex]} alt="" className="landing-logo" onError={() => setLogoIndex(i => i + 1)} />
         ) : (
-          <div style={{ width: 110, height: 110, display: 'grid', placeItems: 'center', fontSize: 48, background: BLUE_LIGHT, borderRadius: 20 }}>🚗</div>
+          <div className="landing-logo-fallback" aria-hidden="true">🚗</div>
         )}
-        <div style={{ fontWeight: 900, fontSize: 28, marginTop: 8 }}>
-          <span style={{ color: BLUE_DARK }}>Buddy</span><span style={{ color: BLUE }}>Ride</span>
+        <div className="landing-brand">
+          <div className="landing-wordmark"><span>Buddy</span><strong>Ride</strong></div>
+          <div className="landing-tagline">Your community connection</div>
         </div>
-        <div style={{ fontSize: 11, color: BLUE, letterSpacing: 2, fontWeight: 700 }}>Your Community Connection</div>
-      </div>
+        <div className="landing-location"><span aria-hidden="true">●</span> Limpopo, South Africa</div>
+      </header>
 
-      <div style={{ background: BLUE_LIGHT, padding: "24px 16px", textAlign: "center" }}>
-        <h1 style={{ fontWeight: 900, fontSize: 26, lineHeight: 1.15, color: "#182230", margin: "0 auto", maxWidth: 800 }}>
-          We are restoring e-hailing services to normal<br />and ending driver exploitation.
-        </h1>
-        <p style={{ maxWidth: 700, margin: "12px auto 0", color: "#475467", fontSize: 15 }}>
-          BuddyRide is a South African e-hailing platform based in Limpopo. We connect passengers with verified local drivers. Drivers keep {driverKeeps}% of every trip — no commission, ever.
-        </p>
-        <p style={{ maxWidth: 700, margin: "8px auto 0", color: "#475467", fontSize: 13, fontWeight: 600 }}>
-          ✅ Verified Drivers Only • Selfie + SA ID Required • No Bypass • 🎫 Drivers buy trip bundles to go online • 🚨 SOS + Panic + Share Trip on every ride
-        </p>
-      </div>
+      <section className="landing-hero">
+        <div className="landing-hero-inner">
+          <div className="landing-hero-copy">
+            <div className="landing-eyebrow"><span aria-hidden="true">✦</span> LOCAL RIDES, MADE FOR LIMPOPO</div>
+            <h1>Your next ride is closer than you think.</h1>
+            <p className="landing-hero-description">
+              Book a verified local driver in Polokwane, Seshego and Mankweng. Get where you need to go with a familiar, community-focused service.
+            </p>
+            <div className="landing-hero-actions">
+              <button onClick={handlePassengerClick} className="landing-cta landing-cta-primary">Book a ride <span aria-hidden="true">→</span></button>
+              <button onClick={handleDriverClick} className="landing-cta landing-cta-secondary">Drive with us</button>
+            </div>
+            <div className="landing-trust-row" aria-label="BuddyRide features">
+              <span><b aria-hidden="true">✓</b> Verified drivers</span>
+              <span><b aria-hidden="true">✓</b> Cash or card</span>
+              <span><b aria-hidden="true">✓</b> Drivers keep {driverKeeps}%</span>
+            </div>
+          </div>
 
-      <div style={{ display: "flex", flexWrap: "wrap" }}>
-        <div style={{ background: BLUE, flex: "1 1 320px", padding: 32, color: "white" }}>
-          <h2 style={{ fontWeight: 900, fontSize: 26, color: "white" }}>Passenger<br />Need a ride?</h2>
-          <div style={{ marginTop: 16, background: "white", borderRadius: 12, padding: 12, color: BLUE_DARK, textAlign: "center", fontWeight: 800 }}>Limpopo 📍</div>
-          <button onClick={handlePassengerClick} style={{ marginTop: 20, width: "100%", background: "#fff", color: BLUE, padding: 14, borderRadius: 999, fontWeight: 800, border: "none", cursor: "pointer" }}>Request Buddy</button>
-          <p style={{ marginTop: 12, fontSize: 13, color: "white" }}>Safe, affordable rides in Polokwane, Mankweng &amp; Seshego. Pay Cash or Card. Drivers keep 100% of the fare. Receipt on every trip.</p>
+          <div className="landing-map-card" aria-label="BuddyRide serves Polokwane, Seshego and Mankweng">
+            <div className="landing-map-heading">
+              <span className="landing-map-pin" aria-hidden="true">⌖</span>
+              <div><strong>Good to go, locally.</strong><small>Rides around your community</small></div>
+            </div>
+            <svg className="landing-map-art" viewBox="0 0 520 300" role="img" aria-label="Illustrated route connecting local Limpopo neighbourhoods">
+              <path className="landing-map-road" d="M-20 82 C65 105 85 43 170 61 S284 119 361 76 464 27 540 55" />
+              <path className="landing-map-road" d="M-18 205 C49 176 112 239 174 211 S281 153 353 198 447 258 538 220" />
+              <path className="landing-map-road landing-map-road-light" d="M92 -18 C117 44 131 103 107 160 S93 247 128 318" />
+              <path className="landing-map-road landing-map-road-light" d="M319 -15 C285 45 300 102 328 151 S355 239 327 315" />
+              <path className="landing-map-route" d="M130 218 C173 185 190 124 250 129 S319 172 374 107" />
+              <circle className="landing-map-stop" cx="130" cy="218" r="10" />
+              <circle className="landing-map-stop landing-map-stop-end" cx="374" cy="107" r="10" />
+              <g className="landing-map-car" transform="translate(238 112)">
+                <rect x="0" y="0" width="46" height="34" rx="12" />
+                <path d="M10 19h26l-4-9H15z" />
+                <circle cx="12" cy="32" r="4" /><circle cx="34" cy="32" r="4" />
+              </g>
+            </svg>
+            <div className="landing-map-places">
+              <span>Polokwane</span><span>Seshego</span><span>Mankweng</span>
+            </div>
+          </div>
         </div>
-        <div style={{ background: BLUE_NAVY, flex: "1 1 320px", padding: 32, color: "white" }}>
-          <div style={{ color: BLUE, fontWeight: 900, fontSize: 26 }}>Driver</div>
-          <h2 style={{ fontWeight: 900, fontSize: 30, color: "white" }}>Want to earn?<br /><span style={{ color: BLUE }}>Keep {driverKeeps}%</span></h2>
-          <p style={{ marginTop: 10, color: "white" }}>You pocket {driverKeeps}% of every ride<br /><span style={{ color: "#B2CCFF", fontSize: 13 }}>BuddyRide earns from driver bundle purchases — buy an active bundle to accept trips. 1 credit = 1 ride under 100km; 2 credits = 100km or longer. Each bundle expires after its listed validity period.</span></p>
-          <button onClick={handleDriverClick} style={{ marginTop: 20, width: "100%", background: BLUE, color: "white", padding: 14, borderRadius: 999, fontWeight: 900, border: "none", cursor: "pointer" }}>Start Driving Today</button>
-        </div>
-      </div>
+      </section>
 
-      <div style={{ padding: "40px 20px", background: "white", textAlign: "center" }}>
-        <h2 style={{ fontWeight: 900, fontSize: 24, color: "#182230" }}>How BuddyRide Works</h2>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 20, justifyContent: "center", marginTop: 24, maxWidth: 900, marginLeft: "auto", marginRight: "auto" }}>
-          <div style={{ flex: "1 1 200px", padding: 16 }}>
-            <div style={{ fontSize: 36 }}>📍</div>
-            <h3 style={{ color: "#182230", fontWeight: 800, margin: "10px 0 6px" }}>1. Request</h3>
-            <p style={{ fontSize: 14, color: "#667085" }}>Enter pickup &amp; destination in Limpopo</p>
+      <section className="landing-choices" aria-label="Choose your BuddyRide journey">
+        <div className="landing-choice landing-choice-passenger">
+          <div className="landing-choice-icon" aria-hidden="true">↗</div>
+          <div className="landing-choice-copy">
+            <span className="landing-choice-kicker">FOR PASSENGERS</span>
+            <h2>Going somewhere?</h2>
+            <p>Request a ride with a verified local driver. Pay cash or card and get a receipt for your trip.</p>
           </div>
-          <div style={{ flex: "1 1 200px", padding: 16 }}>
-            <div style={{ fontSize: 36 }}>🚗</div>
-            <h3 style={{ color: "#182230", fontWeight: 800, margin: "10px 0 6px" }}>2. Get Matched</h3>
-            <p style={{ fontSize: 14, color: "#667085" }}>Verified driver accepts in seconds</p>
+          <button onClick={handlePassengerClick} className="landing-choice-button">Request a ride <span aria-hidden="true">→</span></button>
+        </div>
+        <div className="landing-choice landing-choice-driver">
+          <div className="landing-choice-icon" aria-hidden="true">↗</div>
+          <div className="landing-choice-copy">
+            <span className="landing-choice-kicker">FOR DRIVERS</span>
+            <h2>Earn on your terms.</h2>
+            <p>Keep {driverKeeps}% of every fare. Choose a trip bundle when you’re ready to go online.</p>
           </div>
-          <div style={{ flex: "1 1 200px", padding: 16 }}>
-            <div style={{ fontSize: 36 }}>💳</div>
-            <h3 style={{ color: "#182230", fontWeight: 800, margin: "10px 0 6px" }}>3. Pay Cash or Card</h3>
-            <p style={{ fontSize: 14, color: "#667085" }}>Pay Cash or Card. Drivers keep 100% of the fare. Receipt auto-sent.</p>
+          <button onClick={handleDriverClick} className="landing-choice-button">Drive with BuddyRide <span aria-hidden="true">→</span></button>
+        </div>
+      </section>
+
+      <section className="landing-how">
+        <h2>Easy rides, in four simple steps</h2>
+        <p className="landing-section-intro">From choosing your destination to arriving safely, BuddyRide keeps it straightforward.</p>
+        <div className="landing-steps">
+          <div className="landing-step">
+            <div className="landing-step-icon" aria-hidden="true">⌖</div>
+            <h3>1. Request</h3>
+            <p>Enter your pickup and destination in Limpopo.</p>
           </div>
-          <div style={{ flex: "1 1 200px", padding: 16 }}>
-            <div style={{ fontSize: 36 }}>🛡️</div>
-            <h3 style={{ color: "#182230", fontWeight: 800, margin: "10px 0 6px" }}>4. Verified + Safe</h3>
-            <p style={{ fontSize: 14, color: "#667085" }}>Selfie + SA ID checked by Admin. SOS, Panic, Share Trip &amp; Report on every ride.</p>
+          <div className="landing-step">
+            <div className="landing-step-icon" aria-hidden="true">↗</div>
+            <h3>2. Get matched</h3>
+            <p>A nearby verified driver can accept your ride.</p>
+          </div>
+          <div className="landing-step">
+            <div className="landing-step-icon" aria-hidden="true">R</div>
+            <h3>3. Pay your way</h3>
+            <p>Pay cash or card and receive a trip receipt.</p>
+          </div>
+          <div className="landing-step">
+            <div className="landing-step-icon" aria-hidden="true">✓</div>
+            <h3>4. Ride with confidence</h3>
+            <p>Use in-ride safety tools, including SOS and trip sharing.</p>
           </div>
         </div>
-        <div style={{ marginTop: 24, background: '#14532d', color: 'white', padding: '16px', borderRadius: '12px', maxWidth: 700, marginLeft: 'auto', marginRight: 'auto' }}>
-          <strong>🎫 For Drivers: How Bundles Work</strong>
-          <p style={{ fontSize: 13, margin: '8px 0 0', lineHeight: 1.6 }}>Purchase an active trip bundle through secure Paystack checkout to unlock trip acceptance. The required credits depend on the verified trip distance. You keep 100% of every fare. <strong>Each bundle expires after its listed validity period — use credits before they expire.</strong></p>
+        <div className="landing-bundle-note">
+          <div className="landing-bundle-icon" aria-hidden="true">↗</div>
+          <div>
+            <strong>Driving with BuddyRide?</strong>
+            <p>Keep 100% of your trip fares. An active trip bundle is needed to accept rides; bundle options and expiry are shown before checkout.</p>
+          </div>
+          <button onClick={handleDriverClick}>Explore driving <span aria-hidden="true">→</span></button>
         </div>
-        <div style={{ marginTop: 16, background: BLUE_LIGHT, padding: '14px', borderRadius: '12px', maxWidth: 700, marginLeft: 'auto', marginRight: 'auto', fontSize: 12, color: '#182230', lineHeight: 1.6 }}>
-          <strong>POPIA &amp; Safety:</strong> Trip data kept 6 months only. You can request / delete your data via Support. Every ride has SOS, Panic Button, Share Trip, Report &amp; Receipt.
+        <div className="landing-safety-note">
+          <strong>Safety and privacy</strong>
+          <span>Verified drivers, in-ride safety tools, and clear information about your trip data.</span>
         </div>
-        <div style={{ marginTop: 24, display: 'flex', gap: 10, justifyContent: 'center', flexWrap: 'wrap' }}>
-          <button onClick={handlePassengerClick} style={{ background: BLUE, color: 'white', border: 'none', padding: '12px 24px', borderRadius: 999, fontWeight: 800, cursor: 'pointer' }}>Book a Ride →</button>
-          <button onClick={handleDriverClick} style={{ background: 'white', color: BLUE_DARK, border: `2px solid ${BLUE}`, padding: '12px 24px', borderRadius: 999, fontWeight: 800, cursor: 'pointer' }}>Become a Driver →</button>
-          <button onClick={openWhatsApp} style={{ background: '#25D366', color: 'white', border: 'none', padding: '12px 24px', borderRadius: 999, fontWeight: 800, cursor: 'pointer' }}>WhatsApp Support</button>
+        <div className="landing-final-actions">
+          <button onClick={handlePassengerClick} className="landing-final-primary">Book a ride <span aria-hidden="true">→</span></button>
+          <button onClick={handleDriverClick} className="landing-final-secondary">Become a driver</button>
+          <button onClick={openWhatsApp} className="landing-final-support">WhatsApp support</button>
         </div>
-      </div>
+      </section>
 
       <div style={{ background: BLUE_NAVY, color: "white", padding: "32px 20px" }}>
         <div style={{ maxWidth: 1000, margin: "0 auto", display: "flex", flexWrap: "wrap", gap: 30, justifyContent: "space-between" }}>
