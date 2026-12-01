@@ -3,7 +3,7 @@ import * as tt from '@tomtom-international/web-sdk-maps'
 import '@tomtom-international/web-sdk-maps/dist/maps.css'
 import { getTomTomRoute as getRoute } from '../lib/tomtom'
 import { createRealtimeChannel } from '../lib/realtime'
-import { supabase, type Profile, type Ride } from '../lib/supabase'
+import { supabase, RIDE_SELECT_COLUMNS, type Profile, type Ride } from '../lib/supabase'
 
 const PASSENGER_WAIT_SECONDS = 5 * 60
 type RouteData = Awaited<ReturnType<typeof getRoute>>
@@ -72,7 +72,7 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
 
   useEffect(() => {
     let active = true; setRideLoading(true)
-    supabase.from('rides').select('*').eq('id', rideId).eq('driver_id', effectiveId).single().then(({ data, error }) => {
+    supabase.from('rides').select(RIDE_SELECT_COLUMNS).eq('id', rideId).eq('driver_id', effectiveId).single().then(({ data, error }) => {
       if (!active) return
       if (error || !data) setRideError(error?.message || 'Ride not assigned to you')
       else {
@@ -210,7 +210,7 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
       }
       const payload: any = { status }
       if (status === 'arrived') payload.arrived_at = new Date().toISOString()
-      const { data, error } = await supabase.from('rides').update(payload).eq('id', ride.id).eq('driver_id', effectiveId).select('*').maybeSingle()
+      const { data, error } = await supabase.from('rides').update(payload).eq('id', ride.id).eq('driver_id', effectiveId).select(RIDE_SELECT_COLUMNS).maybeSingle()
       if (error) throw error
       if (!data) throw new Error('Ride changed - refresh and try again')
       setRide(data as Ride)

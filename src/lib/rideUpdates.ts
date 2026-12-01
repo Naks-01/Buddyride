@@ -1,4 +1,4 @@
-import { supabase, type Ride } from './supabase'
+import { supabase, RIDE_SELECT_COLUMNS, type Ride } from './supabase'
 
 type RideUpdate = Partial<Pick<
   Ride,
@@ -36,7 +36,7 @@ export async function updateRide(rideId: string, values: RideUpdate) {
   if (values.status === 'accepted' && !values.accepted_at) withTimestamps.accepted_at = new Date().toISOString()
   if (values.status === 'cancelled' && !values.cancelled_at) withTimestamps.cancelled_at = new Date().toISOString()
 
-  const { data, error } = await supabase.from('rides').update(withTimestamps as any).eq('id', rideId).select().single()
+  const { data, error } = await supabase.from('rides').update(withTimestamps as any).eq('id', rideId).select(RIDE_SELECT_COLUMNS).single()
 
   // FIX: Return data + throw on error - was returning raw query, caller couldn't tell if ride was already taken
   if (error) throw new Error(error.message)
@@ -51,7 +51,7 @@ export async function acceptRideAtomic(rideId: string, driverId: string) {
     .update({ driver_id: driverId, status: 'accepted', accepted_at: new Date().toISOString(), offered_driver_id: null, offer_expires_at: null } as any)
     .eq('id', rideId)
     .in('status', ['requested', 'offered'])
-    .select().single()
+    .select(RIDE_SELECT_COLUMNS).single()
   if (error || !data) throw new Error('Ride already taken by another driver')
   return data as Ride
 }

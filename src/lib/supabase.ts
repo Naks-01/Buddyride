@@ -171,6 +171,8 @@ export type Ride = {
   driver_rating?: number | null
 }
 
+export const RIDE_SELECT_COLUMNS = 'id,passenger_id,fare_quote_id,driver_id,pickup_address,dropoff_address,pickup_lat,pickup_lng,dropoff_lat,dropoff_lng,distance_km,duration_min,fare,booking_fee,total_fare,driver_earnings,buddyride_commission,offer_expires_at,offered_driver_id,tried_driver_ids,payment_method,payment_status,payment_reference,ride_category,cancelled_by,cancel_reason,driver_lat,driver_lng,driver_rating,status,created_at,accepted_at,started_at,completed_at,cancelled_at'
+
 export type EmergencyLog = {
   id: string
   ride_id: string | null
@@ -200,11 +202,11 @@ export function updateRide(rideId: string, patch: Partial<Ride> & Record<string,
 }
 
 export function getRide(rideId: string) {
-  return supabase.from('rides').select('*').eq('id', rideId).single() as any
+  return supabase.from('rides').select(RIDE_SELECT_COLUMNS).eq('id', rideId).single() as any
 }
 
 export function createRide(payload: Partial<Ride> & Record<string, any>) {
-  return supabase.from('rides').insert(payload as any).select().single() as any
+  return supabase.from('rides').insert(payload as any).select(RIDE_SELECT_COLUMNS).single() as any
 }
 
 // ===== FIX PAYSTACK: Direct fetch helper - replaces supabase.functions.invoke() =====

@@ -52,10 +52,45 @@ export function useDriverLocation(driverId: string, isOnline: boolean, hasRide: 
     if (statusResult.error) console.warn('[useDriverLocation] live status upload failed', statusResult.error.message)
   }, [])
 
+  const requestLocation = useCallback(() => {
+    if (!window.isSecureContext) {
+      setGpsError('Location access requires a secure (HTTPS) connection.')
+      return
+    }
+    if (!navigator.geolocation) {
+      setGpsError('Location is not available in this browser.')
+      return
+    }
+
+    navigator.geolocation.getCurrentPosition(position => {
+      const { longitude, latitude, accuracy: gpsAccuracy } = position.coords
+      if (!isValidCoordinates(longitude, latitude)) {
+        setGpsError('GPS returned an invalid location. Waiting for a valid fix.')
+        return
+      }
+      const nextLocation: [number, number] = [longitude, latitude]
+      setPermission('granted')
+      setAccuracy(gpsAccuracy ?? null)
+      setGpsError(gpsAccuracy != null && gpsAccuracy > 100
+        ? `GPS accuracy is about ±${Math.round(gpsAccuracy)}m. The map is active; waiting for a more precise fix.`
+        : '')
+      setLocation(nextLocation)
+      lastLoc.current = nextLocation
+      void upload(longitude, latitude)
+    }, error => {
+      if (error.code === error.PERMISSION_DENIED) setPermission('denied')
+      setGpsError(error.message || 'Could not get location')
+    }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 })
+  }, [upload])
+
   useEffect(() => {
     let active = true
     let cancelled = false
     const start = async () => {
+      if (!window.isSecureContext) {
+        setGpsError('Location access requires a secure (HTTPS) connection.')
+        return
+      }
       try {
         const perm = await Geolocation.requestPermissions()
         if (!active) return
@@ -120,6 +155,6 @@ export function useDriverLocation(driverId: string, isOnline: boolean, hasRide: 
     })
   }, [isOnline, driverId])
 
-  return { location, lastLoc, gpsError, accuracy, permission }
+  return { location, lastLoc, gpsError, accuracy, permission, requestLocation }
 }
 export default useDriverLocation

@@ -7,7 +7,7 @@ import { getTomTomRoute, reverseTomTom } from '../lib/tomtom'
 import { getSavedPlaces, addSavedPlace, deleteSavedPlace, type SavedPlace } from '../lib/savedPlaces'
 import { useDriverLiveLocation } from '../lib/useDriverLiveLocation'
 import { createRealtimeChannel } from '../lib/realtime'
-import { supabase, type Profile, type Ride } from '../lib/supabase'
+import { supabase, RIDE_SELECT_COLUMNS, type Profile, type Ride } from '../lib/supabase'
 import { playSound } from '../lib/sounds'
 import { encodeRoutePolyline, getRemainingRouteMetrics, parseRouteCoordinates } from '../lib/routePolyline'
 
@@ -249,9 +249,9 @@ export function PassengerHome({ profile }: { profile: Profile }) {
     async function loadActiveRide() {
       const { data: { user } } = await supabase.auth.getUser(); const effectiveId = user?.id || profile.id
       try { await supabase.from('rides').update({ status: 'cancelled', cancel_reason: 'Auto-cancelled stale awaiting_payment on open', cancelled_at: new Date().toISOString(), cancelled_by: 'passenger' } as any).eq('passenger_id', effectiveId).eq('status', 'awaiting_payment').lt('created_at', new Date(Date.now() - 10 * 60 * 1000).toISOString()) } catch {}
-      const { data: activeRide, error: activeRideError } = await supabase.from('rides').select('*').eq('passenger_id', effectiveId).in('status', ['searching', 'driver_assigned', 'accepted', 'arrived', 'picked_up', 'en_route', 'in_progress', 'on_trip', 'driving_to_destination'] as any).order('created_at', { ascending: false }).limit(1).maybeSingle()
+      const { data: activeRide, error: activeRideError } = await supabase.from('rides').select(RIDE_SELECT_COLUMNS).eq('passenger_id', effectiveId).in('status', ['searching', 'driver_assigned', 'accepted', 'arrived', 'picked_up', 'en_route', 'in_progress', 'on_trip', 'driving_to_destination'] as any).order('created_at', { ascending: false }).limit(1).maybeSingle()
       if (activeRideError) { if (active) setRideError('Could not restore your active ride: ' + errMsg(activeRideError)); return }
-      const { data: completedRideData, error: completedRideError } = activeRide ? { data: null, error: null } as any : await supabase.from('rides').select('*').eq('passenger_id', effectiveId).eq('status', 'completed').order('created_at', { ascending: false }).limit(1).maybeSingle()
+      const { data: completedRideData, error: completedRideError } = activeRide ? { data: null, error: null } as any : await supabase.from('rides').select(RIDE_SELECT_COLUMNS).eq('passenger_id', effectiveId).eq('status', 'completed').order('created_at', { ascending: false }).limit(1).maybeSingle()
       if (completedRideError) { if (active) setRideError('Could not restore your pending rating: ' + errMsg(completedRideError)); return }
       const data = activeRide || completedRideData
       if (active && data) { prevStatusRef.current = data.status; if (data.status === 'completed') { const alreadyRated = (data as any).passenger_rating != null || (data as any).rating != null; if (alreadyRated) return; handleRideCompleted(data as Ride) } else { setRide(data as Ride); setSheetSnap(data.status === 'completed' ? 90 : 50) } }
@@ -382,7 +382,7 @@ export function PassengerHome({ profile }: { profile: Profile }) {
       const finalFare = Number(quote.total_fare || quote.fare)
       setDistance(Number(quote.distance_km)); setDuration(Number(quote.duration_min)); setPrice(finalFare)
       setRoute(roadRoute || (routeGeometry ? { geometry: routeGeometry } : undefined))
-      const { data, error } = await supabase.from('rides').insert({ passenger_id: effectiveId, pickup_lat: pCoords[1], pickup_lng: pCoords[0], pickup_address: cleanAddress(pickup), dropoff_lat: dCoords[1], dropoff_lng: dCoords[0], dropoff_address: cleanAddress(dropoff), status: 'searching', fare_quote_id: quote.quote_id, fare: finalFare, fare_amount: finalFare, distance_km: Number(quote.distance_km), distance_meters: routeDistanceMeters, duration_min: Number(quote.duration_min), duration_seconds: routeDurationSeconds, route_polyline: savedRoutePolyline, payment_method: paymentMethod, ride_category: normalizedCat, ride_type: normalizedCat, } as any).select().single()
+      const { data, error } = await supabase.from('rides').insert({ passenger_id: effectiveId, pickup_lat: pCoords[1], pickup_lng: pCoords[0], pickup_address: cleanAddress(pickup), dropoff_lat: dCoords[1], dropoff_lng: dCoords[0], dropoff_address: cleanAddress(dropoff), status: 'searching', fare_quote_id: quote.quote_id, fare: finalFare, fare_amount: finalFare, distance_km: Number(quote.distance_km), distance_meters: routeDistanceMeters, duration_min: Number(quote.duration_min), duration_seconds: routeDurationSeconds, route_polyline: savedRoutePolyline, payment_method: paymentMethod, ride_category: normalizedCat, ride_type: normalizedCat, } as any).select(RIDE_SELECT_COLUMNS).single()
       if (error) throw error
       if (!data) throw new Error('The ride request was not returned. Please try again.')
       console.log('Inserted ride id', data.id)

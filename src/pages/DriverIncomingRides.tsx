@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { supabase } from '../lib/supabase'
+import { supabase, RIDE_SELECT_COLUMNS } from '../lib/supabase'
 
 type RideRequest = {
   id: string, ride_id: string, driver_id: string, status: string,
@@ -48,7 +48,7 @@ export function DriverIncomingRides({ driverId, onBack }: { driverId: string, on
       // FIX: Only active + not expired - was counting expired bundles
       const { data: bundles } = await supabase.from('driver_bundles').select('trips_remaining').eq('driver_id', driverId).eq('status', 'active').gt('trips_remaining', 0).gt('expires_at', new Date().toISOString())
       if (bundles) setTripsLeft(bundles.reduce((s: number, b: any) => s + (b.trips_remaining || 0), 0))
-      const { data, error } = await supabase.from('ride_requests').select('*, rides(*)').eq('driver_id', driverId).eq('status', 'pending').gt('expires_at', new Date().toISOString()).order('created_at', { ascending: false })
+      const { data, error } = await supabase.from('ride_requests').select('id,ride_id,driver_id,status,expires_at,created_at,rides(id,passenger_id,driver_id,status,pickup_address,dropoff_address,pickup_lat,pickup_lng,dropoff_lat,dropoff_lng,fare,created_at,ride_category,distance_km)').eq('driver_id', driverId).eq('status', 'pending').gt('expires_at', new Date().toISOString()).order('created_at', { ascending: false })
       if (!error && data) setRequests(data as any)
       setLoading(false)
     }
@@ -57,7 +57,7 @@ export function DriverIncomingRides({ driverId, onBack }: { driverId: string, on
       .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'ride_requests', filter: `driver_id=eq.${driverId}` }, payload => {
         const newReq = payload.new as any
         if (newReq.status !== 'pending') return
-        void supabase.from('rides').select('*').eq('id', newReq.ride_id).single().then(({ data: ride }) => {
+        void supabase.from('rides').select(RIDE_SELECT_COLUMNS).eq('id', newReq.ride_id).single().then(({ data: ride }) => {
           setRequests(prev => prev.some(r => r.id === newReq.id) ? prev : [{ ...newReq, rides: ride }, ...prev])
           if ('vibrate' in navigator) navigator.vibrate(200)
         })

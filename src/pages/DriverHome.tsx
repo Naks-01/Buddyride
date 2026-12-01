@@ -5,7 +5,7 @@ import { RideChat } from '../components/RideChat'
 import { getTomTomRoute as getRoute } from '../lib/tomtom'
 import { createRealtimeChannel } from '../lib/realtime'
 import { updateRide } from '../lib/rideUpdates'
-import { supabase, type Profile, type Ride } from '../lib/supabase'
+import { supabase, RIDE_SELECT_COLUMNS, type Profile, type Ride } from '../lib/supabase'
 import { useDriverLocation } from '../hooks/useDriverLocation'
 import { useBundle } from '../hooks/useBundle'
 import { useVehicleCheck } from '../hooks/useVehicleCheck'
@@ -115,7 +115,7 @@ export function DriverHome({ profile }: { profile: Profile }) {
   const { bundleCredits, bundleCount, reloadBundle, loading: bundleLoading } = useBundle(profile.id)
   const { missingFields, missingLabels, vehicleOk, reloadVehicle, vehicle } = useVehicleCheck(profile.id) as any
   const { docsOk: docsOkHook, verified: verifiedHook } = useDocsCheck(profile.id) as any
-  const { location: gpsLoc, lastLoc, accuracy: gpsAccuracy } = useDriverLocation(profile.id, isOnline, !!ride)
+  const { location: gpsLoc, lastLoc, accuracy: gpsAccuracy, gpsError, requestLocation } = useDriverLocation(profile.id, isOnline, !!ride)
   const location = gpsLoc && gpsLoc[0] !== 0 && gpsLoc[1] !== 0 ? gpsLoc : lastLoc.current
   const driverApproved = profile.role === 'driver' && profile.is_verified === true && profile.verification_status === 'approved' && profile.is_banned !== true
   const hasGpsFix = Boolean(location && Number.isFinite(location[0]) && Number.isFinite(location[1])
@@ -354,7 +354,7 @@ export function DriverHome({ profile }: { profile: Profile }) {
         if (String(error.message || '').includes('NO_CREDITS')) { go('/driver/bundle'); return }
         throw error
       }
-      const { data, error: rideError } = await supabase.from('rides').select('*').eq('id', id).single()
+      const { data, error: rideError } = await supabase.from('rides').select(RIDE_SELECT_COLUMNS).eq('id', id).single()
       if (rideError) throw rideError
       if (!data) throw new Error('The accepted ride could not be loaded.')
       setRide(data as Ride)
@@ -414,7 +414,7 @@ export function DriverHome({ profile }: { profile: Profile }) {
       if (status === 'in_progress') {
         const { error } = await supabase.rpc('complete_ride', { p_ride_id: ride.id })
         if (error) throw error
-        const { data, error: queryError } = await supabase.from('rides').select('*').eq('id', ride.id).single()
+        const { data, error: queryError } = await supabase.from('rides').select(RIDE_SELECT_COLUMNS).eq('id', ride.id).single()
         if (queryError) throw queryError
         setRatingRide((data || { ...ride, status: 'completed' }) as Ride)
         setPassengerRating(0)
@@ -453,10 +453,10 @@ export function DriverHome({ profile }: { profile: Profile }) {
   useEffect(() => {
     let active = true
     void (async () => {
-      const { data: activeRide, error: activeRideError } = await supabase.from('rides').select('*')
+      const { data: activeRide, error: activeRideError } = await supabase.from('rides').select(RIDE_SELECT_COLUMNS)
         .eq('driver_id', profile.id)
         .in('status', ['accepted', 'arrived', 'in_progress'])
-        .order('updated_at', { ascending: false })
+        .order('created_at', { ascending: false })
         .limit(1)
         .maybeSingle()
       if (!active) return
@@ -482,7 +482,7 @@ export function DriverHome({ profile }: { profile: Profile }) {
         }
         return
       }
-      const { data: completedRide, error: completedRideError } = await supabase.from('rides').select('*')
+      const { data: completedRide, error: completedRideError } = await supabase.from('rides').select(RIDE_SELECT_COLUMNS)
         .eq('driver_id', profile.id)
         .eq('status', 'completed')
         .order('completed_at', { ascending: false })
@@ -540,7 +540,7 @@ export function DriverHome({ profile }: { profile: Profile }) {
       console.log('New trip payload', payload)
       if (payload.new?.status === 'pending') {
         if (incomingSoundLoop.current === null) incomingSoundLoop.current = startIncomingLoop()
-        const { data } = await supabase.from('rides').select('*').eq('id', payload.new.ride_id).eq('status', 'searching').single()
+        const { data } = await supabase.from('rides').select(RIDE_SELECT_COLUMNS).eq('id', payload.new.ride_id).eq('status', 'searching').single()
         if (!data) { stopIncomingSoundLoop(); return }
         const pickupLat = Number((data as any).pickup_lat)
         const pickupLng = Number((data as any).pickup_lng)
@@ -633,6 +633,16 @@ export function DriverHome({ profile }: { profile: Profile }) {
               >
                 {ratingRide ? 'RATE PASSENGER' : isOnline ? 'GO OFFLINE' : !driverApproved ? 'WAITING APPROVAL' : bundleLoading || bundleCredits === null ? 'CHECKING BUNDLE…' : bundleCredits <= 0 ? 'BUY BUNDLE' : !hasGpsFix ? 'WAITING FOR GPS' : 'GO ONLINE'}
               </button>
+              {!hasGpsFix && (
+                <div role="status" style={{ marginTop: 10, textAlign: 'center', color: THEME_SUB, fontSize: 12 }}>
+                  {gpsError || (!window.isSecureContext ? 'Location requires a secure (HTTPS) connection.' : '')}
+                  {window.isSecureContext && 'geolocation' in navigator && (
+                    <button onClick={requestLocation} style={{ display: 'block', margin: '8px auto 0', padding: '9px 16px', border: 0, borderRadius: 999, background: BLUE, color: 'white', fontWeight: 800, cursor: 'pointer' }}>
+                      Enable Location
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           ) : (
             <div style={{ padding: '0 4px 12px' }}>
