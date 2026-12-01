@@ -17,6 +17,17 @@ export function getDriverEntryPath(role, verificationStatus, currentPath) {
   const path = normalizePath(currentPath)
   const status = normalizeStatus(verificationStatus)
 
+  if (
+    status === 'pending' ||
+    status === 'pending_verification' ||
+    status === 'under_review' ||
+    status === 'in_review' ||
+    status === 'review' ||
+    status === 'submitted'
+  ) {
+    return '/driver/pending'
+  }
+
   // FIX: Allow ALL driver pages - was only 4 paths, /driver/earnings / /driver/profile redirected in a loop
   if (
     path === '/driver/onboarding' ||
@@ -37,14 +48,8 @@ export function getDriverEntryPath(role, verificationStatus, currentPath) {
     return '/driver/onboarding'
   }
 
-  // Pending / under review / verified / approved -> dashboard, guard inside handles pending UI
+  // Approved drivers and existing in-app driver routes stay on the dashboard.
   if (
-    status === 'pending' ||
-    status === 'pending_verification' ||
-    status === 'under_review' ||
-    status === 'in_review' ||
-    status === 'review' ||
-    status === 'submitted' ||
     status === 'verified' ||
     status === 'approved' ||
     status === 'active' ||

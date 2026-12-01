@@ -1,22 +1,17 @@
+[functions.start-bundle-checkout]
+verify_jwt = true
 
-[functions.start-paystack-checkout]
-enabled = true
-verify_jwt = false
-import_map = "./functions/start-paystack-checkout/deno.json"
-# Uncomment to specify a custom file path to the entrypoint.
-# Supported file extensions are: .ts, .js, .mjs, .jsx, .tsx
-entrypoint = "./functions/start-paystack-checkout/index.ts"
-# Specifies static files to be bundled with the function. Supports glob patterns.
-# For example, if you want to serve static HTML pages in your function:
-# static_files = [ "./functions/start-paystack-checkout/*.html" ]
+[functions.verify-bundle-payment]
+verify_jwt = true
 
-[functions.verify-paystack]
-enabled = true
+[functions.bundle-paystack-webhook]
 verify_jwt = false
-import_map = "./functions/verify-paystack/deno.json"
-# Uncomment to specify a custom file path to the entrypoint.
-# Supported file extensions are: .ts, .js, .mjs, .jsx, .tsx
-entrypoint = "./functions/verify-paystack/index.ts"
-# Specifies static files to be bundled with the function. Supports glob patterns.
-# For example, if you want to serve static HTML pages in your function:
-# static_files = [ "./functions/verify-paystack/*.html" ]
+
+[functions.send-sms-otp]
+verify_jwt = false
+
+[functions.verify-sms-otp]
+verify_jwt = false
+
+[functions.calculate-fare]
+verify_jwt = true

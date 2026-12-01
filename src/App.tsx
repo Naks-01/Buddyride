@@ -1,21 +1,9 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { Capacitor } from '@capacitor/core';
-import { AdminHome } from './pages/AdminHome'
 import { supabase, type Profile, type Role } from './lib/supabase'
 import { getProfile, signUp as createAccount, sendSmsOtp, verifySmsOtp } from './lib/auth'
-import DriverDocuments from './pages/DriverDocuments'
-import { AdminDocuments } from './pages/AdminDocuments'
-import { AdminDashboard } from './pages/AdminDashboard'
-import { AdminRides } from './pages/AdminRides'
-import { AdminPassengers } from './pages/AdminPassengers'
-import { AdminFinance } from './pages/AdminFinance'
-import { AdminSupport } from './pages/AdminSupport'
-import { AdminZones } from './pages/AdminZones'
-import { AdminSettings } from './pages/AdminSettings'
 import LandingPage from './pages/LandingPage'
-import { DriverOnboarding } from './pages/DriverOnboarding'
 import { DriverDashboardGuard } from './pages/DriverDashboardGuard'
-import { DriverPendingPage } from './pages/DriverPendingPage'
 import { getDriverEntryPath } from './lib/driverRouting.mjs'
 import TermsPage from './pages/TermsPage'
 import PrivacyPage from './pages/PrivacyPage'
@@ -28,6 +16,19 @@ const DriverHome = lazy(() => import('./pages/DriverHome').then(module => ({ def
 const DriverNavigationView = lazy(() => import('./pages/DriverNavigationView').then(module => ({ default: module.DriverNavigationView })))
 const PassengerHome = lazy(() => import('./pages/PassengerHome').then(module => ({ default: module.PassengerHome })))
 const DriverBundlePurchase = lazy(() => import('./pages/DriverBundlePurchase').then(module => ({ default: module.DriverBundlePurchase })))
+const AdminHome = lazy(() => import('./pages/AdminHome').then(module => ({ default: module.AdminHome })))
+const DriverDocuments = lazy(() => import('./pages/DriverDocuments').then(module => ({ default: module.DriverDocuments })))
+const AdminDocuments = lazy(() => import('./pages/AdminDocuments').then(module => ({ default: module.AdminDocuments })))
+const AdminDashboard = lazy(() => import('./pages/AdminDashboard').then(module => ({ default: module.AdminDashboard })))
+const AdminRides = lazy(() => import('./pages/AdminRides').then(module => ({ default: module.AdminRides })))
+const AdminPassengers = lazy(() => import('./pages/AdminPassengers').then(module => ({ default: module.AdminPassengers })))
+const AdminFinance = lazy(() => import('./pages/AdminFinance').then(module => ({ default: module.AdminFinance })))
+const AdminSupport = lazy(() => import('./pages/AdminSupport').then(module => ({ default: module.AdminSupport })))
+const AdminZones = lazy(() => import('./pages/AdminZones').then(module => ({ default: module.AdminZones })))
+const AdminSettings = lazy(() => import('./pages/AdminSettings').then(module => ({ default: module.AdminSettings })))
+const DriverOnboarding = lazy(() => import('./pages/DriverOnboarding').then(module => ({ default: module.DriverOnboarding })))
+const DriverPendingPage = lazy(() => import('./pages/DriverPendingPage').then(module => ({ default: module.DriverPendingPage })))
+const pageLoading = <main className="splash splash-intro">Loading BuddyRide…</main>
 
 const ADMIN_EMAIL = 'buddyride@outlook.com'
 const logoCandidates = ['/buddyride-logo.jpg', '/buddyride-logo-main.jpg', '/buddyridelogo.jpg']
@@ -146,6 +147,7 @@ export default function App() {
         result = data as Profile
         localStorage.removeItem('buddyride_pending_role')
       } else {
+        // Never change passenger/driver roles based on browser state during login.
         localStorage.removeItem('buddyride_pending_role')
         if (result.role === 'admin') {
           throw new Error('This administrator profile is not authorized for the configured administrator account.')
@@ -308,12 +310,6 @@ export default function App() {
     try { localStorage.setItem('br_identity_complete','1') } catch {}
     setProfile(prev => prev ? { ...prev, verification_status: 'identity_complete' } as Profile : prev)
     navigateDriverPath('/driver', true)
-    try {
-      const id = profileRef.current?.id
-      if (id) {
-        supabase.from('profiles').update({ verification_status: 'identity_complete' } as any).eq('id', id).then(()=>{})
-      }
-    } catch {}
   }, [navigateDriverPath])
 
   if (currentPath === '/terms') return <TermsPage />
@@ -332,7 +328,7 @@ export default function App() {
     }
     if (profile.role === 'passenger') {
       if (profile.email?.trim().toLowerCase() === ADMIN_EMAIL) {
-        return <><div style={{ position: 'fixed', top: 0, left: 0, right: 0, zIndex: 9999, paddingTop: 'max(6px, env(safe-area-inset-top))', paddingBottom: 6, background: BLUE, color: 'white', textAlign: 'center', fontSize: 12, fontWeight: 700 }}>Admin: {profile.email}</div><AdminHome profile={{...profile, role: 'admin' as const} as Profile} onDocs={() => { setSelectedDriverId(null); setPage('admin-docs') }} onAdminModule={(m: any) => setPage(m as any)} /></>
+        return <Suspense fallback={pageLoading}><div style={{ position: 'fixed', top: 0, left: 0, right: 0, zIndex: 9999, paddingTop: 'max(6px, env(safe-area-inset-top))', paddingBottom: 6, background: BLUE, color: 'white', textAlign: 'center', fontSize: 12, fontWeight: 700 }}>Admin: {profile.email}</div><AdminHome profile={{...profile, role: 'admin' as const} as Profile} onDocs={() => { setSelectedDriverId(null); setPage('admin-docs') }} onAdminModule={(m: any) => setPage(m as any)} /></Suspense>
       }
       return <Suspense fallback={<main className="splash splash-intro" style={{ background: appBg, color: appText }}>Loading passenger tools…</main>}>
         {adminToast && <div role="status" style={{ position: 'fixed', top: 'max(16px, calc(env(safe-area-inset-top) + 16px))', left: '50%', transform: 'translateX(-50%)', zIndex: 10000, padding: '12px 18px', borderRadius: 10, background: '#b91c1c', color: 'white', fontWeight: 700 }}>{adminToast}</div>}
@@ -341,21 +337,21 @@ export default function App() {
     }
     if (profile.role === 'driver') {
       if (profile.email?.trim().toLowerCase() === ADMIN_EMAIL) {
-        return <><div style={{ position: 'fixed', top: 0, left: 0, right: 0, zIndex: 9999, paddingTop: 'max(6px, env(safe-area-inset-top))', paddingBottom: 6, background: BLUE, color: 'white', textAlign: 'center', fontSize: 12, fontWeight: 700 }}>Admin: {profile.email}</div><AdminHome profile={{...profile, role: 'admin' as const} as Profile} onDocs={() => { setSelectedDriverId(null); setPage('admin-docs') }} onAdminModule={(m: any) => setPage(m as any)} /></>
+        return <Suspense fallback={pageLoading}><div style={{ position: 'fixed', top: 0, left: 0, right: 0, zIndex: 9999, paddingTop: 'max(6px, env(safe-area-inset-top))', paddingBottom: 6, background: BLUE, color: 'white', textAlign: 'center', fontSize: 12, fontWeight: 700 }}>Admin: {profile.email}</div><AdminHome profile={{...profile, role: 'admin' as const} as Profile} onDocs={() => { setSelectedDriverId(null); setPage('admin-docs') }} onAdminModule={(m: any) => setPage(m as any)} /></Suspense>
       }
       const driverRoute = String(currentPath || '/').replace(/\/+$/, '') || '/'
       const screen = driverScreenFor(profile.verification_status, driverRoute)
       if (screen === 'onboarding') {
-        return <DriverOnboarding profile={profile} onDashboard={handleDriverEnterApp} />
+        return <Suspense fallback={pageLoading}><DriverOnboarding profile={profile} onDashboard={handleDriverEnterApp} /></Suspense>
       }
       if (screen === 'pending') {
-        return <DriverPendingPage onApproved={handleDriverEnterApp} />
+        return <Suspense fallback={pageLoading}><DriverPendingPage onApproved={handleDriverEnterApp} /></Suspense>
       }
       if (screen === 'bundle') {
         const v = String((profile as any).verification_status || '').toLowerCase()
         const canBuyBundle = !['', 'not_started', 'rejected'].includes(v)
         if (!canBuyBundle) {
-          return <DriverOnboarding profile={profile} onDashboard={handleDriverEnterApp} />
+          return <Suspense fallback={pageLoading}><DriverOnboarding profile={profile} onDashboard={handleDriverEnterApp} /></Suspense>
         }
         return <Suspense fallback={<main className="splash splash-intro" style={{ background: appBg, color: appText }}>Loading bundles…</main>}><DriverBundlePurchase profile={profile} onBack={() => navigateDriverPath('/driver', true)} /></Suspense>
       }
@@ -363,17 +359,17 @@ export default function App() {
         <Suspense fallback={<main className="splash splash-intro" style={{ background: appBg, color: appText }}>Loading driver tools…</main>}><DriverHome profile={profile} /></Suspense>
       </DriverDashboardGuard>
     }
-    if (page === 'driver-docs') return <DriverDocuments driverId={profile.id} onBack={() => setPage('home')} />
-    if (hasAdminAccess && (page === 'admin-docs' || page === 'admin-documents')) return <AdminDocuments profile={profile} onBack={() => { setSelectedDriverId(null); setPage('home') }} driverId={selectedDriverId} />
-    if (hasAdminAccess && page === 'admin-dashboard') return <AdminDashboard onBack={() => setPage('home')} onDocs={(driverId: string) => { setSelectedDriverId(driverId); setPage('admin-docs') }} />
-    if (hasAdminAccess && page === 'admin-rides') return <AdminRides onBack={() => setPage('home')} />
-    if (hasAdminAccess && page === 'admin-passengers') return <AdminPassengers onBack={() => setPage('home')} />
-    if (hasAdminAccess && page === 'admin-finance') return <AdminFinance onBack={() => setPage('home')} />
-    if (hasAdminAccess && page === 'admin-support') return <AdminSupport onBack={() => setPage('home')} />
-    if (hasAdminAccess && page === 'admin-zones') return <AdminZones onBack={() => setPage('home')} />
-    if (hasAdminAccess && page === 'admin-settings') return <AdminSettings onBack={() => setPage('home')} />
+    if (page === 'driver-docs') return <Suspense fallback={pageLoading}><DriverDocuments driverId={profile.id} onBack={() => setPage('home')} /></Suspense>
+    if (hasAdminAccess && (page === 'admin-docs' || page === 'admin-documents')) return <Suspense fallback={pageLoading}><AdminDocuments profile={profile} onBack={() => { setSelectedDriverId(null); setPage('home') }} driverId={selectedDriverId} /></Suspense>
+    if (hasAdminAccess && page === 'admin-dashboard') return <Suspense fallback={pageLoading}><AdminDashboard onBack={() => setPage('home')} onDocs={(driverId: string) => { setSelectedDriverId(driverId); setPage('admin-docs') }} /></Suspense>
+    if (hasAdminAccess && page === 'admin-rides') return <Suspense fallback={pageLoading}><AdminRides onBack={() => setPage('home')} /></Suspense>
+    if (hasAdminAccess && page === 'admin-passengers') return <Suspense fallback={pageLoading}><AdminPassengers onBack={() => setPage('home')} /></Suspense>
+    if (hasAdminAccess && page === 'admin-finance') return <Suspense fallback={pageLoading}><AdminFinance onBack={() => setPage('home')} /></Suspense>
+    if (hasAdminAccess && page === 'admin-support') return <Suspense fallback={pageLoading}><AdminSupport onBack={() => setPage('home')} /></Suspense>
+    if (hasAdminAccess && page === 'admin-zones') return <Suspense fallback={pageLoading}><AdminZones onBack={() => setPage('home')} /></Suspense>
+    if (hasAdminAccess && page === 'admin-settings') return <Suspense fallback={pageLoading}><AdminSettings onBack={() => setPage('home')} /></Suspense>
     if (hasAdminAccess || (profile.email?.trim().toLowerCase() === ADMIN_EMAIL)) {
-      return <><div style={{ position: 'fixed', top: 0, left: 0, right: 0, zIndex: 9999, paddingTop: 'max(6px, env(safe-area-inset-top))', paddingBottom: 6, background: BLUE, color: 'white', textAlign: 'center', fontSize: 12, fontWeight: 700 }}>Admin: {profile.email}</div><AdminHome profile={profile} onDocs={() => { setSelectedDriverId(null); setPage('admin-docs') }} onAdminModule={(m: any) => setPage(m as any)} /></>
+      return <Suspense fallback={pageLoading}><div style={{ position: 'fixed', top: 0, left: 0, right: 0, zIndex: 9999, paddingTop: 'max(6px, env(safe-area-inset-top))', paddingBottom: 6, background: BLUE, color: 'white', textAlign: 'center', fontSize: 12, fontWeight: 700 }}>Admin: {profile.email}</div><AdminHome profile={profile} onDocs={() => { setSelectedDriverId(null); setPage('admin-docs') }} onAdminModule={(m: any) => setPage(m as any)} /></Suspense>
     }
     return <Suspense fallback={<main className="splash splash-intro" style={{ background: appBg, color: appText }}>Loading passenger tools…</main>}>
       {adminToast && <div role="status" style={{ position: 'fixed', top: 'max(16px, calc(env(safe-area-inset-top) + 16px))', left: '50%', transform: 'translateX(-50%)', zIndex: 10000, padding: '12px 18px', borderRadius: 10, background: '#b91c1c', color: 'white', fontWeight: 700 }}>{adminToast}</div>}

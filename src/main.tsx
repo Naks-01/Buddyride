@@ -30,6 +30,14 @@ function applyTheme() {
 
 applyTheme()
 
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(error => {
+      console.error('BuddyRide offline support could not be enabled:', error)
+    })
+  })
+}
+
 window.addEventListener('storage', (e) => {
   if (e.key === THEME_KEY) applyTheme()
 })

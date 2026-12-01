@@ -2,13 +2,11 @@ import { useEffect, useState, useRef, useCallback } from 'react'
 import { Geolocation } from '@capacitor/geolocation'
 import { supabase } from '../lib/supabase'
 
-const POLOKWANE: [number, number] = [29.4589, -23.9045]
-
 export function useDriverLocation(driverId: string, isOnline: boolean, hasRide: boolean) {
-  const [location, setLocation] = useState<[number, number]>(POLOKWANE)
+  const [location, setLocation] = useState<[number, number] | null>(null)
   const [gpsError, setGpsError] = useState('')
   const [permission, setPermission] = useState<'granted' | 'denied' | 'prompt' | 'unknown'>('unknown')
-  const lastLoc = useRef<[number, number]>(POLOKWANE)
+  const lastLoc = useRef<[number, number] | null>(null)
   const lastUploadRef = useRef(0)
   const lastUploadedRef = useRef<[number, number] | null>(null)
   const watchId = useRef<string | null>(null)
@@ -91,7 +89,7 @@ export function useDriverLocation(driverId: string, isOnline: boolean, hasRide: 
 
   // FIX: When driver goes offline, mark offline in DB - was staying online forever
   useEffect(() => {
-    if (isOnline || !driverId) return
+    if (isOnline || !driverId || !lastLoc.current) return
     void supabase.from('driver_locations').upsert({ driver_id: driverId, lat: lastLoc.current[1], lng: lastLoc.current[0], is_online: false, updated_at: new Date().toISOString() }, { onConflict: 'driver_id' })
   }, [isOnline, driverId])
 

@@ -63,7 +63,7 @@ export function NavigationMenu({ profile, onSignOut, isOpen: propIsOpen, onClose
   const driverScore = totalTrips > 0 && ratingNum != null && acceptanceRate != null && cancellationRate != null ? Math.round((ratingNum * 20 * 0.4) + (acceptanceRate * 0.3) + ((100 - Number(cancellationRate)) * 0.3)) : null
   const completedRides = rides.filter((ride) => ['completed', 'rated'].includes(ride.status || ''))
   // FIX: Bundle model - driver keeps 100% of fare, no driver_earnings column - was selecting missing column and crashing
-  const earningsFor = (ride: DriverRide) => Number(ride.fare ?? 0)
+  const earningsFor = (ride: DriverRide) => Number(ride.fare || 0)
   const totalEarned = completedRides.reduce((total, ride) => total + earningsFor(ride), 0)
   const today = new Date()
   const todayEarnings = completedRides.filter((ride) => { const d = new Date(ride.ended_at || ride.created_at || ''); return !Number.isNaN(d.getTime()) && d.getFullYear() === today.getFullYear() && d.getMonth() === today.getMonth() && d.getDate() === today.getDate() }).reduce((total, ride) => total + earningsFor(ride), 0)

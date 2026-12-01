@@ -8,7 +8,7 @@ create table if not exists public.bundle_prices (
   label text not null,
   category text not null default 'buddy_plus' check (category in ('buddy_lite','buddy_plus','buddy_max')),
   trips integer not null check (trips between 1 and 10000),
-  price numeric(10,2) not null check (price > 0),
+  price numeric(10,2) not null check (price between 10 and 50),
   active boolean not null default true,
   popular boolean not null default false,
   created_at timestamptz not null default now(),
@@ -25,6 +25,10 @@ update public.bundle_prices set name=coalesce(nullif(name,''),nullif(label,''),t
 alter table public.bundle_prices alter column name set not null;
 alter table public.bundle_prices alter column label set not null;
 alter table public.bundle_prices alter column category set not null;
+update public.bundle_prices set active = false where price not between 10 and 50;
+alter table public.bundle_prices drop constraint if exists bundle_prices_price_check;
+alter table public.bundle_prices
+  add constraint bundle_prices_price_range_check check (price between 10 and 50) not valid;
 
 -- Keep the legacy price column used by the admin finance screen, and amount used by the payment ledger.
 create table if not exists public.bundle_purchases (
@@ -414,6 +418,12 @@ begin
   if r.status in ('completed','rated') then return r; end if;
   if r.status not in ('picked_up','in_progress','en_route') then raise exception 'Trip must be in progress before completion'; end if;
   needed := case when coalesce(r.distance_km,0)>=100 then 2 else 1 end;
+  -- Lock every eligible balance row before checking the aggregate to prevent
+  -- concurrent completions from spending the same credits.
+  perform 1 from public.driver_bundles
+    where driver_id=caller and category=r.ride_category and status='active'
+      and expires_at>now() and trips_remaining>0
+    order by expires_at,created_at for update;
   select coalesce(sum(trips_remaining),0) into available from public.driver_bundles
     where driver_id=caller and category=r.ride_category and status='active'
       and expires_at>now() and trips_remaining>0;

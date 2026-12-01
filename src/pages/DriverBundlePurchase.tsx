@@ -149,7 +149,6 @@ export function DriverBundlePurchase({ profile, onBack }: { profile: Profile; on
         body: JSON.stringify({ bundle_price_id: bundle.id, category: normalizeCategory(selectedCategory) })
       })
       const data = await res.json()
-      console.log('checkout result', res.status, data)
       if (!res.ok) throw new Error(data.error || 'Paystack failed')
       if (!data?.authorization_url) throw new Error(data.error || 'Paystack checkout URL was not returned')
       window.location.assign(data.authorization_url)

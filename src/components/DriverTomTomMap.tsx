@@ -1,9 +1,9 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import * as maplibregl from 'maplibre-gl'
 import 'maplibre-gl/dist/maplibre-gl.css'
 
 type Props = {
-  center: [number, number]
+  center?: [number, number] | null
   driverLocation?: [number, number]
   route?: any
   bearing?: number
@@ -12,7 +12,14 @@ type Props = {
   followDriver?: boolean
   theme?: string
   onMapMove?: () => void
-  bottomOffset?: number // FIX: px of bottom sheet, passed from DriverHome
+  bottomOffset?: number
+}
+
+function isWebGLAvailable() {
+  try {
+    const canvas = document.createElement('canvas')
+    return !!(canvas.getContext('webgl2') || canvas.getContext('webgl') || canvas.getContext('experimental-webgl'))
+  } catch { return false }
 }
 
 function parseRoute(route: any): [number, number][] {
@@ -37,6 +44,12 @@ function lerpAngle(a: number, b: number, t: number) {
   if (diff > 180) diff -= 360
   if (diff < -180) diff += 360
   return a + diff * t
+}
+
+function isValidLocation(location?: [number, number] | null): location is [number, number] {
+  return Boolean(location && Number.isFinite(location[0]) && Number.isFinite(location[1])
+    && location[0] >= -180 && location[0] <= 180 && location[1] >= -90 && location[1] <= 90
+    && (location[0] !== 0 || location[1] !== 0))
 }
 
 function getMapStyle(theme: string | undefined) {
@@ -77,27 +90,33 @@ function drawRoute(map: maplibregl.Map, route: any, isDark: boolean) {
   const routeId = 'buddy-route'
   const outlineId = 'buddy-route-outline'
   const remove = () => {
-    if (map.getLayer(routeId)) map.removeLayer(routeId)
-    if (map.getLayer(outlineId)) map.removeLayer(outlineId)
-    if (map.getSource(routeId)) map.removeSource(routeId)
-    if (map.getSource(outlineId)) map.removeSource(outlineId)
+    try {
+      if (map.getLayer(routeId)) map.removeLayer(routeId)
+      if (map.getLayer(outlineId)) map.removeLayer(outlineId)
+      if (map.getSource(routeId)) map.removeSource(routeId)
+      if (map.getSource(outlineId)) map.removeSource(outlineId)
+    } catch {}
   }
   if (!route) { remove(); return }
   const coords = parseRoute(route)
   if (coords.length < 2) { remove(); return }
   const geo = { type: 'Feature', geometry: { type: 'LineString', coordinates: coords } } as any
-  if (map.getSource(routeId)) {
-    ;(map.getSource(routeId) as any).setData(geo)
-    ;(map.getSource(outlineId) as any).setData(geo)
-    return
-  }
-  map.addSource(outlineId, { type: 'geojson', data: geo })
-  map.addSource(routeId, { type: 'geojson', data: geo })
-  map.addLayer({ id: outlineId, type: 'line', source: outlineId, paint: { 'line-color': isDark ? '#0e0e10' : 'white', 'line-width': 10 } })
-  map.addLayer({ id: routeId, type: 'line', source: routeId, paint: { 'line-color': '#0066FF', 'line-width': 6 } })
+  try {
+    if (map.getSource(routeId)) {
+      ;(map.getSource(routeId) as any).setData(geo)
+      ;(map.getSource(outlineId) as any).setData(geo)
+      return
+    }
+    map.addSource(outlineId, { type: 'geojson', data: geo })
+    map.addSource(routeId, { type: 'geojson', data: geo })
+    map.addLayer({ id: outlineId, type: 'line', source: outlineId, paint: { 'line-color': isDark ? '#0e0e10' : 'white', 'line-width': 10 } })
+    map.addLayer({ id: routeId, type: 'line', source: routeId, paint: { 'line-color': '#0066FF', 'line-width': 6 } })
+  } catch {}
 }
 
 export function DriverTomTomMap({ center, driverLocation, route, bearing = 0, followDriver = true, onMapMove, theme = 'light', bottomOffset = 0 }: Props) {
+  const [mapFailed, setMapFailed] = useState(false)
+  const [mapFallbackReason, setMapFallbackReason] = useState('')
   const mapRef = useRef<maplibregl.Map | null>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const markerRef = useRef<maplibregl.Marker | null>(null)
@@ -114,62 +133,90 @@ export function DriverTomTomMap({ center, driverLocation, route, bearing = 0, fo
   useEffect(() => { onMapMoveRef.current = onMapMove }, [onMapMove])
   useEffect(() => { routeRef.current = route }, [route])
 
-  // FIX: Calculate real visible center - only ONE offset, not two
-  // Map container is FULL height (bottom:0), padding = bottom sheet height only
-  // So icon sits in center of VISIBLE map (above sheet), not top
   function getPadding() {
-    return { top: 56, bottom: bottomOffset, left: 0, right: 0 } // 56 = header, bottom = sheet
+    return { top: 56, bottom: bottomOffset, left: 0, right: 0 }
   }
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return
-    const safeCenter: [number, number] = center && center[0] !== 0 && center[1] !== 0 ? center : [29.4587, -23.9045]
-    const map = new maplibregl.Map({
-      container: containerRef.current,
-      style: getMapStyle(theme),
-      center: [safeCenter[0], safeCenter[1]],
-      zoom: 16.5,
-      attributionControl: false,
-    })
-    mapRef.current = map
-    map.setPadding(getPadding())
-    map.on('movestart', (e: any) => { if (e.originalEvent) onMapMoveRef.current?.() })
-    return () => { if (animRef.current) cancelAnimationFrame(animRef.current); map.remove(); mapRef.current = null }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+    if (!isWebGLAvailable()) {
+      setMapFallbackReason('Maps are unavailable on this device. Enable hardware acceleration or update Chrome.')
+      setMapFailed(true)
+      return
+    }
+    try {
+      const safeCenter = isValidLocation(driverLocation) ? driverLocation
+        : isValidLocation(center) ? center
+          : isValidLocation(currentPos.current) ? currentPos.current : null
+      if (!safeCenter) {
+        setMapFallbackReason('Waiting for a valid GPS location. The map will appear when location is available.')
+        setMapFailed(true)
+        return
+      }
+      setMapFailed(false)
+      setMapFallbackReason('')
+      const map = new maplibregl.Map({
+        container: containerRef.current,
+        style: getMapStyle(theme),
+        center: [safeCenter[0], safeCenter[1]],
+        zoom: 16.5,
+        attributionControl: false,
+      })
+      mapRef.current = map
+      map.setPadding(getPadding())
+      map.on('error', () => setMapFailed(true))
+      map.on('movestart', (e: any) => { if (e.originalEvent) onMapMoveRef.current?.() })
+      return () => { if (animRef.current) cancelAnimationFrame(animRef.current); try { map.remove() } catch {}; mapRef.current = null }
+    } catch (e) {
+      console.warn('Map failed, showing fallback', e)
+      setMapFailed(true)
+    }
+  }, [Boolean(isValidLocation(driverLocation)), Boolean(isValidLocation(center))])
 
-  // FIX: When sheet opens/closes, update padding so icon stays centered
+  useEffect(() => {
+    if (!mapFailed) return
+    if (animRef.current !== null) cancelAnimationFrame(animRef.current)
+    animRef.current = null
+    markerRef.current?.remove()
+    markerRef.current = null
+    markerElRef.current = null
+    try { mapRef.current?.remove() } catch {}
+    mapRef.current = null
+  }, [mapFailed])
+
   useEffect(() => {
     const map = mapRef.current
     if (!map) return
-    map.setPadding(getPadding())
-    if (currentPos.current && followRef.current) {
-      map.easeTo({ center: currentPos.current, padding: getPadding(), duration: 300 })
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    try {
+      map.setPadding(getPadding())
+      if (currentPos.current && followRef.current) {
+        map.easeTo({ center: currentPos.current, padding: getPadding(), duration: 300 })
+      }
+    } catch {}
   }, [bottomOffset])
 
   useEffect(() => {
     const map = mapRef.current
     if (!map) return
-    const centerNow = map.getCenter()
-    const zoomNow = map.getZoom()
-    const bearingNow = map.getBearing()
-    map.setStyle(getMapStyle(theme))
-    map.once('style.load', () => {
-      map.setPadding(getPadding())
-      map.jumpTo({ center: [centerNow.lng, centerNow.lat], zoom: zoomNow, bearing: bearingNow, padding: getPadding() })
-      drawRoute(map, routeRef.current, theme === 'dark')
-      if (markerRef.current && currentPos.current) {
-        markerRef.current.addTo(map)
-      }
-    })
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    try {
+      const centerNow = map.getCenter()
+      const zoomNow = map.getZoom()
+      const bearingNow = map.getBearing()
+      map.setStyle(getMapStyle(theme))
+      map.once('style.load', () => {
+        map.setPadding(getPadding())
+        map.jumpTo({ center: [centerNow.lng, centerNow.lat], zoom: zoomNow, bearing: bearingNow, padding: getPadding() })
+        drawRoute(map, routeRef.current, theme === 'dark')
+        if (markerRef.current && currentPos.current) {
+          markerRef.current.addTo(map)
+        }
+      })
+    } catch {}
   }, [theme])
 
   useEffect(() => {
     const map = mapRef.current
-    if (!map || !driverLocation) return
+    if (!map || !isValidLocation(driverLocation)) return
     const lngLat: [number, number] = [driverLocation[0], driverLocation[1]]
     if (lngLat[0] === 0 || lngLat[1] === 0) return
     if (!markerRef.current) {
@@ -199,7 +246,7 @@ export function DriverTomTomMap({ center, driverLocation, route, bearing = 0, fo
       currentPos.current = [lng, lat]; currentBearing.current = b
       markerRef.current?.setLngLat([lng, lat])
       if (markerElRef.current) markerElRef.current.style.transform = `rotate(${b}deg)`
-      if (followRef.current) map.easeTo({ center: [lng, lat], padding: getPadding(), duration: 300 })
+      if (followRef.current) { try { map.jumpTo({ center: [lng, lat], padding: getPadding() }) } catch {} }
       if (t < 1) animRef.current = requestAnimationFrame(animate)
     }
     animRef.current = requestAnimationFrame(animate)
@@ -209,11 +256,23 @@ export function DriverTomTomMap({ center, driverLocation, route, bearing = 0, fo
     const map = mapRef.current
     if (!map) return
     const draw = () => drawRoute(map, route, isDark)
-    if (map.isStyleLoaded()) draw(); else map.once('load', draw)
+    try { if (map.isStyleLoaded()) draw(); else map.once('load', draw) } catch {}
   }, [route, isDark])
 
+  if (mapFailed) {
+    return (
+      <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, width: '100%', background: isDark ? '#0e0e10' : '#F8F9FA', display: 'grid', placeItems: 'center', padding: 20, textAlign: 'center' }}>
+        <div>
+          <div style={{ fontSize: 48 }}>📍</div>
+          <h3 style={{ fontWeight: 800, margin: '10px 0 6px' }}>Map unavailable</h3>
+          <p style={{ opacity: 0.7, fontSize: 14 }}>{mapFallbackReason || 'You can still accept trips and buy bundles below.'}</p>
+          {driverLocation && <p style={{ fontSize: 13, marginTop: 10 }}>Your location: {driverLocation[1].toFixed(4)}, {driverLocation[0].toFixed(4)}</p>}
+        </div>
+      </div>
+    )
+  }
+
   return (
-    // FIX: bottom: 0 NOT 190 - was double offset. Container is full height, padding does the centering.
     <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, width: '100%', background: isDark ? '#0e0e10' : '#F8F9FA', overflow: 'hidden' }}>
       <div ref={containerRef} style={{ width: '100%', height: '100%' }} />
       <div style={{ position: 'absolute', top: 80, right: 12, zIndex: 500, display: 'flex', flexDirection: 'column', gap: 8 }}>

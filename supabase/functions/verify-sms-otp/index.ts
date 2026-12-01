@@ -11,7 +11,8 @@ function cors(request: Request) {
   if (!origin) return null
   try {
     const parsed = new URL(origin)
-    if (origin.startsWith('capacitor://') || origin.startsWith('ionic://') || parsed.hostname === 'localhost') return origin
+    if (origin === 'capacitor://localhost' || origin === 'ionic://localhost') return origin
+    if (parsed.origin === 'https://buddyride.co.za' || parsed.origin === 'https://www.buddyride.co.za') return origin
     if (appUrl && new URL(appUrl).origin === parsed.origin) return parsed.origin
   } catch { /* invalid origin */ }
   return null

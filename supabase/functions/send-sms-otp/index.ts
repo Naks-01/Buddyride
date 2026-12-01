@@ -13,7 +13,8 @@ function cors(request: Request) {
   if (!origin) return null
   try {
     const parsed = new URL(origin)
-    if (origin.startsWith('capacitor://') || origin.startsWith('ionic://') || parsed.hostname === 'localhost') return origin
+    if (origin === 'capacitor://localhost' || origin === 'ionic://localhost') return origin
+    if (parsed.origin === 'https://buddyride.co.za' || parsed.origin === 'https://www.buddyride.co.za') return origin
     if (appUrl && new URL(appUrl).origin === parsed.origin) return parsed.origin
   } catch { }
   return null
@@ -84,7 +85,6 @@ Deno.serve(async request => {
       await db.from('sms_otps').update({ verified: true }).eq('phone', phone).eq('code_hash', codeHash)
       return response({ error: 'Could not send SMS. Try later.' }, 502, origin)
     }
-    console.log(`SMSMessenger HTTP ${smsRes.status} RAW:`, JSON.stringify(payload))
     return response({ sent: true, expires_in_seconds: 300 }, 200, origin)
 
   } catch (e) {

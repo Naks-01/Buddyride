@@ -51,7 +51,7 @@ function ApplicationPlan({ onContinue, onEnterApp, profileComplete, identityComp
         {error && <div style={{ marginTop: 12, background: '#FEF3F2', border: '1px solid #FECDCA', padding: 12, borderRadius: 12, fontSize: 13, color: '#B42318', fontWeight: 700 }}>{error}</div>}
       </div>
       <div style={{ position: 'fixed', bottom: 0, left: 0, right: 0, background: '#fff', padding: '12px 18px 22px', borderTop: '1px solid #F2F4F7', zIndex: 50 }}>
-        {identityComplete ? (<button onClick={() => { console.log('ENTER APP CLICKED'); onEnterApp() }} style={{ width: 'min(100%, 480px)', display: 'block', margin: '0 auto', padding: 16, border: 0, borderRadius: 14, background: '#16A34A', color: '#fff', fontSize: 16, fontWeight: 800, cursor: 'pointer' }}>🚀 Enter App - Finish Rest Inside</button>) : (<button onClick={onContinue} style={{ width: 'min(100%, 480px)', display: 'block', margin: '0 auto', padding: 16, border: 0, borderRadius: 14, background: '#0066FF', color: '#fff', fontSize: 16, fontWeight: 800, cursor: 'pointer' }}>Continue - Upload Identity</button>)}
+        {identityComplete ? (<button onClick={onEnterApp} style={{ width: 'min(100%, 480px)', minHeight: 44, display: 'block', margin: '0 auto', padding: 16, border: 0, borderRadius: 14, background: '#16A34A', color: '#fff', fontSize: 16, fontWeight: 800, cursor: 'pointer' }}>🚀 Enter App - Finish Rest Inside</button>) : (<button onClick={onContinue} style={{ width: 'min(100%, 480px)', minHeight: 44, display: 'block', margin: '0 auto', padding: 16, border: 0, borderRadius: 14, background: '#0066FF', color: '#fff', fontSize: 16, fontWeight: 800, cursor: 'pointer' }}>Continue - Upload Identity</button>)}
       </div>
     </main>
   )
@@ -79,9 +79,13 @@ export function DriverOnboarding({ profile, onDashboard }: { profile: Profile; o
   const [phase, setPhase] = useState<'identity' | 'remaining'>('identity')
   const fileInputs = useRef<Record<string, HTMLInputElement | null>>({})
 
-  useEffect(() => { try { if (driverIdNumber) localStorage.setItem('br_id_number', driverIdNumber); if (licenceNumber) localStorage.setItem('br_licence_number', licenceNumber); localStorage.setItem('br_expiry_dates', JSON.stringify(expiryDates)) } catch {} }, [driverIdNumber, licenceNumber, expiryDates])
-
-  async function saveIdNumbersNow(idVal: string, licVal: string) { const { data: { user } } = await supabase.auth.getUser(); const ownerId = user?.id || profile.id; if (!ownerId) return; await supabase.from('profiles').update({ id_number: idVal.trim() || null, licence_number: licVal.trim() || null, driver_licence_number: licVal.trim() || null } as any).eq('id', ownerId) }
+  useEffect(() => {
+    try {
+      localStorage.removeItem('br_id_number')
+      localStorage.removeItem('br_licence_number')
+      localStorage.setItem('br_expiry_dates', JSON.stringify(expiryDates))
+    } catch {}
+  }, [expiryDates])
 
   const completedCards = DOCUMENT_CARDS.filter(card => isCardComplete(card, documents)).length
   const identityCompletedCount = IDENTITY_CARDS.filter(card => isCardComplete(card, documents)).length
@@ -94,30 +98,39 @@ export function DriverOnboarding({ profile, onDashboard }: { profile: Profile; o
 
   async function loadDocuments() {
     setLoading(true)
-    const { data: { user } } = await supabase.auth.getUser()
-    const effectiveId = user?.id || profile.id
-    const [documentsResult, profileResult, vehicleResult] = await Promise.all([
-      supabase.from('driver_documents').select('id,doc_type,document_type,document_url,document_date,file_url,status,rejection_reason,created_at,expiry_date,prdp_number,document_hash').order('created_at', { ascending: false }).eq('driver_id', effectiveId),
-      supabase.from('profiles').select('verification_status,is_verified,id_number,licence_number,driver_licence_number,service_zones,ride_type').eq('id', effectiveId).single(),
-      supabase.from('driver_vehicles').select('*').eq('driver_id', effectiveId).maybeSingle(),
-    ])
-    if (documentsResult.error || profileResult.error) { setError(`Load failed: ${documentsResult.error?.message || profileResult.error?.message}`); setLoading(false); return }
-    const loadedDocuments = latestDocuments((documentsResult.data || []) as StoredDocument[])
-    const documentsWithPreviews = await Promise.all(loadedDocuments.map(async document => { try { return { ...document, preview_url: await createDriverDocumentSignedUrl(document.document_url || document.file_url) } } catch { return { ...document, preview_url: null } } }))
-    const status = profileResult.data?.verification_status || 'not_started'
-    setDocuments(documentsWithPreviews); setVerificationStatus(status)
-    setDocumentDates(Object.fromEntries(loadedDocuments.filter(document => document.document_date).map(document => [fixPdpType(document.doc_type), document.document_date!.slice(0, 10)])))
-    const dbExpiry = Object.fromEntries(loadedDocuments.filter(document => document.expiry_date).map(document => [fixPdpType(document.doc_type), normalizeDateInput(document.expiry_date!.slice(0, 10))]))
-    setExpiryDates(prev => ({ ...prev, ...dbExpiry }))
-    const v: any = vehicleResult.data || {}
-    if (v.vehicle_year) setVehicleDetails({ year: String(v.vehicle_year), make_model: v.make_model || '', colour: v.colour || '', registration: v.registration || '' })
-    if (profileResult.data.service_zones) setSelectedZones(profileResult.data.service_zones as any)
-    if (profileResult.data.ride_type) setSelectedRideType(profileResult.data.ride_type as any)
-    setDriverIdNumber(prev => prev || (profileResult.data as any).id_number || localStorage.getItem('br_id_number') || '')
-    setLicenceNumber(prev => prev || (profileResult.data as any).licence_number || (profileResult.data as any).driver_licence_number || localStorage.getItem('br_licence_number') || '')
-    setLoading(false)
-    const loadedIdentityComplete = IDENTITY_CARDS.every(card => { const doc = loadedDocuments.find(d => fixPdpType(d.doc_type) === fixPdpType(card.type)); return Boolean(doc?.file_url || (doc as any)?.document_url) && String(doc?.status || '').toUpperCase() !== 'REJECTED' })
-    if (loadedIdentityComplete || status === 'identity_complete') { setPhase('remaining'); setShowPlan(false) }
+    try {
+      setError('')
+      const { data: { user }, error: authError } = await supabase.auth.getUser()
+      if (authError) throw authError
+      const effectiveId = user?.id || profile.id
+      if (!effectiveId) throw new Error('Your signed-in profile could not be identified.')
+      const [documentsResult, profileResult, vehicleResult] = await Promise.all([
+        supabase.from('driver_documents').select('id,doc_type,document_type,document_url,document_date,file_url,status,rejection_reason,created_at,expiry_date,prdp_number,document_hash').order('created_at', { ascending: false }).eq('driver_id', effectiveId),
+        supabase.from('profiles').select('verification_status,is_verified,id_number,licence_number,driver_licence_number,service_zones,ride_type').eq('id', effectiveId).single(),
+        supabase.from('driver_vehicles').select('*').eq('driver_id', effectiveId).maybeSingle(),
+      ])
+      const queryError = documentsResult.error || profileResult.error || vehicleResult.error
+      if (queryError) throw queryError
+      const loadedDocuments = latestDocuments((documentsResult.data || []) as StoredDocument[])
+      const documentsWithPreviews = await Promise.all(loadedDocuments.map(async document => { try { return { ...document, preview_url: await createDriverDocumentSignedUrl(document.document_url || document.file_url) } } catch { return { ...document, preview_url: null } } }))
+      const status = profileResult.data?.verification_status || 'not_started'
+      setDocuments(documentsWithPreviews); setVerificationStatus(status)
+      setDocumentDates(Object.fromEntries(loadedDocuments.filter(document => document.document_date).map(document => [fixPdpType(document.doc_type), document.document_date!.slice(0, 10)])))
+      const dbExpiry = Object.fromEntries(loadedDocuments.filter(document => document.expiry_date).map(document => [fixPdpType(document.doc_type), normalizeDateInput(document.expiry_date!.slice(0, 10))]))
+      setExpiryDates(prev => ({ ...prev, ...dbExpiry }))
+      const v: any = vehicleResult.data || {}
+      if (v.vehicle_year) setVehicleDetails({ year: String(v.vehicle_year), make_model: v.make_model || '', colour: v.colour || '', registration: v.registration || '' })
+      if (profileResult.data.service_zones) setSelectedZones(profileResult.data.service_zones as any)
+      if (profileResult.data.ride_type) setSelectedRideType(profileResult.data.ride_type as any)
+      setDriverIdNumber(prev => prev || (profileResult.data as any).id_number || '')
+      setLicenceNumber(prev => prev || (profileResult.data as any).licence_number || (profileResult.data as any).driver_licence_number || '')
+      const loadedIdentityComplete = IDENTITY_CARDS.every(card => { const doc = loadedDocuments.find(d => fixPdpType(d.doc_type) === fixPdpType(card.type)); return Boolean(doc?.file_url || (doc as any)?.document_url) && String(doc?.status || '').toUpperCase() !== 'REJECTED' })
+      if (loadedIdentityComplete || status === 'identity_complete') { setPhase('remaining'); setShowPlan(false) }
+    } catch (error) {
+      setError(`Load failed: ${error instanceof Error ? error.message : String(error)}`)
+    } finally {
+      setLoading(false)
+    }
   }
   useEffect(() => { void loadDocuments() }, [profile.id])
 
@@ -134,7 +147,8 @@ export function DriverOnboarding({ profile, onDashboard }: { profile: Profile; o
       const isPdf = extFromName === 'pdf' || processedFile.type === 'application/pdf'
       const extension = isPdf ? 'pdf' : 'jpg'
       const outputType = isPdf ? 'application/pdf' : 'image/jpeg'
-      const { data: { user } } = await supabase.auth.getUser()
+      const { data: { user }, error: authError } = await supabase.auth.getUser()
+      if (authError) throw authError
       if (!user) throw new Error('Not logged in')
       const ownerId = user.id
       const path = `${ownerId}/${cType}/${safeUUID()}.${extension}`
@@ -143,10 +157,19 @@ export function DriverOnboarding({ profile, onDashboard }: { profile: Profile; o
       if (uploadError) throw new Error(`Storage: ${uploadError.message}`)
       const storageReference = `${bucket}:${path}`
       const payload: any = { driver_id: ownerId, doc_type: cType, document_type: cType, file_url: storageReference, document_url: storageReference, document_date: documentDates[cType] || southAfricanToday(), status: 'PENDING', expiry_date: expiryDate || null, rejection_reason: null }
-      const { data: existingRows } = await supabase.from('driver_documents').select('id').eq('driver_id', ownerId).or(`doc_type.eq.${cType},document_type.eq.${cType}`).limit(1)
+      const { data: existingRows, error: existingError } = await supabase.from('driver_documents').select('id').eq('driver_id', ownerId).or(`doc_type.eq.${cType},document_type.eq.${cType}`).limit(1)
+      if (existingError) throw existingError
       const existing = existingRows?.[0] || null
       let savedDocument: any = null
-      if (existing) { const res = await supabase.from('driver_documents').update(payload).eq('id', existing.id).select('*').single(); savedDocument = res.data } else { const res = await supabase.from('driver_documents').insert({ ...payload, created_at: new Date().toISOString() }).select('*').single(); savedDocument = res.data }
+      if (existing) {
+        const res = await supabase.from('driver_documents').update(payload).eq('id', existing.id).select('*').single()
+        if (res.error) throw res.error
+        savedDocument = res.data
+      } else {
+        const res = await supabase.from('driver_documents').insert({ ...payload, created_at: new Date().toISOString() }).select('*').single()
+        if (res.error) throw res.error
+        savedDocument = res.data
+      }
       const savedPreview = await createDriverDocumentSignedUrl(storageReference).catch(() => null)
       setDocuments(current => latestDocuments([...current.filter(d => fixPdpType(d.doc_type) !== cType), { ...(savedDocument as StoredDocument), preview_url: savedPreview }]))
       setUploadStatus(''); return true
@@ -155,20 +178,29 @@ export function DriverOnboarding({ profile, onDashboard }: { profile: Profile; o
   async function handleFileChange(cardType: string, bucket: string, event: ChangeEvent<HTMLInputElement>, documentType = cardType) { const selectedFiles = Array.from(event.target.files || []); event.target.value = ''; if (!selectedFiles.length) return; await uploadFile(cardType, bucket, selectedFiles[0], documentType) }
   async function updateDocumentDate(documentType: string, field: 'document_date' | 'expiry_date', value: string) { const cType = fixPdpType(documentType); const normalizedValue = normalizeDateInput(value); if (field === 'document_date') setDocumentDates(current => ({ ...current, [cType]: normalizedValue })); else setExpiryDates(current => { const next = { ...current, [cType]: normalizedValue }; try { localStorage.setItem('br_expiry_dates', JSON.stringify(next)) } catch {}; return next }) }
 
-  // FIX: Enter App must NEVER return early. No ID check, no expiry check, no identity check blocking. Always enter.
+  // Keep identity numbers in the authenticated profile, never browser storage.
   async function enterAppAfterIdentity() {
-    console.log('enterAppAfterIdentity called - forcing enter')
-    try { localStorage.setItem('br_identity_complete','1') } catch {}
-    // Background save - never await, never block
+    setError('')
     try {
+      const { data: { user }, error: authError } = await supabase.auth.getUser()
+      if (authError) throw authError
+      const ownerId = user?.id || profile.id
+      if (!ownerId) throw new Error('Your signed-in profile could not be identified.')
       const trimmedId = driverIdNumber.trim()
-      if (trimmedId || licenceNumber.trim()) {
-        supabase.auth.getUser().then(({ data: { user } }) => {
-          const ownerId = user?.id || profile.id
-          if (ownerId) supabase.from('profiles').update({ id_number: trimmedId || null, licence_number: licenceNumber.trim() || null, driver_licence_number: licenceNumber.trim() || null, verification_status: 'identity_complete' } as any).eq('id', ownerId).then(()=>{})
-        })
+      const trimmedLicence = licenceNumber.trim()
+      if (trimmedId || trimmedLicence) {
+        const { error } = await supabase.from('profiles').update({
+          id_number: trimmedId || null,
+          licence_number: trimmedLicence || null,
+          driver_licence_number: trimmedLicence || null,
+        } as any).eq('id', ownerId)
+        if (error) throw error
       }
-    } catch {}
+      try { localStorage.setItem('br_identity_complete', '1') } catch {}
+    } catch (error) {
+      setError(`Could not securely save your identity details: ${error instanceof Error ? error.message : String(error)}`)
+      return
+    }
     onDashboard()
   }
   async function backToApp() { try { localStorage.setItem('br_identity_complete','1') } catch {}; onDashboard() }

@@ -5,7 +5,6 @@ import { getTomTomRoute as getRoute } from '../lib/tomtom'
 import { createRealtimeChannel } from '../lib/realtime'
 import { supabase, type Profile, type Ride } from '../lib/supabase'
 
-const POLOKWANE_CENTER: [number, number] = [29.4589, -23.9045]
 const PASSENGER_WAIT_SECONDS = 5 * 60
 type RouteData = Awaited<ReturnType<typeof getRoute>>
 const BLUE = '#0066FF'
@@ -13,6 +12,12 @@ const BLUE_LIGHT = '#E6F0FF'
 const ARRIVED_STATUSES = ['arrived', 'driver_arrived']
 const isArrivedStatus = (s: string) => ARRIVED_STATUSES.includes(s.toLowerCase())
 function toTel(phone: string) { let d = phone.replace(/\D/g, ''); if (d.startsWith('0')) d = '27' + d.slice(1); return d ? `+${d}` : phone }
+function isWebGLAvailable() {
+  try {
+    const canvas = document.createElement('canvas')
+    return Boolean(canvas.getContext('webgl2') || canvas.getContext('webgl') || canvas.getContext('experimental-webgl'))
+  } catch { return false }
+}
 
 export function DriverNavigationView({ rideId, profile, onBack }: { rideId: string; profile: Profile; onBack: () => void }) {
   const mapContainerRef = useRef<HTMLDivElement>(null)
@@ -77,6 +82,7 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
     if (!navigator.geolocation) { setLocationError('Location not available'); return }
     const watchId = navigator.geolocation.watchPosition(pos => {
       const coords: [number, number] = [pos.coords.longitude, pos.coords.latitude]
+      if (!Number.isFinite(coords[0]) || !Number.isFinite(coords[1]) || (coords[0] === 0 && coords[1] === 0)) return
       if (latestLocationRef.current) {
         const [oldLng, oldLat] = latestLocationRef.current
         const dLng = coords[0] - oldLng; const dLat = coords[1] - oldLat
@@ -119,15 +125,17 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
   }, [ride?.id, ride?.status, targetLng, targetLat, hasLocation])
 
   useEffect(() => {
-    if (!mapContainerRef.current || mapRef.current) return
-    const apiKey = import.meta.env.VITE_TOMTOM_API_KEY || 'no-key'
+    if (!mapContainerRef.current || mapRef.current || !location) return
+    if (!isWebGLAvailable()) { setMapError('Maps are unavailable on this device. Enable hardware acceleration or update Chrome.'); return }
+    const apiKey = import.meta.env.VITE_TOMTOM_API_KEY || ''
+    if (!apiKey) { setMapError('Map service is not configured. You can continue navigation using the ride details.'); return }
     try {
-      const map = tt.map({ key: apiKey, container: mapContainerRef.current as any, center: location || POLOKWANE_CENTER, zoom: 17, pitch: 60, bearing: 0, dragPan: true, scrollZoom: true, doubleClickZoom: true, touchZoomRotate: true })
+      const map = tt.map({ key: apiKey, container: mapContainerRef.current as any, center: location, zoom: 17, pitch: 60, bearing: 0, dragPan: true, scrollZoom: true, doubleClickZoom: true, touchZoomRotate: true })
       map.on('dragstart', () => { userHasInteractedRef.current = true; setFollowDriver(false) })
       mapRef.current = map; setMapReady(true)
     } catch (e: any) { setMapError(e.message || 'Map error') }
     return () => { try { mapRef.current?.remove() } catch {} mapRef.current = null; markerRef.current = null; destMarkerRef.current = null; setMapReady(false) }
-  }, [])
+  }, [Boolean(location)])
 
   useEffect(() => { const map = mapRef.current; if (!mapReady || !map) return; try { map.easeTo({ pitch: threeDimensional ? 60 : 0, duration: 400 }) } catch {} }, [threeDimensional, mapReady])
   useEffect(() => {
@@ -210,7 +218,9 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
 
   return (
     <main style={{ position: 'fixed', inset: 0, overflow: 'hidden', background: '#dbe4e8', color: '#111827', fontFamily: 'system-ui, sans-serif' }}>
-      <div ref={mapContainerRef} style={{ position: 'absolute', inset: 0 }} />
+      {mapError
+        ? <div role="status" style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', padding: 24, textAlign: 'center', background: '#eef2f6', color: '#344054' }}>{mapError}</div>
+        : <div ref={mapContainerRef} style={{ position: 'absolute', inset: 0 }} />}
       <button onClick={onBack} style={{ position: 'absolute', top: 'calc(env(safe-area-inset-top) + 14px)', left: 14, zIndex: 5, minWidth: 46, minHeight: 46, border: 0, borderRadius: 14, background: '#111827', color: 'white', fontSize: 18, fontWeight: 700 }}>←</button>
       <button onClick={() => void sendSos()} style={{ position: 'absolute', top: 'calc(env(safe-area-inset-top) + 14px)', right: 14, zIndex: 5, minWidth: 46, minHeight: 46, border: 0, borderRadius: 14, background: '#dc2626', color: 'white', fontSize: 18, fontWeight: 800 }}>SOS</button>
       <section style={{ position: 'absolute', top: 'calc(env(safe-area-inset-top) + 12px)', left: 68, right: 68, zIndex: 4, minHeight: 78, borderRadius: 16, background: BLUE, color: 'white', display: 'flex', alignItems: 'center', gap: 14, padding: '12px 16px', boxShadow: '0 8px 24px #0005' }}>

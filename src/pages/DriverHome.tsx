@@ -13,10 +13,10 @@ import { useDocsCheck } from '../hooks/useDocsCheck'
 import { IncomingRideSheet } from '../hooks/IncomingRideSheet'
 import { useGlobalTheme } from '../hooks/useGlobalTheme'
 import { REQUIRED_DOCS, normalizeDocType } from '../lib/driverDocuments'
+import compressImageFile from '../lib/compressImageFile'
 
 const EXPIRE = 15
 const BLUE = '#0066FF'
-const POLOKWANE: [number, number] = [29.4587, -23.9045]
 const CATEGORIES = [
   { id: 'buddy_lite', name: 'Buddy Lite', seats: '2 seats', desc: 'Small car • Cheapest • Base 20 / R6 per km' },
   { id: 'buddy_plus', name: 'Buddy Plus', seats: '4 seats', desc: 'Standard • Most rides • Base 25 / R8 per km' },
@@ -87,6 +87,8 @@ export function DriverHome({ profile }: { profile: Profile }) {
   const [pickupDistance, setPickupDistance] = useState(MIN_KM)
   const [autoAccept, setAutoAccept] = useState(true)
   const [savingDistance, setSavingDistance] = useState(false)
+  const [toast, setToast] = useState('')
+  const toastTimer = useRef<number | null>(null)
   const [uploadingPhoto, setUploadingPhoto] = useState(false)
   const [docsList, setDocsList] = useState<any[]>([])
   const [uploadingDoc, setUploadingDoc] = useState<string | null>(null)
@@ -101,12 +103,21 @@ export function DriverHome({ profile }: { profile: Profile }) {
   const THEME_BORDER = isDark ? '#29364a' : 'rgba(0,0,0,0.08)'
   const THEME_TEXT = isDark ? '#f8fafc' : '#111827'
   const THEME_SUB = isDark ? '#aeb9cb' : '#6b7280'
-  const { bundleCredits, bundleCount, reloadBundle } = useBundle(profile.id)
+  const { bundleCredits, bundleCount, reloadBundle, loading: bundleLoading } = useBundle(profile.id)
   const { missingFields, missingLabels, vehicleOk, reloadVehicle, vehicle } = useVehicleCheck(profile.id) as any
   const { docsOk: docsOkHook, verified: verifiedHook } = useDocsCheck(profile.id) as any
   const { location: gpsLoc, lastLoc } = useDriverLocation(profile.id, isOnline, !!ride)
-  const [mapCenter] = useState<[number, number]>(POLOKWANE)
-  const location: [number, number] = (gpsLoc && Array.isArray(gpsLoc) && gpsLoc.length === 2 && typeof gpsLoc[0] === 'number' && gpsLoc[0] !== 0) ? gpsLoc as [number, number] : POLOKWANE
+  const location = gpsLoc && gpsLoc[0] !== 0 && gpsLoc[1] !== 0 ? gpsLoc : lastLoc.current
+  const driverApproved = profile.role === 'driver' && profile.is_verified === true && profile.verification_status === 'approved' && profile.is_banned !== true
+  const hasGpsFix = Boolean(location && Number.isFinite(location[0]) && Number.isFinite(location[1]) && (location[0] !== 0 || location[1] !== 0))
+
+  function notifyError(message: string) {
+    setToast(message)
+    if (toastTimer.current !== null) window.clearTimeout(toastTimer.current)
+    toastTimer.current = window.setTimeout(() => setToast(''), 4500)
+  }
+
+  useEffect(() => () => { if (toastTimer.current !== null) window.clearTimeout(toastTimer.current) }, [])
 
   const go = (path: string) => { setShowMenu(false); setTimeout(() => { window.location.assign(path) }, 80) }
 
@@ -114,15 +125,14 @@ export function DriverHome({ profile }: { profile: Profile }) {
     const file = e.target.files?.[0]; if (!file) return
     setUploadingPhoto(true)
     try {
-      const ext = file.name.split('.').pop()?.toLowerCase() || 'jpg'
-      const path = `${profile.id}/avatar-${Date.now()}.${ext}`
-      // remove old file first to avoid stale broken url
-      try { await supabase.storage.from('avatars').remove([`${profile.id}/avatar-${profile.id}`]) } catch {}
-      const { error: upErr } = await supabase.storage.from('avatars').upload(path, file, { upsert: true, contentType: file.type })
+      const processedFile = file.type.startsWith('image/') ? await compressImageFile(file) : file
+      const path = `${profile.id}/avatar-${Date.now()}.jpg`
+      const { error: upErr } = await supabase.storage.from('profile-photos').upload(path, processedFile, { upsert: false, contentType: processedFile.type })
       if (upErr) throw upErr
-      const { data } = supabase.storage.from('avatars').getPublicUrl(path)
+      const { data } = supabase.storage.from('profile-photos').getPublicUrl(path)
       const finalUrl = `${data.publicUrl}?t=${Date.now()}`
-      await supabase.from('profiles').update({ avatar_url: finalUrl } as any).eq('id', profile.id)
+      const { error: profileError } = await supabase.from('profiles').update({ avatar_url: finalUrl } as any).eq('id', profile.id)
+      if (profileError) throw profileError
       setAvatarError(false)
       setAvatarUrl(finalUrl)
     } catch (err: any) { alert('Photo failed: ' + (err.message || '')) } finally { setUploadingPhoto(false); if (e.target) e.target.value = '' }
@@ -131,37 +141,53 @@ export function DriverHome({ profile }: { profile: Profile }) {
   async function uploadDoc(type: string, file: File) {
     setUploadingDoc(type)
     try {
-      const ext = file.name.split('.').pop()
-      const path = `${profile.id}/${type}-${Date.now()}.${ext}`
-      const { error: upErr } = await supabase.storage.from('driver_docs').upload(path, file, { upsert: true })
+      const path = `${profile.id}/${type}-${Date.now()}.${file.type === 'application/pdf' ? 'pdf' : 'jpg'}`
+      const { error: upErr } = await supabase.storage.from('driver-documents').upload(path, file, { upsert: false })
       if (upErr) throw upErr
-      const { data } = supabase.storage.from('driver_docs').getPublicUrl(path)
+      const documentRef = `driver-documents:${path}`
       const existing = docsList.find((d: any) => normalizeDocType(d.doc_type || d.document_type) === type)
       if (existing) {
-        await supabase.from('driver_documents').update({ file_url: data.publicUrl, document_url: `${'driver_docs'}:${path}`, status: 'pending', updated_at: new Date().toISOString() }).eq('id', existing.id)
+        const { error } = await supabase.from('driver_documents').update({ file_url: documentRef, document_url: documentRef, status: 'pending', updated_at: new Date().toISOString() }).eq('id', existing.id)
+        if (error) throw error
       } else {
-        await supabase.from('driver_documents').insert({ driver_id: profile.id, doc_type: type, document_type: type, file_url: data.publicUrl, document_url: `driver_docs:${path}`, status: 'pending' })
+        const { error } = await supabase.from('driver_documents').insert({ driver_id: profile.id, doc_type: type, document_type: type, file_url: documentRef, document_url: documentRef, status: 'pending' })
+        if (error) throw error
       }
-      const { data: fresh } = await supabase.from('driver_documents').select('*').eq('driver_id', profile.id)
+      const { data: fresh, error: queryError } = await supabase.from('driver_documents').select('*').eq('driver_id', profile.id)
+      if (queryError) throw queryError
       if (fresh) setDocsList(fresh)
     } catch (e: any) { alert('Upload failed: ' + e.message) } finally { setUploadingDoc(null) }
   }
 
   async function savePickupDistance(newDist: number, newAuto: boolean) {
     const clamped = Math.min(MAX_KM, Math.max(MIN_KM, newDist))
-    setPickupDistance(clamped); setAutoAccept(newAuto); setSavingDistance(true)
-    await supabase.from('profiles').update({ search_radius_km: clamped, auto_accept_enabled: newAuto } as any).eq('id', profile.id)
-    setSavingDistance(false)
+    setSavingDistance(true)
+    try {
+      const { error } = await supabase.from('profiles').update({ search_radius_km: clamped, auto_accept_enabled: newAuto } as any).eq('id', profile.id)
+      if (error) throw error
+      setPickupDistance(clamped); setAutoAccept(newAuto)
+    } catch (error) {
+      notifyError(`Could not save pickup settings: ${error instanceof Error ? error.message : String(error)}`)
+    } finally { setSavingDistance(false) }
   }
 
   useEffect(() => {
+    let active = true
     void (async () => {
-      const [{ data: v }, { data: zones }, { data: p }, { data: docs }] = await Promise.all([
+      try {
+      const [vehicleResult, zonesResult, profileResult, documentsResult] = await Promise.all([
         supabase.from('driver_vehicles').select('*').eq('driver_id', profile.id).maybeSingle(),
         supabase.from('service_zones').select('id,name').order('name'),
         supabase.from('profiles').select('*').eq('id', profile.id).maybeSingle(),
         supabase.from('driver_documents').select('*').eq('driver_id', profile.id),
       ])
+      const failedQuery = [vehicleResult, zonesResult, profileResult, documentsResult].find(result => result.error)
+      if (failedQuery?.error) throw failedQuery.error
+      if (!active) return
+      const v = vehicleResult.data
+      const zones = zonesResult.data
+      const p = profileResult.data
+      const docs = documentsResult.data
       if (zones) setAllZones(zones as any)
       if (docs) setDocsList(docs)
       if (p) {
@@ -192,7 +218,11 @@ export function DriverHome({ profile }: { profile: Profile }) {
       if (mergedV.vehicle_color || mergedV.vehicle_colour || mergedV.colour || mergedV.color) setVColour(mergedV.vehicle_color || mergedV.vehicle_colour || mergedV.colour || mergedV.color)
       if (mergedV.vehicle_registration || mergedV.registration) setVReg(mergedV.vehicle_registration || mergedV.registration)
       if (mergedV.vehicle_year || mergedV.year) setVYear(String(mergedV.vehicle_year || mergedV.year))
+      } catch (error) {
+        if (active) notifyError(`Could not load driver details: ${error instanceof Error ? error.message : String(error)}`)
+      }
     })()
+    return () => { active = false }
   }, [profile.id, vehicle])
 
   const hasZones = selectedZones.length > 0
@@ -243,15 +273,55 @@ export function DriverHome({ profile }: { profile: Profile }) {
   }
 
   async function toggleOnline() {
-    if (!isOnline) {
-      if (needsFix) { setShowFix(true); return }
-      if ((bundleCredits ?? 0) <= 0) { go('/driver/bundle'); return }
-      if (!docsOk || !verified) { alert(`Complete documents in My Documents`); setShowMenu(true); setTimeout(()=>setShowDocs(true), 200); return }
+    try {
+      if (!isOnline) {
+        const [profileResult, vehicleResult, bundlesResult] = await Promise.all([
+          supabase.from('profiles').select('role,is_verified,verification_status,is_banned,ride_type').eq('id', profile.id).single(),
+          supabase.from('driver_vehicles').select('ride_type').eq('driver_id', profile.id).maybeSingle(),
+          supabase.from('driver_bundles').select('trips_remaining,category').eq('driver_id', profile.id).eq('status', 'active').gt('trips_remaining', 0).gt('expires_at', new Date().toISOString()),
+        ])
+        const failedQuery = [profileResult, vehicleResult, bundlesResult].find(result => result.error)
+        if (failedQuery?.error) throw failedQuery.error
+        const currentProfile = profileResult.data
+        if (currentProfile.role !== 'driver' || currentProfile.is_verified !== true || currentProfile.verification_status !== 'approved' || currentProfile.is_banned) {
+          notifyError('Your driver account is waiting for admin approval.')
+          return
+        }
+        const categoryRaw = vehicleResult.data?.ride_type || currentProfile.ride_type || selectedRideType
+        const category = CATEGORIES.find(item => item.id === categoryRaw || item.name.toLowerCase() === String(categoryRaw).toLowerCase())?.id
+        const currentCredits = (bundlesResult.data || []).filter(bundle => bundle.category === category)
+          .reduce((sum, bundle) => sum + Number(bundle.trips_remaining || 0), 0)
+        if (currentCredits <= 0) { go('/driver/bundle'); return }
+        if (!hasGpsFix || !location) { notifyError('Waiting for a valid GPS location. Enable location services and try again.'); return }
+        if (needsFix || !docsOk || !verified) {
+          notifyError('Complete and get approval for all required driver documents before going online.')
+          setShowMenu(true); setTimeout(() => setShowDocs(true), 200)
+          return
+        }
+      }
+      const next = !isOnline
+      const coords = location || lastLoc.current
+      if (!coords) throw new Error('A current GPS location is required to update availability.')
+      const statusSaved = await safeUpsertDriverStatus({
+        driver_id: profile.id, lat: coords[1], lng: coords[0],
+        is_online: next, updated_at: new Date().toISOString(),
+      })
+      if (!statusSaved) throw new Error('Could not save your availability to the dispatch system. Check your connection and try again.')
+      setIsOnline(next)
+    } catch (error) {
+      notifyError(`Could not update your availability: ${error instanceof Error ? error.message : String(error)}`)
     }
-    const next = !isOnline
-    const { error } = await supabase.from('driver_status').upsert({ driver_id: profile.id, is_online: next, updated_at: new Date().toISOString() }, { onConflict: 'driver_id' })
-    if (error) { alert('Could not go online'); return }
-    setIsOnline(next)
+  }
+
+  async function safeUpsertDriverStatus(payload: any): Promise<boolean> {
+    try {
+      const { error } = await supabase.from('driver_status').upsert(payload, { onConflict: 'driver_id' })
+      if (error) throw error
+      return true
+    } catch (error) {
+      console.error('Driver availability update failed:', error)
+      return false
+    }
   }
 
   async function accept(id: string) {
@@ -325,7 +395,7 @@ export function DriverHome({ profile }: { profile: Profile }) {
   return (
     <div style={{ height: '100dvh', position: 'relative', overflow: 'hidden', background: THEME_BG }}>
       <input ref={fileRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={handlePhoto} />
-      <div style={{ position: 'absolute', top: 56, left: 0, right: 0, bottom: 0 }}><DriverTomTomMap center={mapCenter} driverLocation={location} route={route} theme={theme} /></div>
+      <div style={{ position: 'absolute', top: 56, left: 0, right: 0, bottom: 0 }}><DriverTomTomMap center={location} driverLocation={location || undefined} route={route} theme={theme} /></div>
 
       <header style={{ position: 'relative', zIndex: 300, display: 'flex', gap: 10, padding: 12, background: THEME_BG, borderBottom: `1px solid ${THEME_BORDER}`, alignItems: 'center' }}>
         <button onClick={() => setShowMenu(true)} style={{ width: 44, height: 44, borderRadius: '50%', border: `1px solid ${THEME_BORDER}`, background: isDark ? '#1e293b' : '#fff', display: 'grid', placeItems: 'center', fontSize: 20, fontWeight: 800, color: THEME_TEXT, cursor: 'pointer', flexShrink: 0 }}>☰</button>
@@ -348,8 +418,12 @@ export function DriverHome({ profile }: { profile: Profile }) {
                 <div style={{ width: 8, height: 8, borderRadius: '50%', background: isOnline ? '#12B76A' : '#98A2B3' }} />
                 <span style={{ fontSize: 14, fontWeight: 700, color: THEME_TEXT }}>{isOnline ? 'You are online' : 'You are offline'}</span>
               </div>
-              <button onClick={toggleOnline} style={{ width: '100%', padding: 18, borderRadius: 100, background: isOnline ? (isDark ? '#334155' : '#1D2939') : BLUE, color: 'white', border: 0, fontWeight: 800, fontSize: 16, cursor: 'pointer', boxShadow: '0 4px 12px rgba(0,102,255,.25)' }}>
-                {isOnline ? 'GO OFFLINE' : 'GO ONLINE'}
+              <button
+                onClick={() => { if (!isOnline && bundleCredits === 0 && driverApproved) go('/driver/bundle'); else void toggleOnline() }}
+                disabled={!isOnline && (bundleLoading || !driverApproved || bundleCredits === null || (bundleCredits > 0 && !hasGpsFix))}
+                style={{ width: '100%', minHeight: 52, padding: 18, borderRadius: 100, background: isOnline ? (isDark ? '#334155' : '#1D2939') : BLUE, color: 'white', border: 0, fontWeight: 800, fontSize: 16, cursor: 'pointer', boxShadow: '0 4px 12px rgba(0,102,255,.25)' }}
+              >
+                {isOnline ? 'GO OFFLINE' : !driverApproved ? 'WAITING APPROVAL' : bundleLoading || bundleCredits === null ? 'CHECKING BUNDLE…' : bundleCredits <= 0 ? 'BUY BUNDLE' : !hasGpsFix ? 'WAITING FOR GPS' : 'GO ONLINE'}
               </button>
             </div>
           ) : (
@@ -365,6 +439,7 @@ export function DriverHome({ profile }: { profile: Profile }) {
         </BottomSheet>
       </div>
       {incoming && <IncomingRideSheet ride={incoming} countdown={countdown} onAccept={accept} onDecline={decline} />}
+      {toast && <div role="alert" style={{ position: 'fixed', left: 16, right: 16, bottom: 'calc(20px + env(safe-area-inset-bottom))', zIndex: 9000, padding: 14, borderRadius: 12, background: '#B42318', color: '#fff', fontWeight: 700, textAlign: 'center', boxShadow: '0 4px 16px #0003' }}>{toast}</div>}
 
       {showMenu && (
         <div style={{ position: 'fixed', inset: 0, zIndex: 7000, display: 'flex' }}>

@@ -63,3 +63,38 @@ test('trip acceptance is enforced by the server-side bundle RPC', async () => {
   assert.match(sql, /create or replace function public\.accept_ride_with_bundle/)
   assert.match(sql, /active bundle with enough credits/)
 })
+
+test('browser configuration contains no payment or service-role secrets', async () => {
+  const env = await read('../.env.example')
+  const payments = await read('../supabase/functions/_shared/bundle-payments.ts')
+  assert.doesNotMatch(env, /VITE_[A-Z0-9_]*(?:PAYSTACK|SERVICE_ROLE)/i)
+  assert.match(payments, /Deno\.env\.get\('PAYSTACK_SECRET_KEY'\)/)
+  assert.match(payments, /Deno\.env\.get\('SUPABASE_SERVICE_ROLE_KEY'\)/)
+})
+
+test('driver online eligibility is enforced by the database', async () => {
+  const migration = await read('../supabase/migrations/20261201000100_online_bundle_eligibility.sql')
+  assert.match(migration, /verification_status <> 'approved'/)
+  assert.match(migration, /available_credits <= 0/)
+  assert.match(migration, /Only an admin can change a profile role/)
+})
+
+test('maps do not initialize at zero coordinates or default to a city', async () => {
+  const passengerMap = await read('../src/components/PassengerTomTomMap.tsx')
+  const driverMap = await read('../src/components/DriverTomTomMap.tsx')
+  const bundles = await read('../supabase/migrations/20261124000200_bundle_model_paystack.sql')
+  assert.doesNotMatch(passengerMap, /:\s*\[0,\s*0\]/)
+  assert.match(passengerMap, /if \(!safeCenter\)/)
+  assert.match(driverMap, /if \(!safeCenter\)/)
+  assert.match(bundles, /price between 10 and 50/)
+})
+
+test('PWA shell has an offline fallback and a manifest', async () => {
+  const html = await read('../index.html')
+  const worker = await read('../public/sw.js')
+  const manifest = await read('../public/manifest.json')
+  assert.match(html, /rel="manifest" href="\/manifest\.json"/)
+  assert.match(worker, /caches\.match\(SHELL_URL\)/)
+  assert.match(worker, /BuddyRide is offline/)
+  assert.match(manifest, /"display": "standalone"/)
+})

@@ -135,7 +135,7 @@ export function BottomSheet({ children, snapPoint, onSnapChange, theme = 'light'
       >
         <div className="uber-bottom-sheet-handle" style={{ width: 40, height: 5, borderRadius: 999, background: handle }} />
       </div>
-      <div style={{ padding: '8px 16px calc(24px + env(safe-area-inset-bottom))' }}>{children}</div>
+      <div style={{ padding: '8px 16px calc(24px + env(safe-area-inset-bottom, 0px))' }}>{children}</div>
     </section>
   )
 }
