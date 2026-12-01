@@ -153,7 +153,6 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
       mapRef.current = map
       map.setPadding(getPadding())
       map.jumpTo({ center: [safeCenter[0], safeCenter[1]], padding: getPadding() })
-      map.on('error', () => setMapFallbackReason('Map tiles could not be loaded. Check your internet connection.'))
       map.on('movestart', (e: any) => { if (e.originalEvent) onMapMoveRef.current?.() })
       return () => { if (animRef.current) cancelAnimationFrame(animRef.current); try { map.remove() } catch {}; mapRef.current = null }
     } catch (e) {

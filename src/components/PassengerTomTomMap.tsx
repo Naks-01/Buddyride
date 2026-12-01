@@ -101,7 +101,6 @@ export function PassengerTomTomMap({ center, route, driverLocation, accuracy, av
       })
       map.setPadding({ top: 0, bottom: 220, left: 0, right: 0 })
       map.jumpTo({ center: [safeCenter[0], safeCenter[1]] })
-      map.on('error', () => setMapFallbackReason('Map tiles could not be loaded. Check your internet connection.'))
       map.on('movestart', (e: any) => { if (e.originalEvent) userHasDraggedRef.current = true })
       map.on('moveend', (e: any) => {
         if (userHasDraggedRef.current && onMapMoveRef.current && e.originalEvent) {
