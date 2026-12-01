@@ -2,8 +2,15 @@ import { useEffect, useState, useRef, useCallback } from 'react'
 import { Geolocation } from '@capacitor/geolocation'
 import { supabase } from '../lib/supabase'
 
+function isValidCoordinates(longitude: number, latitude: number) {
+  return Number.isFinite(longitude) && Number.isFinite(latitude)
+    && longitude !== 0 && latitude !== 0
+    && longitude >= -180 && longitude <= 180 && latitude >= -90 && latitude <= 90
+}
+
 export function useDriverLocation(driverId: string, isOnline: boolean, hasRide: boolean) {
   const [location, setLocation] = useState<[number, number] | null>(null)
+  const [accuracy, setAccuracy] = useState<number | null>(null)
   const [gpsError, setGpsError] = useState('')
   const [permission, setPermission] = useState<'granted' | 'denied' | 'prompt' | 'unknown'>('unknown')
   const lastLoc = useRef<[number, number] | null>(null)
@@ -52,13 +59,17 @@ export function useDriverLocation(driverId: string, isOnline: boolean, hasRide: 
         if (status === 'denied') { setGpsError('Location permission denied - enable in Settings to go online'); return }
         const p = await Geolocation.getCurrentPosition({ enableHighAccuracy: true, timeout: 10000 })
         if (!active || cancelled) return
-        if (p.coords.accuracy != null && p.coords.accuracy > 100) {
-          // FIX: Ignore >100m accuracy - was jumping driver to wrong street
-          setGpsError('GPS accuracy low - waiting for better signal…')
-        } else {
-          const pos: [number, number] = [p.coords.longitude, p.coords.latitude]
+        const { longitude, latitude } = p.coords
+        if (isValidCoordinates(longitude, latitude)) {
+          const pos: [number, number] = [longitude, latitude]
+          setAccuracy(p.coords.accuracy ?? null)
+          setGpsError(p.coords.accuracy != null && p.coords.accuracy > 100
+            ? `GPS accuracy is about ±${Math.round(p.coords.accuracy)}m. The map is active; waiting for a more precise fix.`
+            : '')
           setLocation(pos); lastLoc.current = pos
           void upload(pos[0], pos[1])
+        } else {
+          setGpsError('GPS returned an invalid location. Waiting for a valid fix.')
         }
       } catch (e: any) {
         if (active) setGpsError(e?.message || 'Could not get location')
@@ -67,10 +78,13 @@ export function useDriverLocation(driverId: string, isOnline: boolean, hasRide: 
       const id = await Geolocation.watchPosition({ enableHighAccuracy: true, timeout: 15000, maximumAge: 5000 }, (pos, err) => {
         if (err) { setGpsError(err.message || 'GPS error'); return }
         if (!pos?.coords) return
-        // FIX: Ignore junk GPS - 0,0 or >100m accuracy
-        if (pos.coords.latitude === 0 && pos.coords.longitude === 0) return
-        if (pos.coords.accuracy != null && pos.coords.accuracy > 100) return
-        const p: [number, number] = [pos.coords.longitude, pos.coords.latitude]
+        const { longitude, latitude, accuracy: gpsAccuracy } = pos.coords
+        if (!isValidCoordinates(longitude, latitude)) return
+        const p: [number, number] = [longitude, latitude]
+        setAccuracy(gpsAccuracy ?? null)
+        setGpsError(gpsAccuracy != null && gpsAccuracy > 100
+          ? `GPS accuracy is about ±${Math.round(gpsAccuracy)}m. The map is active; waiting for a more precise fix.`
+          : '')
         setLocation(p); lastLoc.current = p
         void upload(p[0], p[1])
       })
@@ -93,6 +107,6 @@ export function useDriverLocation(driverId: string, isOnline: boolean, hasRide: 
     void supabase.from('driver_locations').upsert({ driver_id: driverId, lat: lastLoc.current[1], lng: lastLoc.current[0], is_online: false, updated_at: new Date().toISOString() }, { onConflict: 'driver_id' })
   }, [isOnline, driverId])
 
-  return { location, lastLoc, gpsError, permission }
+  return { location, lastLoc, gpsError, accuracy, permission }
 }
 export default useDriverLocation

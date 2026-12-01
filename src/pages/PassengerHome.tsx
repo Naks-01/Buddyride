@@ -108,6 +108,7 @@ export function PassengerHome({ profile }: { profile: Profile }) {
   const [driverProfile, setDriverProfile] = useState<(Profile & { car_make?: string | null; license_plate?: string | null }) | null>(null)
   const { location: liveDriverLocation } = useDriverLiveLocation(ride?.driver_id || null)
   const [loading, setLoading] = useState(false); const [rideError, setRideError] = useState(''); const [distance, setDistance] = useState<number | null>(null)
+  const [gpsAccuracy, setGpsAccuracy] = useState<number | null>(null)
   const [duration, setDuration] = useState(5); const [price, setPrice] = useState<number | null>(null); const [showEstimate, setShowEstimate] = useState(false)
   const [selectedCat, setSelectedCat] = useState('buddy_plus'); const [fareQuote, setFareQuote] = useState<any>(null)
   const [categories] = useState(CATEGORIES)
@@ -181,6 +182,7 @@ export function PassengerHome({ profile }: { profile: Profile }) {
       navigator.geolocation.getCurrentPosition(async pos => {
         if (!active) return
         const p: [number, number] = [pos.coords.longitude, pos.coords.latitude]
+        setGpsAccuracy(pos.coords.accuracy ?? null)
         setLocation(p); setMapCenter(p); setPickupCoords(p)
         try { const real = cleanAddress(await reverseTomTom(p)); if (active) setPickup(real) } catch { if (active) setPickup('My Location - Polokwane') }
       }, () => { if (!active) return; setLocation(POLOKWANE_CENTER); setMapCenter(POLOKWANE_CENTER); setPickupCoords(POLOKWANE_CENTER); setPickup('Polokwane Central') }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 })
@@ -233,7 +235,7 @@ export function PassengerHome({ profile }: { profile: Profile }) {
       setFareQuote({ ...quote, pickup: pCoords, dropoff: dCoords, category: normalizedCat }); setRoute(quote.geometry || undefined); setDistance(Number(quote.distance_km)); setDuration(Number(quote.duration_min)); setPrice(Number(quote.total_fare)); setShowEstimate(true); setSheetSnap(50)
     } catch (error) { setShowEstimate(false); setFareQuote(null); setRideError('Could not calculate fare: ' + errMsg(error)) } finally { setLoading(false) }
   }
-  async function useMyLocation() { navigator.geolocation.getCurrentPosition(async pos => { const p: [number, number] = [pos.coords.longitude, pos.coords.latitude]; setFareQuote(null); setLocation(p); setMapCenter(p); setPickupCoords(p); setDistance(null); setPrice(null); setShowEstimate(false); setPinTarget('pickup'); setSheetSnap(25); try { const raw = await reverseTomTom(p); const real = cleanAddress(raw); setPickup(real); setRideError('') } catch { setPickup('My Location - Polokwane') } }, error => setRideError('Could not access your location: ' + errMsg(error)), { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }) }
+  async function useMyLocation() { navigator.geolocation.getCurrentPosition(async pos => { const p: [number, number] = [pos.coords.longitude, pos.coords.latitude]; setGpsAccuracy(pos.coords.accuracy ?? null); setFareQuote(null); setLocation(p); setMapCenter(p); setPickupCoords(p); setDistance(null); setPrice(null); setShowEstimate(false); setPinTarget('pickup'); setSheetSnap(25); try { const raw = await reverseTomTom(p); const real = cleanAddress(raw); setPickup(real); setRideError('') } catch { setPickup('My Location - Polokwane') } }, error => setRideError('Could not access your location: ' + errMsg(error)), { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }) }
   async function requestRide() { if (!verificationLoaded) { setRideError('Safety verification is still loading. Please try again.'); return }; if (!pickup.trim() || !dropoff.trim()) { setRideError('Choose a pickup and destination.'); setSheetSnap(50); return }; const { data: { user } } = await supabase.auth.getUser(); const effectiveId = user?.id || profile.id; const { data: passengerProfile } = await supabase.from('profiles').select('is_banned').eq('id', effectiveId).single(); if (passengerProfile?.is_banned) { setRideError('Your account is banned - contact support on 064 101 8991'); return }; await createRide() }
   async function createRide() {
     setLoading(true); setRideError('')
@@ -278,7 +280,7 @@ export function PassengerHome({ profile }: { profile: Profile }) {
     {cancelledNotification && (<div style={{ position: 'fixed', top: 'calc(env(safe-area-inset-top) + 70px)', left: '12px', right: '12px', zIndex: 99999, background: '#ff3b30', borderRadius: '16px', padding: '16px', display: 'flex', gap: '12px', alignItems: 'center' }}><div style={{ width: '48px', height: '48px', borderRadius: '24px', background: 'white', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '24px' }}>❌</div><div style={{ flex: 1 }}><div style={{ color: 'white', fontWeight: '900' }}>Driver Cancelled!</div><div style={{ color: 'white', fontSize: '13px' }}>{cancelledNotification}</div></div><button onClick={() => setCancelledNotification(null)} style={{ background: 'white', color: '#ff3b30', border: 'none', borderRadius: '20px', padding: '8px 14px', fontWeight: 'bold' }}>OK</button></div>)}
     <div style={{ position: 'absolute', inset: '0 0 0 0', top: 'calc(env(safe-area-inset-top) + 56px)', bottom: 0, zIndex: 1 }}>
       <Suspense fallback={<div aria-label="Loading map" style={{ width: '100%', height: '100%', background: bg2 }} />}>
-        <PassengerTomTomMap center={mapCenter} route={route} driverLocation={liveDriverLocation?.coordinates || (driverProfile?.current_lat != null && driverProfile.current_lng != null ? [driverProfile.current_lng, driverProfile.current_lat] : undefined)} availableCars={nearbyCars as any} theme={theme} onMapMove={ride || completedRide || completedReceipt ? undefined : onMapMove} />
+        <PassengerTomTomMap center={mapCenter} route={route} driverLocation={liveDriverLocation?.coordinates || (driverProfile?.current_lat != null && driverProfile.current_lng != null ? [driverProfile.current_lng, driverProfile.current_lat] : undefined)} accuracy={gpsAccuracy} availableCars={nearbyCars as any} theme={theme} onMapMove={ride || completedRide || completedReceipt ? undefined : onMapMove} />
       </Suspense>
       {!ride && !completedRide && !completedReceipt && (
         <>

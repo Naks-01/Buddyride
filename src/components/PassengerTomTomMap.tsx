@@ -4,13 +4,6 @@ import 'maplibre-gl/dist/maplibre-gl.css'
 
 const TOMTOM_KEY = import.meta.env.VITE_TOMTOM_API_KEY as string
 
-function isWebGLAvailable() {
-  try {
-    const canvas = document.createElement('canvas')
-    return !!(canvas.getContext('webgl2') || canvas.getContext('webgl') || canvas.getContext('experimental-webgl'))
-  } catch { return false }
-}
-
 function parseRouteToLngLats(route: any): [number, number][] {
   if (!route) return []
   try {
@@ -51,7 +44,7 @@ function makeMarker(bg: string, size: number, emoji?: string) {
 function isValidLocation(location?: [number, number] | null): location is [number, number] {
   return Boolean(location && Number.isFinite(location[0]) && Number.isFinite(location[1])
     && location[0] >= -180 && location[0] <= 180 && location[1] >= -90 && location[1] <= 90
-    && (location[0] !== 0 || location[1] !== 0))
+    && location[0] !== 0 && location[1] !== 0)
 }
 
 function getStyle(theme: 'dark' | 'light') {
@@ -70,7 +63,7 @@ function getStyle(theme: 'dark' | 'light') {
   } as any
 }
 
-export function PassengerTomTomMap({ center, route, driverLocation, availableCars = [], theme = 'light', onMapMove }: { center: [number, number]; route?: any; driverLocation?: [number, number]; availableCars?: any[]; theme?: 'dark' | 'light'; onMapMove?: (coords: [number, number]) => void }) {
+export function PassengerTomTomMap({ center, route, driverLocation, accuracy, availableCars = [], theme = 'light', onMapMove }: { center: [number, number]; route?: any; driverLocation?: [number, number]; accuracy?: number | null; availableCars?: any[]; theme?: 'dark' | 'light'; onMapMove?: (coords: [number, number]) => void }) {
   const [mapFailed, setMapFailed] = useState(false)
   const [mapFallbackReason, setMapFallbackReason] = useState('')
   const mapRef = useRef<maplibregl.Map | null>(null)
@@ -88,11 +81,6 @@ export function PassengerTomTomMap({ center, route, driverLocation, availableCar
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return
-    if (!isWebGLAvailable()) {
-      setMapFallbackReason('Maps are unavailable on this device. Enable hardware acceleration or update Chrome.')
-      setMapFailed(true)
-      return
-    }
     try {
       const routeCenter = parseRouteToLngLats(routeRef.current)[0]
       const safeCenter = isValidLocation(center) ? center
@@ -101,7 +89,6 @@ export function PassengerTomTomMap({ center, route, driverLocation, availableCar
             : isValidLocation(routeCenter) ? routeCenter : null
       if (!safeCenter) {
         setMapFallbackReason('Waiting for a valid location. The map will appear when a pickup location is available.')
-        setMapFailed(true)
         return
       }
       setMapFailed(false)
@@ -113,7 +100,8 @@ export function PassengerTomTomMap({ center, route, driverLocation, availableCar
         attributionControl: false,
       })
       map.setPadding({ top: 0, bottom: 220, left: 0, right: 0 })
-      map.on('error', () => setMapFailed(true))
+      map.jumpTo({ center: [safeCenter[0], safeCenter[1]] })
+      map.on('error', () => setMapFallbackReason('Map tiles could not be loaded. Check your internet connection.'))
       map.on('movestart', (e: any) => { if (e.originalEvent) userHasDraggedRef.current = true })
       map.on('moveend', (e: any) => {
         if (userHasDraggedRef.current && onMapMoveRef.current && e.originalEvent) {
@@ -132,6 +120,7 @@ export function PassengerTomTomMap({ center, route, driverLocation, availableCar
       }
     } catch (e) {
       console.warn('Passenger map failed', e)
+      setMapFallbackReason('The map could not start on this device.')
       setMapFailed(true)
     }
   }, [Boolean(isValidLocation(center)), Boolean(isValidLocation(driverLocation)), Boolean(isValidLocation(parseRouteToLngLats(route)[0]))])
@@ -147,6 +136,12 @@ export function PassengerTomTomMap({ center, route, driverLocation, availableCar
     try { mapRef.current?.remove() } catch {}
     mapRef.current = null
   }, [mapFailed])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !isValidLocation(center)) return
+    map.jumpTo({ center })
+  }, [center])
 
   useEffect(() => {
     const map = mapRef.current
@@ -212,22 +207,12 @@ export function PassengerTomTomMap({ center, route, driverLocation, availableCar
 
   const isDark = theme === 'dark'
 
-  if (mapFailed) {
-    return (
-      <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 190, width: '100%', background: isDark ? '#171719' : '#E6F0FF', display: 'grid', placeItems: 'center', padding: 20, textAlign: 'center' }}>
-        <div>
-          <div style={{ fontSize: 48 }}>📍</div>
-          <h3 style={{ fontWeight: 800, margin: '10px 0 6px' }}>Map unavailable</h3>
-          <p style={{ opacity: 0.7, fontSize: 14 }}>{mapFallbackReason || 'You can still book below - enter pickup and destination.'}</p>
-          {isValidLocation(center) && <p style={{ fontSize: 13, marginTop: 10 }}>{center[1].toFixed(4)}, {center[0].toFixed(4)}</p>}
-        </div>
-      </div>
-    )
-  }
-
   return (
     <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 190, width: '100%', background: isDark ? '#171719' : '#E6F0FF', overflow: 'hidden' }}>
       <div ref={containerRef} style={{ width: '100%', height: '100%', touchAction: 'none' }} />
+      {(mapFallbackReason || accuracy != null) && <div role="status" style={{ position: 'absolute', top: 8, left: 12, right: 72, zIndex: 2, padding: '8px 12px', borderRadius: 10, background: mapFallbackReason || (accuracy != null && accuracy > 100) ? '#FFF4CE' : '#E8F5E9', color: mapFallbackReason || (accuracy != null && accuracy > 100) ? '#663C00' : '#14532D', fontSize: 12, fontWeight: 700 }}>
+        {mapFallbackReason || (accuracy != null ? `GPS accuracy ±${Math.round(accuracy)}m${accuracy > 100 ? '. Map is active; waiting for a more precise fix.' : ''}` : '')}
+      </div>}
       <div style={{ position: 'absolute', top: 80, right: 12, zIndex: 500, display: 'flex', flexDirection: 'column', gap: 8 }}>
         <button onClick={() => mapRef.current?.zoomIn()} style={{ width: 44, height: 44, borderRadius: 12, background: isDark ? '#242426' : '#ffffff', color: isDark ? 'white' : '#111111', border: `1px solid ${isDark ? '#38383a' : '#ddd'}`, fontSize: 22, fontWeight: 900, display: 'grid', placeItems: 'center', boxShadow: '0 4px 16px rgba(0,0,0,.14)', cursor: 'pointer' }}>+</button>
         <button onClick={() => mapRef.current?.zoomOut()} style={{ width: 44, height: 44, borderRadius: 12, background: isDark ? '#242426' : '#ffffff', color: isDark ? 'white' : '#111111', border: `1px solid ${isDark ? '#38383a' : '#ddd'}`, fontSize: 22, fontWeight: 900, display: 'grid', placeItems: 'center', boxShadow: '0 4px 16px rgba(0,0,0,.14)', cursor: 'pointer' }}>−</button>

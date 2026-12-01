@@ -106,10 +106,11 @@ export function DriverHome({ profile }: { profile: Profile }) {
   const { bundleCredits, bundleCount, reloadBundle, loading: bundleLoading } = useBundle(profile.id)
   const { missingFields, missingLabels, vehicleOk, reloadVehicle, vehicle } = useVehicleCheck(profile.id) as any
   const { docsOk: docsOkHook, verified: verifiedHook } = useDocsCheck(profile.id) as any
-  const { location: gpsLoc, lastLoc } = useDriverLocation(profile.id, isOnline, !!ride)
+  const { location: gpsLoc, lastLoc, accuracy: gpsAccuracy } = useDriverLocation(profile.id, isOnline, !!ride)
   const location = gpsLoc && gpsLoc[0] !== 0 && gpsLoc[1] !== 0 ? gpsLoc : lastLoc.current
   const driverApproved = profile.role === 'driver' && profile.is_verified === true && profile.verification_status === 'approved' && profile.is_banned !== true
-  const hasGpsFix = Boolean(location && Number.isFinite(location[0]) && Number.isFinite(location[1]) && (location[0] !== 0 || location[1] !== 0))
+  const hasGpsFix = Boolean(location && Number.isFinite(location[0]) && Number.isFinite(location[1])
+    && location[0] !== 0 && location[1] !== 0 && (gpsAccuracy === null || gpsAccuracy <= 100))
 
   function notifyError(message: string) {
     setToast(message)
@@ -395,7 +396,7 @@ export function DriverHome({ profile }: { profile: Profile }) {
   return (
     <div style={{ height: '100dvh', position: 'relative', overflow: 'hidden', background: THEME_BG }}>
       <input ref={fileRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={handlePhoto} />
-      <div style={{ position: 'absolute', top: 56, left: 0, right: 0, bottom: 0 }}><DriverTomTomMap center={location} driverLocation={location || undefined} route={route} theme={theme} /></div>
+      <div style={{ position: 'absolute', top: 56, left: 0, right: 0, bottom: 0 }}><DriverTomTomMap center={location} driverLocation={location || undefined} accuracy={gpsAccuracy} route={route} theme={theme} /></div>
 
       <header style={{ position: 'relative', zIndex: 300, display: 'flex', gap: 10, padding: 12, background: THEME_BG, borderBottom: `1px solid ${THEME_BORDER}`, alignItems: 'center' }}>
         <button onClick={() => setShowMenu(true)} style={{ width: 44, height: 44, borderRadius: '50%', border: `1px solid ${THEME_BORDER}`, background: isDark ? '#1e293b' : '#fff', display: 'grid', placeItems: 'center', fontSize: 20, fontWeight: 800, color: THEME_TEXT, cursor: 'pointer', flexShrink: 0 }}>☰</button>

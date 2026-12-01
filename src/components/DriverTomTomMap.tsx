@@ -5,6 +5,7 @@ import 'maplibre-gl/dist/maplibre-gl.css'
 type Props = {
   center?: [number, number] | null
   driverLocation?: [number, number]
+  accuracy?: number | null
   route?: any
   bearing?: number
   speedKmh?: number
@@ -13,13 +14,6 @@ type Props = {
   theme?: string
   onMapMove?: () => void
   bottomOffset?: number
-}
-
-function isWebGLAvailable() {
-  try {
-    const canvas = document.createElement('canvas')
-    return !!(canvas.getContext('webgl2') || canvas.getContext('webgl') || canvas.getContext('experimental-webgl'))
-  } catch { return false }
 }
 
 function parseRoute(route: any): [number, number][] {
@@ -49,7 +43,7 @@ function lerpAngle(a: number, b: number, t: number) {
 function isValidLocation(location?: [number, number] | null): location is [number, number] {
   return Boolean(location && Number.isFinite(location[0]) && Number.isFinite(location[1])
     && location[0] >= -180 && location[0] <= 180 && location[1] >= -90 && location[1] <= 90
-    && (location[0] !== 0 || location[1] !== 0))
+    && location[0] !== 0 && location[1] !== 0)
 }
 
 function getMapStyle(theme: string | undefined) {
@@ -114,7 +108,7 @@ function drawRoute(map: maplibregl.Map, route: any, isDark: boolean) {
   } catch {}
 }
 
-export function DriverTomTomMap({ center, driverLocation, route, bearing = 0, followDriver = true, onMapMove, theme = 'light', bottomOffset = 0 }: Props) {
+export function DriverTomTomMap({ center, driverLocation, accuracy, route, bearing = 0, followDriver = true, onMapMove, theme = 'light', bottomOffset = 0 }: Props) {
   const [mapFailed, setMapFailed] = useState(false)
   const [mapFallbackReason, setMapFallbackReason] = useState('')
   const mapRef = useRef<maplibregl.Map | null>(null)
@@ -139,18 +133,12 @@ export function DriverTomTomMap({ center, driverLocation, route, bearing = 0, fo
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return
-    if (!isWebGLAvailable()) {
-      setMapFallbackReason('Maps are unavailable on this device. Enable hardware acceleration or update Chrome.')
-      setMapFailed(true)
-      return
-    }
     try {
       const safeCenter = isValidLocation(driverLocation) ? driverLocation
         : isValidLocation(center) ? center
           : isValidLocation(currentPos.current) ? currentPos.current : null
       if (!safeCenter) {
         setMapFallbackReason('Waiting for a valid GPS location. The map will appear when location is available.')
-        setMapFailed(true)
         return
       }
       setMapFailed(false)
@@ -164,11 +152,13 @@ export function DriverTomTomMap({ center, driverLocation, route, bearing = 0, fo
       })
       mapRef.current = map
       map.setPadding(getPadding())
-      map.on('error', () => setMapFailed(true))
+      map.jumpTo({ center: [safeCenter[0], safeCenter[1]], padding: getPadding() })
+      map.on('error', () => setMapFallbackReason('Map tiles could not be loaded. Check your internet connection.'))
       map.on('movestart', (e: any) => { if (e.originalEvent) onMapMoveRef.current?.() })
       return () => { if (animRef.current) cancelAnimationFrame(animRef.current); try { map.remove() } catch {}; mapRef.current = null }
     } catch (e) {
-      console.warn('Map failed, showing fallback', e)
+      console.warn('Map initialization failed', e)
+      setMapFallbackReason('The map could not start on this device.')
       setMapFailed(true)
     }
   }, [Boolean(isValidLocation(driverLocation)), Boolean(isValidLocation(center))])
@@ -190,7 +180,7 @@ export function DriverTomTomMap({ center, driverLocation, route, bearing = 0, fo
     try {
       map.setPadding(getPadding())
       if (currentPos.current && followRef.current) {
-        map.easeTo({ center: currentPos.current, padding: getPadding(), duration: 300 })
+        map.jumpTo({ center: currentPos.current, padding: getPadding() })
       }
     } catch {}
   }, [bottomOffset])
@@ -230,7 +220,7 @@ export function DriverTomTomMap({ center, driverLocation, route, bearing = 0, fo
       markerElRef.current = el
       currentPos.current = lngLat; currentBearing.current = bearing
       markerRef.current = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat(lngLat).addTo(map)
-      map.easeTo({ center: lngLat, padding: getPadding(), duration: 500 })
+      map.jumpTo({ center: lngLat, padding: getPadding() })
       return
     }
     const start = currentPos.current || lngLat
@@ -259,22 +249,12 @@ export function DriverTomTomMap({ center, driverLocation, route, bearing = 0, fo
     try { if (map.isStyleLoaded()) draw(); else map.once('load', draw) } catch {}
   }, [route, isDark])
 
-  if (mapFailed) {
-    return (
-      <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, width: '100%', background: isDark ? '#0e0e10' : '#F8F9FA', display: 'grid', placeItems: 'center', padding: 20, textAlign: 'center' }}>
-        <div>
-          <div style={{ fontSize: 48 }}>📍</div>
-          <h3 style={{ fontWeight: 800, margin: '10px 0 6px' }}>Map unavailable</h3>
-          <p style={{ opacity: 0.7, fontSize: 14 }}>{mapFallbackReason || 'You can still accept trips and buy bundles below.'}</p>
-          {driverLocation && <p style={{ fontSize: 13, marginTop: 10 }}>Your location: {driverLocation[1].toFixed(4)}, {driverLocation[0].toFixed(4)}</p>}
-        </div>
-      </div>
-    )
-  }
-
   return (
     <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, width: '100%', background: isDark ? '#0e0e10' : '#F8F9FA', overflow: 'hidden' }}>
       <div ref={containerRef} style={{ width: '100%', height: '100%' }} />
+      {(mapFallbackReason || accuracy != null) && <div role="status" style={{ position: 'absolute', top: 8, left: 12, right: 72, zIndex: 2, padding: '8px 12px', borderRadius: 10, background: mapFallbackReason || (accuracy != null && accuracy > 100) ? '#FFF4CE' : '#E8F5E9', color: mapFallbackReason || (accuracy != null && accuracy > 100) ? '#663C00' : '#14532D', fontSize: 12, fontWeight: 700 }}>
+        {mapFallbackReason || (accuracy != null ? `GPS accuracy ±${Math.round(accuracy)}m${accuracy > 100 ? '. Map is active; waiting for a more precise fix.' : ''}` : '')}
+      </div>}
       <div style={{ position: 'absolute', top: 80, right: 12, zIndex: 500, display: 'flex', flexDirection: 'column', gap: 8 }}>
         <button onClick={() => mapRef.current?.zoomIn()} style={{ width: 44, height: 44, borderRadius: 12, background: isDark ? '#1c1c1e' : '#ffffff', color: isDark ? 'white' : '#111111', border: `1px solid ${isDark ? '#333' : '#ddd'}`, fontSize: 22, fontWeight: 900, display: 'grid', placeItems: 'center', boxShadow: '0 4px 16px rgba(0,0,0,.14)' }}>+</button>
         <button onClick={() => mapRef.current?.zoomOut()} style={{ width: 44, height: 44, borderRadius: 12, background: isDark ? '#1c1c1e' : '#ffffff', color: isDark ? 'white' : '#111111', border: `1px solid ${isDark ? '#333' : '#ddd'}`, fontSize: 22, fontWeight: 900, display: 'grid', placeItems: 'center', boxShadow: '0 4px 16px rgba(0,0,0,.14)' }}>−</button>

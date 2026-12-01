@@ -89,6 +89,20 @@ test('maps do not initialize at zero coordinates or default to a city', async ()
   assert.match(bundles, /price between 10 and 50/)
 })
 
+test('valid GPS accuracy never gates map initialization or map rendering', async () => {
+  const passengerMap = await read('../src/components/PassengerTomTomMap.tsx')
+  const driverMap = await read('../src/components/DriverTomTomMap.tsx')
+  const locationHook = await read('../src/hooks/useDriverLocation.ts')
+  for (const map of [passengerMap, driverMap]) {
+    assert.doesNotMatch(map, /isWebGLAvailable/)
+    assert.doesNotMatch(map, /if \(mapFailed\)\s*\{\s*return/)
+    assert.match(map, /map\.jumpTo\(\{ center: \[safeCenter\[0\], safeCenter\[1\]\]/)
+    assert.match(map, /GPS accuracy ±/)
+  }
+  assert.match(locationHook, /setLocation\(pos\)/)
+  assert.match(locationHook, /map is active; waiting for a more precise fix/i)
+})
+
 test('PWA shell has an offline fallback and a manifest', async () => {
   const html = await read('../index.html')
   const worker = await read('../public/sw.js')
