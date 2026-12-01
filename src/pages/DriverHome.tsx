@@ -23,7 +23,7 @@ const CATEGORIES = [
   { id: 'buddy_max', name: 'Buddy Max', seats: '6-7 seats', desc: 'XL • Groups & luggage • Base 40 / R12 per km' },
 ]
 const MIN_KM = 2
-const MAX_KM = 5
+const MAX_KM = 10
 
 const ALL_DOCS = REQUIRED_DOCS.map(d => ({
   id: normalizeDocType(d.type),
@@ -348,18 +348,19 @@ export function DriverHome({ profile }: { profile: Profile }) {
   useEffect(() => { if (!incoming) return; setCountdown(EXPIRE); timer.current = setInterval(() => setCountdown(s => { if (s <= 1) { void decline(incoming.id); return 0 } return s - 1 }), 1000); return () => clearInterval(timer.current) }, [incoming?.id])
   useEffect(() => {
     if (!isOnline || ride) return
-    const ch = createRealtimeChannel(`offers-${profile.id}`).on('postgres_changes', { event: '*', schema: 'public', table: 'ride_requests', filter: `driver_id=eq.${profile.id}` }, async (p: any) => {
-      if (p.new?.status === 'pending') {
-        const { data } = await supabase.from('rides').select('*').eq('id', p.new.ride_id).eq('status', 'searching').single()
+    const ch = createRealtimeChannel(`offers-${profile.id}`).on('postgres_changes', { event: '*', schema: 'public', table: 'ride_requests', filter: `driver_id=eq.${profile.id}` }, async (payload: any) => {
+      console.log('New trip payload', payload)
+      if (payload.new?.status === 'pending') {
+        const { data } = await supabase.from('rides').select('*').eq('id', payload.new.ride_id).eq('status', 'searching').single()
         if (!data) return
         const pickupLat = Number((data as any).pickup_lat); const pickupLng = Number((data as any).pickup_lng)
         const driverLat = lastLoc.current?.[1] ?? location[1]; const driverLng = lastLoc.current?.[0] ?? location[0]
         if (pickupLat && pickupLng && driverLat && driverLng) {
           const dist = getDistanceKm(driverLat, driverLng, pickupLat, pickupLng)
           if (dist > pickupRef.current.distance) {
-            await supabase.from('ride_requests').update({ status: 'declined' }).eq('ride_id', p.new.ride_id).eq('driver_id', profile.id); return
+            await supabase.from('ride_requests').update({ status: 'declined' }).eq('ride_id', payload.new.ride_id).eq('driver_id', profile.id); return
           }
-          if (pickupRef.current.autoAccept) { await accept(p.new.ride_id); return }
+          if (pickupRef.current.autoAccept) { await accept(payload.new.ride_id); return }
         }
         setIncoming(data as Ride)
       }
