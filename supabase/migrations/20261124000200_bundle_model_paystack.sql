@@ -3,32 +3,18 @@
 -- Apply after the existing BuddyRide migrations. Requires profiles, rides, is_admin().
 
 create table if not exists public.bundle_prices (
-  id uuid primary key default gen_random_uuid(),
-  name text not null,
-  label text not null,
-  category text not null default 'buddy_plus' check (category in ('buddy_lite','buddy_plus','buddy_max')),
+  category text primary key check (category in ('buddy_lite','buddy_plus','buddy_max')),
   trips integer not null check (trips between 1 and 10000),
-  price numeric(10,2) not null check (price between 10 and 50),
-  active boolean not null default true,
-  popular boolean not null default false,
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now()
+  price numeric(10,2) not null,
+  valid_days integer not null check (valid_days > 0),
+  is_active boolean not null default true
 );
-alter table public.bundle_prices add column if not exists name text;
-alter table public.bundle_prices add column if not exists label text;
+alter table public.bundle_prices add column if not exists valid_days integer;
+alter table public.bundle_prices add column if not exists is_active boolean not null default true;
 alter table public.bundle_prices add column if not exists category text default 'buddy_plus';
-alter table public.bundle_prices add column if not exists active boolean not null default true;
-alter table public.bundle_prices add column if not exists popular boolean not null default false;
-update public.bundle_prices set name=coalesce(nullif(name,''),nullif(label,''),trips::text || ' trips'),
-  label=coalesce(nullif(label,''),nullif(name,''),trips::text || ' trips'),
-  category=case when category in ('buddy_lite','buddy_plus','buddy_max') then category else 'buddy_plus' end;
-alter table public.bundle_prices alter column name set not null;
-alter table public.bundle_prices alter column label set not null;
+update public.bundle_prices set valid_days = 30 where valid_days is null;
+alter table public.bundle_prices alter column valid_days set not null;
 alter table public.bundle_prices alter column category set not null;
-update public.bundle_prices set active = false where price not between 10 and 50;
-alter table public.bundle_prices drop constraint if exists bundle_prices_price_check;
-alter table public.bundle_prices
-  add constraint bundle_prices_price_range_check check (price between 10 and 50) not valid;
 
 -- Keep the legacy price column used by the admin finance screen, and amount used by the payment ledger.
 create table if not exists public.bundle_purchases (
@@ -38,6 +24,7 @@ create table if not exists public.bundle_purchases (
   category text not null default 'buddy_plus',
   bundle_name text not null default 'Bundle',
   trips integer not null default 1,
+  valid_days integer not null default 30,
   amount numeric(10,2) not null default 0,
   price numeric(10,2) not null default 0,
   currency text not null default 'ZAR',
@@ -52,6 +39,7 @@ alter table public.bundle_purchases add column if not exists bundle_price_id tex
 alter table public.bundle_purchases add column if not exists category text default 'buddy_plus';
 alter table public.bundle_purchases add column if not exists bundle_name text default 'Legacy bundle';
 alter table public.bundle_purchases add column if not exists trips integer default 1;
+alter table public.bundle_purchases add column if not exists valid_days integer default 30;
 alter table public.bundle_purchases add column if not exists amount numeric(10,2);
 alter table public.bundle_purchases add column if not exists price numeric(10,2);
 alter table public.bundle_purchases add column if not exists currency text default 'ZAR';
@@ -64,7 +52,8 @@ alter table public.bundle_purchases add column if not exists activated_bundle_id
 alter table public.bundle_purchases alter column bundle_price_id type text using bundle_price_id::text;
 update public.bundle_purchases set amount=coalesce(amount,price,0), price=coalesce(price,amount,0),
   category=case when category in ('buddy_lite','buddy_plus','buddy_max') then category else 'buddy_plus' end,
-  bundle_name=coalesce(nullif(bundle_name,''),'Legacy bundle'), trips=greatest(coalesce(trips,1),1), currency='ZAR',
+  bundle_name=coalesce(nullif(bundle_name,''),'Legacy bundle'), trips=greatest(coalesce(trips,1),1),
+  valid_days=greatest(coalesce(valid_days,30),1), currency='ZAR',
   status=case when status in ('pending','paid','failed','abandoned','refunded') then status else 'paid' end;
 alter table public.bundle_purchases alter column status set default 'pending';
 create unique index if not exists bundle_purchases_paystack_reference_uidx on public.bundle_purchases(paystack_reference) where paystack_reference is not null;
@@ -80,7 +69,9 @@ create table if not exists public.driver_bundles (
   amount_paid numeric(10,2) not null default 0,
   status text not null default 'active',
   payment_reference text,
-  expires_at timestamptz not null default (now() + interval '31 days'),
+  expires_at timestamptz not null,
+  bundle_category text not null,
+  bundle_expires_at timestamptz not null,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -92,13 +83,23 @@ alter table public.driver_bundles add column if not exists trips_remaining integ
 alter table public.driver_bundles add column if not exists amount_paid numeric(10,2) default 0;
 alter table public.driver_bundles add column if not exists status text default 'active';
 alter table public.driver_bundles add column if not exists payment_reference text;
-alter table public.driver_bundles add column if not exists expires_at timestamptz default (now()+interval '31 days');
+alter table public.driver_bundles add column if not exists expires_at timestamptz;
+alter table public.driver_bundles add column if not exists bundle_category text;
+alter table public.driver_bundles add column if not exists bundle_expires_at timestamptz;
 alter table public.driver_bundles add column if not exists created_at timestamptz not null default now();
 alter table public.driver_bundles add column if not exists updated_at timestamptz not null default now();
 alter table public.driver_bundles alter column bundle_id type text using bundle_id::text;
 update public.driver_bundles set category=case when category in ('buddy_lite','buddy_plus','buddy_max') then category else 'buddy_plus' end,
   trips_total=greatest(coalesce(trips_total,1),1), trips_remaining=greatest(coalesce(trips_remaining,0),0),
-  amount_paid=coalesce(amount_paid,0), status=coalesce(status,'active'), expires_at=coalesce(expires_at,now()+interval '31 days');
+  amount_paid=coalesce(amount_paid,0), status=coalesce(status,'active'),
+  expires_at=coalesce(expires_at,now()+interval '30 days'),
+  bundle_category=case when category in ('buddy_lite','buddy_plus','buddy_max') then category else 'buddy_plus' end,
+  bundle_expires_at=coalesce(bundle_expires_at,expires_at,now()+interval '30 days');
+alter table public.driver_bundles
+  alter column expires_at set not null,
+  alter column bundle_category set not null,
+  alter column bundle_expires_at set not null,
+  alter column expires_at drop default;
 create unique index if not exists driver_bundles_purchase_uidx on public.driver_bundles(purchase_id) where purchase_id is not null;
 
 -- Invalidate browser-simulated bundle credits from the old demo purchase path.
@@ -139,7 +140,7 @@ grant all on public.bundle_prices, public.bundle_purchases, public.driver_bundle
 
 drop policy if exists bundle_prices_read_active on public.bundle_prices;
 create policy bundle_prices_read_active on public.bundle_prices for select to authenticated
-  using (active or public.is_admin());
+  using (is_active or public.is_admin());
 drop policy if exists bundle_prices_admin_manage on public.bundle_prices;
 create policy bundle_prices_admin_manage on public.bundle_prices for all to authenticated
   using (public.is_admin()) with check (public.is_admin());
@@ -159,6 +160,7 @@ as $$
 declare
   purchase public.bundle_purchases%rowtype;
   new_bundle_id uuid;
+  expiry timestamptz;
 begin
   select * into purchase from public.bundle_purchases
     where paystack_reference = p_reference for update;
@@ -170,18 +172,23 @@ begin
     return purchase.activated_bundle_id;
   end if;
   if purchase.status <> 'pending' then raise exception 'Bundle purchase is not pending'; end if;
+  if purchase.trips <= 0 or purchase.valid_days <= 0
+    or purchase.category not in ('buddy_lite','buddy_plus','buddy_max') then
+    raise exception 'Bundle purchase configuration is invalid';
+  end if;
 
+  expiry := now() + make_interval(days => purchase.valid_days);
   update public.bundle_purchases set status = 'paid', paid_at = now(),
     paystack_transaction_id = p_transaction_id
     where id = purchase.id;
 
   insert into public.driver_bundles (
-    driver_id, purchase_id, bundle_id, category, trips_total, trips_remaining,
-    amount_paid, status, payment_reference, expires_at
+    driver_id, purchase_id, bundle_id, category, bundle_category, trips_total,
+    trips_remaining, amount_paid, status, payment_reference, expires_at, bundle_expires_at
   ) values (
-    purchase.driver_id, purchase.id, purchase.bundle_price_id, purchase.category,
+    purchase.driver_id, purchase.id, purchase.bundle_price_id, purchase.category, purchase.category,
     purchase.trips, purchase.trips, purchase.amount, 'active', purchase.paystack_reference,
-    now() + interval '31 days'
+    expiry, expiry
   ) returning id into new_bundle_id;
 
   update public.bundle_purchases set activated_bundle_id = new_bundle_id where id = purchase.id;

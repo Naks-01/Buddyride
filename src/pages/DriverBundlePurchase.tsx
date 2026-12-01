@@ -6,27 +6,28 @@ const BRAND = '#0066FF'
 const BRAND_DARK = '#0052CC'
 const SUPPORT_WA = '27641018991'
 
-const CATEGORIES = [
-  { id: 'buddy_lite', name: 'Buddy Lite', icon: '🛺', seats: '2 seats', desc: 'Small & cheapest' },
-  { id: 'buddy_plus', name: 'Buddy Plus', icon: '🚗', seats: '3 seats', desc: 'Standard - popular' },
-  { id: 'buddy_max', name: 'Buddy Max', icon: '🚐', seats: '7 seats', desc: 'Family van' },
-]
-function normalizeCategory(raw: string | null | undefined) {
-  const v = String(raw || '').toLowerCase().trim()
-  if (v === 'go' || v === 'economy' || v === 'buddy' || v === 'buddy_lite') return 'buddy_lite'
-  if (v === 'comfort' || v === 'buddy_plus') return 'buddy_plus'
-  if (v === 'xl' || v === 'buddy_xl' || v === 'buddy_family' || v === 'family' || v === 'buddy_max') return 'buddy_max'
-  return 'buddy_plus'
+const CATEGORY_LABELS: Record<string, string> = {
+  buddy_lite: 'Buddy Lite (2 seats)',
+  buddy_plus: 'Buddy (4 seats) - POPULAR',
+  buddy_max: 'Buddy XL (7 seats)',
+}
+
+function PaystackLogo() {
+  return (
+    <span role="img" aria-label="Paystack" style={{ display: 'inline-flex', alignItems: 'center', gap: 7, color: '#011b33', fontWeight: 800, letterSpacing: '-.03em' }}>
+      <svg aria-hidden="true" width="20" height="20" viewBox="0 0 20 20" fill="none">
+        <path d="M2 4h16v3H2zM4 9h14v3H4zM2 14h12v3H2z" fill="#00c3f7" />
+      </svg>
+      <span>Paystack</span>
+    </span>
+  )
 }
 
 type Bundle = {
-  id: string
-  name: string
+  category: 'buddy_lite' | 'buddy_plus' | 'buddy_max'
   trips: number
   price: number
-  popular?: boolean
-  saving?: string
-  category?: string
+  validDays: number
 }
 
 export function DriverBundlePurchase({ profile, onBack }: { profile: Profile; onBack: () => void }) {
@@ -35,7 +36,6 @@ export function DriverBundlePurchase({ profile, onBack }: { profile: Profile; on
   const [buying, setBuying] = useState<string | null>(null)
   const [msg, setMsg] = useState('')
   const [isError, setIsError] = useState(false)
-  const [selectedCategory, setSelectedCategory] = useState('buddy_plus')
   const [bundles, setBundles] = useState<Bundle[]>([])
   const [loadingBundles, setLoadingBundles] = useState(true)
 
@@ -60,28 +60,30 @@ export function DriverBundlePurchase({ profile, onBack }: { profile: Profile; on
     }
   }
 
-  async function loadBundlesForCategory(cat: string) {
+  async function loadBundles() {
     setLoadingBundles(true)
     try {
-      const normalized = normalizeCategory(cat)
-      const { data, error } = await supabase.from('bundle_prices').select('*').eq('category', normalized).eq('active', true).order('trips', { ascending: true })
-      if (!error && data && data.length > 0) {
-        const mapped: Bundle[] = (data as any[]).map((r, i) => ({
-          id: String(r.id),
-          name: String(r.name || r.label || `${r.trips} trips`),
-          trips: Number(r.trips || 0),
-          price: Number(r.price || 0),
-          saving: r.saving || `R${(Number(r.price || 0) / Math.max(1, Number(r.trips || 1))).toFixed(0)}/trip`,
-          popular: i === 1 || r.popular === true || r.is_popular === true,
-          category: normalized,
-        })).filter(b => b.trips > 0 && b.price > 0)
-        if (mapped.length > 0) { setBundles(mapped); return }
-      }
-      setBundles([])
+      const { data, error } = await supabase
+        .from('bundle_prices')
+        .select('*')
+        .eq('is_active', true)
+        .order('trips')
+      if (error) throw error
+      const allowedCategories = Object.keys(CATEGORY_LABELS)
+      const mapped: Bundle[] = (data || [])
+        .filter(row => allowedCategories.includes(row.category))
+        .map(row => ({
+          category: row.category as Bundle['category'],
+          trips: Number(row.trips),
+          price: Number(row.price),
+          validDays: Number(row.valid_days),
+        }))
+        .filter(bundle => bundle.trips > 0 && bundle.price > 0 && bundle.validDays > 0)
+      setBundles(mapped)
     } catch (error) {
       setBundles([])
-      setMsg(error instanceof Error ? error.message : 'Could not load bundle prices')
       setIsError(true)
+      setMsg(error instanceof Error ? error.message : 'Could not load bundle prices')
     } finally {
       setLoadingBundles(false)
     }
@@ -126,16 +128,11 @@ export function DriverBundlePurchase({ profile, onBack }: { profile: Profile; on
   }, [profile.id])
 
   useEffect(() => { void loadCredits() }, [profile.id])
-  useEffect(() => { void loadBundlesForCategory(selectedCategory) }, [selectedCategory])
-
-  useEffect(() => {
-    const rt = (profile as any)?.ride_type
-    if (rt) setSelectedCategory(normalizeCategory(rt))
-  }, [profile])
+  useEffect(() => { void loadBundles() }, [])
 
   async function handleBuy(bundle: Bundle) {
     if (buying) return
-    setBuying(bundle.id)
+    setBuying(bundle.category)
     setMsg('')
     setIsError(false)
     try {
@@ -146,7 +143,7 @@ export function DriverBundlePurchase({ profile, onBack }: { profile: Profile; on
       const res = await fetch(`${supabaseUrl}/functions/v1/start-bundle-checkout`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'apikey': anonKey, 'Authorization': `Bearer ${session.access_token}` },
-        body: JSON.stringify({ bundle_price_id: bundle.id, category: normalizeCategory(selectedCategory) })
+        body: JSON.stringify({ category: bundle.category })
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || 'Paystack failed')
@@ -158,8 +155,6 @@ export function DriverBundlePurchase({ profile, onBack }: { profile: Profile; on
       setBuying(null)
     }
   }
-
-  const selectedCatInfo = CATEGORIES.find(c => c.id === normalizeCategory(selectedCategory)) || CATEGORIES[1]
 
   return (
     <main style={{ minHeight: '100dvh', background: '#f5f5f7', color: '#111827', padding: '20px 16px 32px', fontFamily: 'Inter, sans-serif' }}>
@@ -184,29 +179,8 @@ export function DriverBundlePurchase({ profile, onBack }: { profile: Profile; on
           <div style={{ marginTop: 10, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <span style={{ background: 'rgba(255,255,255,.2)', padding: '6px 10px', borderRadius: 99, fontSize: 12, fontWeight: 800 }}>💵 CASH + CARD</span>
             <span style={{ background: 'rgba(255,255,255,.2)', padding: '6px 10px', borderRadius: 99, fontSize: 12, fontWeight: 800 }}>🇿🇦 LIMPOPO OWN</span>
-            <span style={{ background: 'rgba(255,255,255,.2)', padding: '6px 10px', borderRadius: 99, fontSize: 12, fontWeight: 800 }}>⏳ EXPIRES 31 DAYS</span>
+            <span style={{ background: 'rgba(255,255,255,.2)', padding: '6px 10px', borderRadius: 99, fontSize: 12, fontWeight: 800 }}>⏳ VALIDITY SHOWN PER BUNDLE</span>
           </div>
-        </div>
-
-        <div style={{ background: '#fff', border: '1px solid #E4E7EC', borderRadius: 16, padding: 14, marginBottom: 16 }}>
-          <strong style={{ fontSize: 14 }}>1. Choose your category</strong>
-          <p style={{ margin: '4px 0 10px', fontSize: 12, color: '#667085' }}>Must match your car + what passenger books.</p>
-          <div style={{ display: 'grid', gap: 8 }}>
-            {CATEGORIES.map(c => {
-              const isSel = normalizeCategory(selectedCategory) === c.id
-              return (
-                <button key={c.id} onClick={() => setSelectedCategory(c.id)} style={{ display: 'flex', gap: 10, alignItems: 'center', textAlign: 'left', padding: 12, borderRadius: 12, border: isSel ? `2px solid ${BRAND}` : '1px solid #E4E7EC', background: isSel ? '#E6F0FF' : '#F2F4F7', cursor: 'pointer', color: '#111827' }}>
-                  <span style={{ fontSize: 22 }}>{c.icon}</span>
-                  <span style={{ flex: 1 }}>
-                    <strong style={{ display: 'block', fontSize: 14, color: '#111827' }}>{c.name} • {c.seats}</strong>
-                    <span style={{ fontSize: 12, color: '#667085' }}>{c.desc}</span>
-                  </span>
-                  {isSel && <span style={{ fontSize: 18, color: BRAND }}>✓</span>}
-                </button>
-              )
-            })}
-          </div>
-          <p style={{ margin: '10px 0 0', fontSize: 12, color: '#667085' }}>Buying for: <strong style={{ color: '#111827' }}>{selectedCatInfo.icon} {selectedCatInfo.name} • {selectedCatInfo.seats}</strong></p>
         </div>
 
         <div style={{ background: '#fff', border: '1px solid #E4E7EC', borderRadius: 16, padding: 14, marginBottom: 16 }}>
@@ -215,7 +189,7 @@ export function DriverBundlePurchase({ profile, onBack }: { profile: Profile; on
             <li><strong style={{ color: '#111827' }}>1 credit = Normal ride</strong> - Trips under 100km</li>
             <li><strong style={{ color: '#111827' }}>2 credits = Long distance</strong> - Trips of 100km or longer</li>
             <li>Rider pays YOU directly. No hidden fees.</li>
-            <li><strong style={{ color: '#111827' }}>All bundles expire 31 days after purchase</strong> - use them before they expire. No refunds after expiry.</li>
+            <li><strong style={{ color: '#111827' }}>Each bundle expires after its listed validity period</strong> - use credits before expiry.</li>
           </ul>
         </div>
 
@@ -225,27 +199,25 @@ export function DriverBundlePurchase({ profile, onBack }: { profile: Profile; on
           </div>
         )}
 
-        <strong style={{ fontSize: 14, display: 'block', marginBottom: 10 }}>2. Choose bundle for {selectedCatInfo.name}</strong>
-        {loadingBundles ? <p style={{ fontSize: 13, color: '#667085' }}>Loading bundles for {selectedCatInfo.name}...</p> : bundles.length === 0 ? <p style={{fontSize:13,color:'#B42318'}}>No active bundles are configured for this vehicle category. Please contact BuddyRide support.</p> : (
+        <strong style={{ fontSize: 14, display: 'block', marginBottom: 10 }}>Choose a trip bundle</strong>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10, padding: '8px 10px', width: 'fit-content', background: '#fff', border: '1px solid #E4E7EC', borderRadius: 10 }}>
+          <span style={{ fontSize: 12, color: '#667085' }}>Secure checkout with</span>
+          <PaystackLogo />
+        </div>
+        {loadingBundles ? <p style={{ fontSize: 13, color: '#667085' }}>Loading active bundles...</p> : bundles.length === 0 ? <p style={{fontSize:13,color:'#B42318'}}>No active bundles are configured. Please contact BuddyRide support.</p> : (
         <div style={{ display: 'grid', gap: 12 }}>
           {bundles.map(bundle => {
-            const isBuying = buying === bundle.id
+            const isBuying = buying === bundle.category
             return (
-              <div key={bundle.id} style={{ padding: 16, borderRadius: 16, background: '#fff', border: bundle.popular ? `2px solid ${BRAND}` : '1px solid #E4E7EC', boxShadow: bundle.popular ? `0 0 0 4px rgba(0,102,255,.12)` : '0 5px 18px rgba(0,0,0,.08)', position: 'relative' }}>
-                {bundle.popular && <span style={{ position: 'absolute', top: -10, left: 16, background: BRAND, color: 'white', fontSize: 11, fontWeight: 800, padding: '3px 8px', borderRadius: 99 }}>MOST POPULAR</span>}
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <div>
-                    <strong style={{ fontSize: 16 }}>{bundle.name} - {bundle.trips} trips</strong>
-                    <div style={{ fontSize: 12, color: '#667085', marginTop: 2 }}>{selectedCatInfo.name} • Expires 31 days</div>
-                  </div>
-                  <strong style={{ fontSize: 20 }}>R{bundle.price}</strong>
-                </div>
+              <div key={bundle.category} style={{ padding: 16, borderRadius: 16, background: '#fff', border: bundle.category === 'buddy_plus' ? `2px solid ${BRAND}` : '1px solid #E4E7EC', boxShadow: bundle.category === 'buddy_plus' ? `0 0 0 4px rgba(0,102,255,.12)` : '0 5px 18px rgba(0,0,0,.08)', position: 'relative' }}>
+                <strong style={{ fontSize: 16 }}>{CATEGORY_LABELS[bundle.category]}</strong>
+                <div style={{ fontSize: 14, color: '#667085', marginTop: 6 }}>{bundle.trips} trips • {bundle.validDays} days • R{bundle.price}</div>
                 <button
                   disabled={!!buying}
                   onClick={() => void handleBuy(bundle)}
-                  style={{ marginTop: 12, width: '100%', padding: 14, borderRadius: 12, border: 0, background: bundle.popular ? BRAND : '#111827', color: 'white', fontWeight: 800, fontSize: 15, cursor: buying ? 'not-allowed' : 'pointer', opacity: buying ? 0.6 : 1 }}
+                  style={{ marginTop: 12, width: '100%', padding: 14, borderRadius: 12, border: 0, background: bundle.category === 'buddy_plus' ? BRAND : '#111827', color: 'white', fontWeight: 800, fontSize: 15, cursor: buying ? 'not-allowed' : 'pointer', opacity: buying ? 0.6 : 1 }}
                 >
-                  {isBuying ? 'Processing...' : `Buy ${bundle.trips} trips - R${bundle.price} • ${selectedCatInfo.name}`}
+                  {isBuying ? 'Processing...' : 'Pay with Paystack / Card'}
                 </button>
               </div>
             )

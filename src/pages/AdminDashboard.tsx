@@ -27,7 +27,12 @@ type DriverLocation = { driver_id: string, lat: number, lng: number }
 type PendingUser = { id: string, full_name: string, email: string, phone_number: string, verification_status: string, avatar_url: string, created_at: string, role: string, ride_type?: string | null, is_verified?: boolean }
 
 type AdminModule = 'admin-dashboard' | 'admin-docs' | 'admin-rides' | 'admin-passengers' | 'admin-finance' | 'admin-support' | 'admin-zones' | 'admin-settings' | 'admin-bundles'
-type BundlePrice = { id: string, name: string, label: string, category: string, trips: number, price: number, active: boolean, popular: boolean }
+type BundlePrice = { category: string, trips: number, price: number, valid_days: number, is_active: boolean }
+const BUNDLE_LABELS: Record<string, string> = {
+  buddy_lite: 'Buddy Lite (2 seats)',
+  buddy_plus: 'Buddy (4 seats) - POPULAR',
+  buddy_max: 'Buddy XL (7 seats)',
+}
 
 export function AdminDashboard({ onBack, onDocs, onAdminModule }: { onBack: () => void; onDocs: (driverId: string) => void; onAdminModule?: (m: AdminModule) => void }) {
   const [authorization, setAuthorization] = useState<'checking' | 'authorized' | 'unauthorized'>('checking')
@@ -79,12 +84,22 @@ export function AdminDashboard({ onBack, onDocs, onAdminModule }: { onBack: () =
   }, [])
 
   async function loadBundles() {
-    const { data } = await supabase.from('bundle_prices').select('*').order('category').order('trips')
-    if (data) setBundles(data as BundlePrice[])
+    const { data, error } = await supabase.from('bundle_prices').select('category,trips,price,valid_days,is_active').order('trips')
+    if (error) {
+      setMsg(`Bundle prices could not be loaded: ${error.message}`)
+      return
+    }
+    setBundles((data || []).map(bundle => ({
+      category: bundle.category,
+      trips: Number(bundle.trips),
+      price: Number(bundle.price),
+      valid_days: Number(bundle.valid_days),
+      is_active: Boolean(bundle.is_active),
+    })))
   }
-  async function updateBundle(id: string, field: 'price' | 'trips' | 'active' | 'popular', value: number | boolean) {
-    setBundleSaving(id)
-    const { error } = await supabase.from('bundle_prices').update({ [field]: value }).eq('id', id)
+  async function updateBundle(category: string, field: 'price' | 'is_active', value: number | boolean) {
+    setBundleSaving(category)
+    const { error } = await supabase.from('bundle_prices').update({ [field]: value }).eq('category', category)
     if (error) setMsg(`Bundle update failed: ${error.message}`)
     else setMsg('Bundle updated - driver app will see new price instantly.')
     await loadBundles()
@@ -353,17 +368,16 @@ export function AdminDashboard({ onBack, onDocs, onAdminModule }: { onBack: () =
         <div style={{ display: 'grid', gap: 8 }}>
           {CATEGORIES.map(cat => (
             <div key={cat.id}>
-              <div style={{ fontWeight: 800, margin: '10px 0 6px', color: text }}>{cat.icon} {cat.name}</div>
-              {bundles.filter(b => normalizeCategory(b.category) === cat.id).map(b => (
-                <div key={b.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '10px 0', borderBottom: `1px solid ${border}`, flexWrap: 'wrap' }}>
-                  <div><div style={{ fontWeight: 700 }}>{b.label} {b.popular ? '⭐ POPULAR' : ''}</div><div style={{ fontSize: 12, color: subText }}>{b.trips} trips • R{(b.price / b.trips).toFixed(2)} per trip</div></div>
+              <div style={{ fontWeight: 800, margin: '10px 0 6px', color: text }}>{cat.icon} {BUNDLE_LABELS[cat.id]}</div>
+              {bundles.filter(b => b.category === cat.id).map(b => (
+                <div key={b.category} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '10px 0', borderBottom: `1px solid ${border}`, flexWrap: 'wrap' }}>
+                  <div><div style={{ fontWeight: 700 }}>{BUNDLE_LABELS[b.category] || b.category}</div><div style={{ fontSize: 12, color: subText }}>{b.trips} trips • {b.valid_days} days • R{b.price}</div></div>
                   <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                     <span style={{ color: subText }}>R</span>
-                    <input type="number" defaultValue={b.price} key={`${b.id}-${b.price}`}
-                      onBlur={e => { const v = parseFloat(e.target.value); if (!isNaN(v) && v !== b.price) void updateBundle(b.id, 'price', v) }}
+                    <input type="number" min="0.01" step="0.01" defaultValue={b.price} key={`${b.category}-${b.price}`}
+                      onBlur={e => { const v = parseFloat(e.target.value); if (!isNaN(v) && v > 0 && v !== b.price) void updateBundle(b.category, 'price', v) }}
                       style={{ width: 90, background: '#000', color: 'white', border: `1px solid ${border}`, borderRadius: 8, padding: '8px' }} />
-                    <button disabled={bundleSaving === b.id} onClick={() => void updateBundle(b.id, 'active', !b.active)} style={{ padding: '8px 12px', borderRadius: 8, background: b.active ? '#16a34a' : '#7f1d1d', color: 'white', border: 0, fontWeight: 700, cursor: 'pointer', fontSize: 12 }}>{b.active ? 'Active' : 'Off'}</button>
-                    <button disabled={bundleSaving === b.id} onClick={() => void updateBundle(b.id, 'popular', !b.popular)} style={{ padding: '8px 12px', borderRadius: 8, background: b.popular ? BLUE : bg2, color: 'white', border: `1px solid ${border}`, fontWeight: 700, cursor: 'pointer', fontSize: 12 }}>{b.popular ? '★ Popular' : 'Make Popular'}</button>
+                    <button disabled={bundleSaving === b.category} onClick={() => void updateBundle(b.category, 'is_active', !b.is_active)} style={{ padding: '8px 12px', borderRadius: 8, background: b.is_active ? '#16a34a' : '#7f1d1d', color: 'white', border: 0, fontWeight: 700, cursor: 'pointer', fontSize: 12 }}>{b.is_active ? 'Active' : 'Off'}</button>
                   </div>
                 </div>
               ))}

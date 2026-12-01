@@ -77,7 +77,7 @@ export default function LandingPage({ onLogin, onDriverLogin }: { onLogin: () =>
         <div style={{ background: BLUE_NAVY, flex: "1 1 320px", padding: 32, color: "white" }}>
           <div style={{ color: BLUE, fontWeight: 900, fontSize: 26 }}>Driver</div>
           <h2 style={{ fontWeight: 900, fontSize: 30, color: "white" }}>Want to earn?<br /><span style={{ color: BLUE }}>Keep {driverKeeps}%</span></h2>
-          <p style={{ marginTop: 10, color: "white" }}>You pocket {driverKeeps}% of every ride<br /><span style={{ color: "#B2CCFF", fontSize: 13 }}>BuddyRide earns from driver bundle purchases — buy an active bundle to accept trips. 1 credit = 1 ride under 100km; 2 credits = 100km or longer. Bundles expire 31 days after purchase.</span></p>
+          <p style={{ marginTop: 10, color: "white" }}>You pocket {driverKeeps}% of every ride<br /><span style={{ color: "#B2CCFF", fontSize: 13 }}>BuddyRide earns from driver bundle purchases — buy an active bundle to accept trips. 1 credit = 1 ride under 100km; 2 credits = 100km or longer. Each bundle expires after its listed validity period.</span></p>
           <button onClick={handleDriverClick} style={{ marginTop: 20, width: "100%", background: BLUE, color: "white", padding: 14, borderRadius: 999, fontWeight: 900, border: "none", cursor: "pointer" }}>Start Driving Today</button>
         </div>
       </div>
@@ -108,7 +108,7 @@ export default function LandingPage({ onLogin, onDriverLogin }: { onLogin: () =>
         </div>
         <div style={{ marginTop: 24, background: '#14532d', color: 'white', padding: '16px', borderRadius: '12px', maxWidth: 700, marginLeft: 'auto', marginRight: 'auto' }}>
           <strong>🎫 For Drivers: How Bundles Work</strong>
-          <p style={{ fontSize: 13, margin: '8px 0 0', lineHeight: 1.6 }}>Purchase an active trip bundle through secure Paystack checkout to unlock trip acceptance. The required credits depend on the verified trip distance. You keep 100% of every fare. <strong>All bundles expire 31 days after purchase date — use them before they expire.</strong></p>
+          <p style={{ fontSize: 13, margin: '8px 0 0', lineHeight: 1.6 }}>Purchase an active trip bundle through secure Paystack checkout to unlock trip acceptance. The required credits depend on the verified trip distance. You keep 100% of every fare. <strong>Each bundle expires after its listed validity period — use credits before they expire.</strong></p>
         </div>
         <div style={{ marginTop: 16, background: BLUE_LIGHT, padding: '14px', borderRadius: '12px', maxWidth: 700, marginLeft: 'auto', marginRight: 'auto', fontSize: 12, color: '#182230', lineHeight: 1.6 }}>
           <strong>POPIA &amp; Safety:</strong> Trip data kept 6 months only. You can request / delete your data via Support. Every ride has SOS, Panic Button, Share Trip, Report &amp; Receipt.

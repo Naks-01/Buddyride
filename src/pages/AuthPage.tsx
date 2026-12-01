@@ -188,7 +188,7 @@ export function AuthPage({ initialMode = 'login', onAuthSuccess }: Props) {
         </div>
 
         <div style={{ marginTop: 18, textAlign: 'center', fontSize: 11, color: '#98A2B3', lineHeight: 1.5 }}>
-          By continuing you agree to BuddyRide Terms &amp; Privacy. Drivers keep 100% of fare. Bundles expire 31 days. POPIA: Trip data kept 6 months.
+          By continuing you agree to BuddyRide Terms &amp; Privacy. Drivers keep 100% of fare. Bundles expire after the validity period shown at purchase. POPIA: Trip data kept 6 months.
         </div>
 
         <div style={{ marginTop: 14, textAlign: 'center' }}>
