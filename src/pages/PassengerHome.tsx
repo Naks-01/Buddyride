@@ -9,6 +9,7 @@ import { useDriverLiveLocation } from '../lib/useDriverLiveLocation'
 import { createRealtimeChannel } from '../lib/realtime'
 import { updateRide } from '../lib/rideUpdates'
 import { supabase, type Profile, type Ride } from '../lib/supabase'
+import { playSound } from '../lib/sounds'
 
 const BLUE = '#0066FF'
 const BLUE_LIGHT = '#E6F0FF'
@@ -201,7 +202,60 @@ export function PassengerHome({ profile }: { profile: Profile }) {
   }, [profile.id])
   useEffect(() => { if (!ride?.driver_id) { setDriverProfile(null); return }; let active = true; setDriverProfile(null); async function loadDriverDetails() { const [{ data: driver, error: driverError }, { data: car, error: carError }] = await Promise.all([ supabase.from('profiles').select('full_name, avatar_url, phone, phone_number, rating').eq('id', ride!.driver_id!).maybeSingle(), supabase.from('driver_vehicles').select('make_model, colour, registration, ride_type').eq('driver_id', ride!.driver_id!).maybeSingle(), ]); if (!active) return; if (driverError) console.error('Could not load driver profile:', driverError.message); if (carError) console.error('Could not load driver vehicle details:', carError.message); setDriverProfile({ id: ride!.driver_id!, role: 'driver', email: null, full_name: driver?.full_name || 'Driver', avatar_url: driver?.avatar_url ?? null, phone: driver?.phone ?? null, phone_number: driver?.phone_number ?? driver?.phone ?? null, rating: driver?.rating ?? null, car_make: (car as any)?.make_model ?? null, car_model: (car as any)?.make_model ?? null, car_color: (car as any)?.colour ?? null, license_plate: (car as any)?.registration ?? null, car_plate: (car as any)?.registration ?? null } as any) }; void loadDriverDetails(); return () => { active = false } }, [ride?.id, ride?.driver_id])
   useEffect(() => {
-    if (!ride) return; const handleUpdate = (p: any) => { const newR = p.new as any; if (!newR) return; const oldStatus = prevStatusRef.current; const newStatus = newR.status; if (newStatus === 'rated') { setCompletedReceipt(newR as Ride); setCompletedRide(null); clearActiveRideState(); setRating(0); setRatingComment(''); setSheetSnap(50); prevStatusRef.current = newStatus; return } if (newStatus === 'completed') { playSound('complete'); prevStatusRef.current = newStatus; handleRideCompleted(newR as Ride); return } if (newStatus === 'cancelled' && newR.cancelled_by === 'driver') { playSound('cancel'); setCancelledNotification('Driver cancelled: ' + (newR.cancel_reason || 'No reason')); if (cancelledRideTimer.current) clearTimeout(cancelledRideTimer.current); cancelledRideTimer.current = setTimeout(() => { setCancelledNotification(null); clearActiveRideState(); setCompletedRide(null); setSheetSnap(25); cancelledRideTimer.current = null }, 5000) as any; prevStatusRef.current = newStatus; return } else { if (oldStatus !== newStatus) { if (newStatus === 'accepted' || newStatus === 'driver_assigned') playSound('accept'); else if (newStatus === 'arrived') playSound('arrived'); else if (['picked_up', 'in_progress', 'en_route', 'on_trip', 'driving_to_destination'].includes(newStatus as any)) playSound('start'); else if (newStatus === 'completed') playSound('complete') } }; prevStatusRef.current = newStatus; setRide(newR as Ride) }; const ch = createRealtimeChannel('ride-' + ride.id).on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'rides', filter: 'id=eq.' + ride.id }, handleUpdate).subscribe(); return () => { supabase.removeChannel(ch) } }, [ride?.id])
+    if (!ride) return
+    const handleUpdate = (payload: any) => {
+      const newRide = payload.new as any
+      if (!newRide) return
+      const oldStatus = prevStatusRef.current
+      const newStatus = newRide.status
+
+      if (newStatus === 'rated') {
+        setCompletedReceipt(newRide as Ride)
+        setCompletedRide(null)
+        clearActiveRideState()
+        setRating(0)
+        setRatingComment('')
+        setSheetSnap(50)
+        prevStatusRef.current = newStatus
+        return
+      }
+      if (newStatus === 'completed') {
+        playRideStatusSound('complete')
+        prevStatusRef.current = newStatus
+        handleRideCompleted(newRide as Ride)
+        return
+      }
+      if (newStatus === 'cancelled' && newRide.cancelled_by === 'driver') {
+        playRideStatusSound('cancel')
+        setCancelledNotification('Driver cancelled: ' + (newRide.cancel_reason || 'No reason'))
+        if (cancelledRideTimer.current) clearTimeout(cancelledRideTimer.current)
+        cancelledRideTimer.current = setTimeout(() => {
+          setCancelledNotification(null)
+          clearActiveRideState()
+          setCompletedRide(null)
+          setSheetSnap(25)
+          cancelledRideTimer.current = null
+        }, 5000) as any
+        prevStatusRef.current = newStatus
+        return
+      }
+
+      if (oldStatus !== newStatus) {
+        if (newStatus === 'accepted' || newStatus === 'driver_assigned' || newStatus === 'arrived') {
+          playSound('incoming')
+        } else if (['picked_up', 'in_progress', 'en_route', 'on_trip', 'driving_to_destination'].includes(newStatus as any)) {
+          playRideStatusSound('start')
+        }
+      }
+
+      prevStatusRef.current = newStatus
+      setRide(newRide as Ride)
+    }
+    const ch = createRealtimeChannel('ride-' + ride.id)
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'rides', filter: 'id=eq.' + ride.id }, handleUpdate)
+      .subscribe()
+    return () => { supabase.removeChannel(ch) }
+  }, [ride?.id])
   function onPickupChange(val: string) { setFareQuote(null); setPickup(val); setPickupCoords(null); setDistance(null); setPrice(null); setShowEstimate(false); if (pickupDebounce.current) clearTimeout(pickupDebounce.current); pickupDebounce.current = setTimeout(() => searchPlaces(val, setPickupSuggestions, setShowPickupSug), 300) }
   function onDropoffChange(val: string) { setFareQuote(null); setDropoff(val); setDropoffCoords(null); setDistance(null); setPrice(null); setShowEstimate(false); if (dropoffDebounce.current) clearTimeout(dropoffDebounce.current); dropoffDebounce.current = setTimeout(() => searchPlaces(val, setDropoffSuggestions, setShowDropoffSug), 300) }
   function selectPickupSuggestion(item: any) { setFareQuote(null); const cleaned = cleanAddress(item.place_name); setPickup(cleaned); setPickupCoords([item.center[0], item.center[1]]); setMapCenter([item.center[0], item.center[1]]); setDistance(null); setPrice(null); setShowEstimate(false); setRoute(undefined); setRideError(''); setShowPickupSug(false); setPinTarget('dropoff'); setSheetSnap(50) }
@@ -269,7 +323,7 @@ export function PassengerHome({ profile }: { profile: Profile }) {
   function closeVerificationCamera() { cameraStreamRef.current?.getTracks().forEach(track => track.stop()); cameraStreamRef.current = null; setCameraDocument(null); setCameraError(''); setCameraReady(false) }
   async function handleGalleryFile(file: File) { const doc = galleryDocRef.current || cameraDocument; if (!doc) return; closeVerificationCamera(); await uploadPassengerVerification(doc, file) }
   async function captureVerificationPhoto() { const video = cameraVideoRef.current; const verificationDocument = cameraDocument; if (!video || !verificationDocument || !video.videoWidth || !video.videoHeight) { setCameraError('Camera not ready'); return }; const canvas = window.document.createElement('canvas'); canvas.width = video.videoWidth; canvas.height = video.videoHeight; const context = canvas.getContext('2d'); if (!context) { setCameraError('Could not capture'); return }; context.drawImage(video, 0, 0, canvas.width, canvas.height); const photo = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.85)); if (!photo) { setCameraError('Could not capture'); return }; closeVerificationCamera(); await uploadPassengerVerification(verificationDocument, photo) }
-  function playSound(type: 'accept' | 'arrived' | 'start' | 'complete' | 'cancel' = 'accept') { const sounds: any = { accept: 'https://cdn.pixabay.com/download/audio/2021/08/04/audio_0625c8b9d2.mp3?filename=success-1-6297.mp3', arrived: 'https://cdn.pixabay.com/download/audio/2021/08/04/audio_0625c8b9d2.mp3?filename=notification-2-269292.mp3', start: 'https://cdn.pixabay.com/download/audio/2022/03/24/audio_1d171a2a6f.mp3?filename=notification-sound-7062.mp3', complete: 'https://cdn.pixabay.com/download/audio/2021/08/04/audio_0625c8b9d2.mp3?filename=success-1-6297.mp3', cancel: 'https://cdn.pixabay.com/download/audio/2021/08/04/audio_0625c8b9d2.mp3?filename=notification-sound-7062.mp3' }; try { const audio = new Audio(sounds[type]); audio.volume = 1.0; audio.play().catch(() => {}) } catch {}; if ('vibrate' in navigator) { if (type === 'arrived') navigator.vibrate([200, 100, 200, 100, 400]); else if (type === 'cancel') navigator.vibrate([500, 200, 500]); else navigator.vibrate(300) } }
+  function playRideStatusSound(type: 'accept' | 'arrived' | 'start' | 'complete' | 'cancel' = 'accept') { const sounds: any = { accept: 'https://cdn.pixabay.com/download/audio/2021/08/04/audio_0625c8b9d2.mp3?filename=success-1-6297.mp3', arrived: 'https://cdn.pixabay.com/download/audio/2021/08/04/audio_0625c8b9d2.mp3?filename=notification-2-269292.mp3', start: 'https://cdn.pixabay.com/download/audio/2022/03/24/audio_1d171a2a6f.mp3?filename=notification-sound-7062.mp3', complete: 'https://cdn.pixabay.com/download/audio/2021/08/04/audio_0625c8b9d2.mp3?filename=success-1-6297.mp3', cancel: 'https://cdn.pixabay.com/download/audio/2021/08/04/audio_0625c8b9d2.mp3?filename=notification-sound-7062.mp3' }; try { const audio = new Audio(sounds[type]); audio.volume = 1.0; audio.play().catch(() => {}) } catch {}; if ('vibrate' in navigator) { if (type === 'arrived') navigator.vibrate([200, 100, 200, 100, 400]); else if (type === 'cancel') navigator.vibrate([500, 200, 500]); else navigator.vibrate(300) } }
   return <div className={'ride-app ride-app--light'} style={{ position: 'relative', height: '100dvh', overflow: 'hidden', background: bg, color: text, paddingTop: 'env(safe-area-inset-top)' }}>
     <input ref={galleryInputRef} type="file" accept="image/jpeg,image/png,image/webp,application/pdf" style={{ display: 'none' }} onChange={e => { const f = e.target.files?.[0] as any; if (f) void handleGalleryFile(f); e.currentTarget.value = '' }} />
     {uploadToast && <div role="alert" style={{ position: 'fixed', left: 16, right: 16, bottom: 24, zIndex: 100002, margin: '0 auto', maxWidth: 480, padding: '12px 16px', borderRadius: 10, background: '#b91c1c', color: 'white', fontWeight: 700 }}>Upload failed: {uploadToast}</div>}

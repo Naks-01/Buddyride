@@ -14,6 +14,7 @@ import { IncomingRideSheet } from '../hooks/IncomingRideSheet'
 import { useGlobalTheme } from '../hooks/useGlobalTheme'
 import { REQUIRED_DOCS, normalizeDocType } from '../lib/driverDocuments'
 import compressImageFile from '../lib/compressImageFile'
+import { playSound, startIncomingLoop } from '../lib/sounds'
 
 const EXPIRE = 15
 const BLUE = '#0066FF'
@@ -71,6 +72,7 @@ export function DriverHome({ profile }: { profile: Profile }) {
   const [countdown, setCountdown] = useState(EXPIRE)
   const [showChat, setShowChat] = useState(false)
   const timer = useRef<any>(null)
+  const incomingSoundLoop = useRef<number | null>(null)
   const [showFix, setShowFix] = useState(false)
   const [showMenu, setShowMenu] = useState(false)
   const [showDocs, setShowDocs] = useState(false)
@@ -116,6 +118,13 @@ export function DriverHome({ profile }: { profile: Profile }) {
     setToast(message)
     if (toastTimer.current !== null) window.clearTimeout(toastTimer.current)
     toastTimer.current = window.setTimeout(() => setToast(''), 4500)
+  }
+
+  function stopIncomingSoundLoop() {
+    if (incomingSoundLoop.current !== null) {
+      window.clearInterval(incomingSoundLoop.current)
+      incomingSoundLoop.current = null
+    }
   }
 
   useEffect(() => () => { if (toastTimer.current !== null) window.clearTimeout(toastTimer.current) }, [])
@@ -327,13 +336,15 @@ export function DriverHome({ profile }: { profile: Profile }) {
 
   async function accept(id: string) {
     clearInterval(timer.current)
+    stopIncomingSoundLoop()
+    playSound('incoming')
     const { error } = await supabase.rpc('accept_ride_with_bundle', { p_ride_id: id })
     if (error) { if (String(error.message || '').includes('NO_CREDITS')) { go('/driver/bundle'); return } alert(error.message); return }
     const { data } = await supabase.from('rides').select('*').eq('id', id).single()
     if (data) { setRide(data as Ride); try { const dest: [number, number] = [Number((data as any).pickup_lng), Number((data as any).pickup_lat)]; const r = await getRoute(lastLoc.current, dest); setRoute(r.geometry) } catch {} }
     reloadBundle(); setIncoming(null); setIsOnline(false)
   }
-  async function decline(id: string) { clearInterval(timer.current); await supabase.from('ride_requests').update({ status: 'declined' }).eq('ride_id', id).eq('driver_id', profile.id); setIncoming(null) }
+  async function decline(id: string) { clearInterval(timer.current); stopIncomingSoundLoop(); await supabase.from('ride_requests').update({ status: 'declined' }).eq('ride_id', id).eq('driver_id', profile.id); setIncoming(null) }
   async function handleTripAction() {
     if (!ride) return
     const s = String(ride.status)
@@ -351,20 +362,22 @@ export function DriverHome({ profile }: { profile: Profile }) {
     const ch = createRealtimeChannel(`offers-${profile.id}`).on('postgres_changes', { event: '*', schema: 'public', table: 'ride_requests', filter: `driver_id=eq.${profile.id}` }, async (payload: any) => {
       console.log('New trip payload', payload)
       if (payload.new?.status === 'pending') {
+        if (incomingSoundLoop.current === null) incomingSoundLoop.current = startIncomingLoop()
         const { data } = await supabase.from('rides').select('*').eq('id', payload.new.ride_id).eq('status', 'searching').single()
-        if (!data) return
+        if (!data) { stopIncomingSoundLoop(); return }
         const pickupLat = Number((data as any).pickup_lat); const pickupLng = Number((data as any).pickup_lng)
         const driverLat = lastLoc.current?.[1] ?? location[1]; const driverLng = lastLoc.current?.[0] ?? location[0]
         if (pickupLat && pickupLng && driverLat && driverLng) {
           const dist = getDistanceKm(driverLat, driverLng, pickupLat, pickupLng)
           if (dist > pickupRef.current.distance) {
+            stopIncomingSoundLoop()
             await supabase.from('ride_requests').update({ status: 'declined' }).eq('ride_id', payload.new.ride_id).eq('driver_id', profile.id); return
           }
           if (pickupRef.current.autoAccept) { await accept(payload.new.ride_id); return }
         }
         setIncoming(data as Ride)
       }
-    }).subscribe(); return () => { supabase.removeChannel(ch) }
+    }).subscribe(); return () => { supabase.removeChannel(ch); stopIncomingSoundLoop() }
   }, [isOnline, ride])
 
   const pct = ((pickupDistance - MIN_KM) / (MAX_KM - MIN_KM)) * 100
