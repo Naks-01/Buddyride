@@ -35,6 +35,24 @@ test('driver online state depends on a successful dispatch status write', async 
   assert.match(driver, /if \(!statusSaved\) throw new Error\('Could not save your availability to the dispatch system/)
 })
 
+test('driver home bundle balance only selects deployed active unexpired bundle fields', async () => {
+  const hook = await read('../src/hooks/useBundle.ts')
+  assert.match(hook, /\.select\('id,trips_remaining,expires_at,status,created_at'\)/)
+  assert.match(hook, /\.eq\('status', 'active'\)/)
+  assert.match(hook, /\.gt\('trips_remaining', 0\)/)
+  assert.match(hook, /\.gt\('expires_at', now\)/)
+  assert.doesNotMatch(hook, /bundle_type/)
+})
+
+test('payment verification only activates the authenticated driver purchase', async () => {
+  const verify = await read('../supabase/functions/verify-bundle-payment/index.ts')
+  const migration = await read('../supabase/migrations/20261201000300_upgrade_legacy_bundle_payments.sql')
+  assert.match(verify, /p\.driver_id!==user\.id/)
+  assert.match(migration, /purchase\.driver_id, purchase\.id,[\s\S]*purchase\.trips, purchase\.trips/)
+  assert.match(migration, /make_interval\(days => purchase\.valid_days\)/)
+  assert.match(migration, /purchase\.paystack_reference, expiry, expiry/)
+})
+
 test('bundle-model finance does not pretend to execute driver bank payouts', async () => {
   const finance = await read('../src/pages/AdminFinance.tsx')
   assert.match(finance, /Bundle Sales/)

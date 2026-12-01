@@ -6,7 +6,6 @@ export type DriverBundle = {
   trips_remaining: number
   expires_at: string | null
   status: string | null
-  bundle_type?: string | null
   created_at?: string | null
 }
 
@@ -25,17 +24,18 @@ export function useBundle(driverId: string) {
     setLoading(true)
     setError('')
     try {
+      const now = new Date().toISOString()
       const { data, error: qError } = await supabase.from('driver_bundles')
-        .select('id,trips_remaining,expires_at,status,bundle_type,created_at')
+        .select('id,trips_remaining,expires_at,status,created_at')
         .eq('driver_id', driverId)
         .eq('status', 'active')
         .gt('trips_remaining', 0)
+        .gt('expires_at', now)
         .order('expires_at', { ascending: true })
       // FIX: Race guard - slow request must not overwrite newer one
       if (reqId !== reqIdRef.current) return 0
       if (qError) throw qError
-      const now = new Date()
-      const valid = ((data || []) as DriverBundle[]).filter((b) => !b.expires_at || new Date(b.expires_at) > now)
+      const valid = (data || []) as DriverBundle[]
       const total = valid.reduce((s, b) => s + Number(b.trips_remaining || 0), 0)
       setCredits(total)
       setCount(valid.length)
