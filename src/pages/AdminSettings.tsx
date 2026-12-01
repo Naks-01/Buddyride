@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { supabase } from '../lib/supabase'
 
 type FareRule = { id: string, category: string, base_fare: number, per_km: number, per_min: number, min_fare: number, max_fare: number, commission_percent: number, active: boolean, _isNew?: boolean }
-type BundlePrice = { category: 'buddy_lite' | 'buddy_plus' | 'buddy_max', trips: number, price: number, valid_days: number, is_active: boolean }
+type BundlePrice = { id: number, category: 'buddy_lite' | 'buddy_plus' | 'buddy_max', trips: number, price: number, valid_days: number, is_active: boolean }
 
 const BUNDLE_LABELS: Record<BundlePrice['category'], string> = {
   buddy_lite: 'Buddy Lite (2 seats)',
@@ -23,12 +23,12 @@ export function AdminSettings({ onBack }: { onBack: () => void }) {
     async function load() {
       const [fareRes, bundleRes] = await Promise.all([
         supabase.from('fare_rules').select('id,category,base_fare,per_km,per_min,min_fare,max_fare,commission_percent,active').order('category'),
-        supabase.from('bundle_prices').select('category,trips,price,valid_days,is_active').order('trips'),
+        supabase.from('bundle_prices').select('id,category,trips,price,valid_days,is_active').order('trips'),
       ])
       if (fareRes.error) setMessage(`Could not load fare_rules: ${fareRes.error.message} — Run: UPDATE fare_rules SET commission_percent=0;`)
       else setRules((fareRes.data || []).map((r: any) => ({ id: r.id, category: r.category, base_fare: Number(r.base_fare ?? 0), per_km: Number(r.per_km ?? 0), per_min: Number(r.per_min ?? 0), min_fare: Number(r.min_fare ?? 0), max_fare: Number(r.max_fare ?? 0), commission_percent: 0, active: r.active ?? true })))
       if (bundleRes.error) setMessage((prev) => prev + ` | Bundle prices: ${bundleRes.error.message}`)
-      else setBundles((bundleRes.data || []).map((b: any) => ({ category: b.category, trips: Number(b.trips), price: Number(b.price), valid_days: Number(b.valid_days), is_active: Boolean(b.is_active) })))
+      else setBundles((bundleRes.data || []).map((b: any) => ({ id: Number(b.id), category: b.category, trips: Number(b.trips), price: Number(b.price), valid_days: Number(b.valid_days), is_active: Boolean(b.is_active) })))
       setLoading(false)
     }
     void load()
@@ -52,7 +52,7 @@ export function AdminSettings({ onBack }: { onBack: () => void }) {
           price: b.price,
           valid_days: b.valid_days,
           is_active: b.is_active,
-        }).eq('category', b.category)
+        }).eq('id', b.id)
         if (error) throw error
       }
       setMessage(`✅ Saved. Fare rules and bundle prices saved. Drivers keep 100% of fares.`)
@@ -68,9 +68,9 @@ export function AdminSettings({ onBack }: { onBack: () => void }) {
       return { ...r, [field]: Number.isNaN(num) ? 0 : num }
     }))
   }
-  function updateBundle(category: BundlePrice['category'], field: 'trips' | 'price' | 'valid_days' | 'is_active', value: string | boolean) {
+  function updateBundle(id: number, field: 'trips' | 'price' | 'valid_days' | 'is_active', value: string | boolean) {
     setBundles(current => current.map(b => {
-      if (b.category !== category) return b
+      if (b.id !== id) return b
       if (field === 'is_active') return { ...b, is_active: Boolean(value) }
       const num = value === '' ? 0 : Number(value)
       return { ...b, [field]: Number.isNaN(num) ? 0 : num }
@@ -104,13 +104,13 @@ export function AdminSettings({ onBack }: { onBack: () => void }) {
         <h2 style={{ marginTop: 0 }}>🎫 Supabase Bundle Prices</h2>
         <p style={{ fontSize: 12, color: '#94a3b8', marginTop: 0 }}>Bundle prices and validity are stored in Supabase. Drivers retain 100% of fares; Paystack is used only to buy bundles.</p>
         {bundles.map(b => (
-          <div key={b.category} style={{ background: '#0f172a', padding: '12px', borderRadius: '10px', marginBottom: '10px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(120px,1fr))', gap: '10px' }}>
+          <div key={b.id} style={{ background: '#0f172a', padding: '12px', borderRadius: '10px', marginBottom: '10px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(120px,1fr))', gap: '10px' }}>
             <strong>{BUNDLE_LABELS[b.category]}</strong>
-            <label>Trips<input type="number" min="1" value={b.trips} onChange={e => updateBundle(b.category, 'trips', e.target.value)} style={{ display: 'block', width: '100%', padding: '10px', marginTop: '4px', borderRadius: 8, border: 0 }} /></label>
-            <label>Price (R)<input type="number" min="0.01" step="0.01" value={b.price} onChange={e => updateBundle(b.category, 'price', e.target.value)} style={{ display: 'block', width: '100%', padding: '10px', marginTop: '4px', borderRadius: 8, border: 0 }} /></label>
-            <label>Valid days<input type="number" min="1" value={b.valid_days} onChange={e => updateBundle(b.category, 'valid_days', e.target.value)} style={{ display: 'block', width: '100%', padding: '10px', marginTop: '4px', borderRadius: 8, border: 0 }} /></label>
+            <label>Trips<input type="number" min="1" value={b.trips} onChange={e => updateBundle(b.id, 'trips', e.target.value)} style={{ display: 'block', width: '100%', padding: '10px', marginTop: '4px', borderRadius: 8, border: 0 }} /></label>
+            <label>Price (R)<input type="number" min="0.01" step="0.01" value={b.price} onChange={e => updateBundle(b.id, 'price', e.target.value)} style={{ display: 'block', width: '100%', padding: '10px', marginTop: '4px', borderRadius: 8, border: 0 }} /></label>
+            <label>Valid days<input type="number" min="1" value={b.valid_days} onChange={e => updateBundle(b.id, 'valid_days', e.target.value)} style={{ display: 'block', width: '100%', padding: '10px', marginTop: '4px', borderRadius: 8, border: 0 }} /></label>
             <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', gap: 6 }}>
-              <label style={{ fontSize: 12 }}><input type="checkbox" checked={b.is_active} onChange={e => updateBundle(b.category, 'is_active', e.target.checked)} /> Active</label>
+              <label style={{ fontSize: 12 }}><input type="checkbox" checked={b.is_active} onChange={e => updateBundle(b.id, 'is_active', e.target.checked)} /> Active</label>
             </div>
           </div>
         ))}

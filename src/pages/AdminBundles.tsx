@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { supabase } from '../lib/supabase'
 
 type Bundle = {
+  id: number
   category: 'buddy_lite' | 'buddy_plus' | 'buddy_max'
   trips: number
   price: number
@@ -28,13 +29,14 @@ export default function AdminBundles() {
     setError('')
     const { data, error: loadError } = await supabase
       .from('bundle_prices')
-      .select('category,trips,price,valid_days,is_active')
+      .select('id,category,trips,price,valid_days,is_active')
       .order('trips')
     if (loadError) {
       setError(loadError.message)
       setBundles([])
     } else {
       const loaded = (data || []).map(row => ({
+        id: Number(row.id),
         category: row.category as Bundle['category'],
         trips: Number(row.trips),
         price: Number(row.price),
@@ -49,28 +51,27 @@ export default function AdminBundles() {
 
   useEffect(() => { void load() }, [])
 
-  async function saveBundle(category: Bundle['category'], field: 'trips' | 'price' | 'valid_days' | 'is_active', value: number | boolean) {
-    const saved = savedBundles.find(item => item.category === category)
+  async function saveBundle(id: number, field: 'trips' | 'price' | 'valid_days' | 'is_active', value: number | boolean) {
+    const saved = savedBundles.find(item => item.id === id)
     if (saved && value === saved[field]) return
     if (field !== 'is_active') {
       if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || (field !== 'price' && !Number.isInteger(value))) {
         setError(field === 'price' ? 'Enter a price greater than 0.' : 'Trips and validity must be positive whole numbers.')
-        if (saved) setBundles(current => current.map(item => item.category === category ? { ...item, [field]: saved[field] } : item))
+        if (saved) setBundles(current => current.map(item => item.id === id ? { ...item, [field]: saved[field] } : item))
         return
       }
     }
-    setSavingCategory(category)
+    setSavingCategory(String(id))
     setError('')
     setMessage('')
     const { error: updateError } = await supabase
       .from('bundle_prices')
       .update({ [field]: value })
-      .eq('category', category)
+      .eq('id', id)
     setSavingCategory(null)
     if (updateError) {
       setError(updateError.message)
-      if (saved) setBundles(current => current.map(item => item.category === category ? { ...item, [field]: saved[field] } : item))
-      setSavingCategory(null)
+      if (saved) setBundles(current => current.map(item => item.id === id ? { ...item, [field]: saved[field] } : item))
       return
     } else {
       setMessage('Bundle saved.')
@@ -89,7 +90,7 @@ export default function AdminBundles() {
 
       <div className="grid gap-3">
         {bundles.map(bundle => (
-          <div key={bundle.category} className="bg-zinc-900 p-3 rounded-xl flex items-center justify-between gap-3 flex-wrap">
+          <div key={bundle.id} className="bg-zinc-900 p-3 rounded-xl flex items-center justify-between gap-3 flex-wrap">
             <div>
               <div className="font-bold">{LABELS[bundle.category]}</div>
               <div className="text-xs text-gray-500">{bundle.trips} trips • {bundle.valid_days} days • R{bundle.price}</div>
@@ -101,10 +102,10 @@ export default function AdminBundles() {
                 min={1}
                 step={1}
                 value={bundle.trips}
-                onChange={event => setBundles(current => current.map(item => item.category === bundle.category ? { ...item, trips: Number(event.target.value) } : item))}
-                onBlur={event => void saveBundle(bundle.category, 'trips', Number(event.target.value))}
+                onChange={event => setBundles(current => current.map(item => item.id === bundle.id ? { ...item, trips: Number(event.target.value) } : item))}
+                onBlur={event => void saveBundle(bundle.id, 'trips', Number(event.target.value))}
                 onKeyDown={event => { if (event.key === 'Enter') (event.target as HTMLInputElement).blur() }}
-                disabled={savingCategory === bundle.category}
+                disabled={savingCategory === String(bundle.id)}
                 className="w-16 bg-black border border-zinc-700 rounded-lg px-2 py-1 text-white"
               />
               <span className="text-gray-500">R</span>
@@ -113,10 +114,10 @@ export default function AdminBundles() {
                 min={0.01}
                 step="0.01"
                 value={bundle.price}
-                onChange={event => setBundles(current => current.map(item => item.category === bundle.category ? { ...item, price: Number(event.target.value) } : item))}
-                onBlur={event => void saveBundle(bundle.category, 'price', Number(event.target.value))}
+                onChange={event => setBundles(current => current.map(item => item.id === bundle.id ? { ...item, price: Number(event.target.value) } : item))}
+                onBlur={event => void saveBundle(bundle.id, 'price', Number(event.target.value))}
                 onKeyDown={event => { if (event.key === 'Enter') (event.target as HTMLInputElement).blur() }}
-                disabled={savingCategory === bundle.category}
+                disabled={savingCategory === String(bundle.id)}
                 className="w-20 bg-black border border-zinc-700 rounded-lg px-2 py-1 text-white"
               />
               <label className="text-xs text-gray-500">Valid days</label>
@@ -125,18 +126,18 @@ export default function AdminBundles() {
                 min={1}
                 step={1}
                 value={bundle.valid_days}
-                onChange={event => setBundles(current => current.map(item => item.category === bundle.category ? { ...item, valid_days: Number(event.target.value) } : item))}
-                onBlur={event => void saveBundle(bundle.category, 'valid_days', Number(event.target.value))}
+                onChange={event => setBundles(current => current.map(item => item.id === bundle.id ? { ...item, valid_days: Number(event.target.value) } : item))}
+                onBlur={event => void saveBundle(bundle.id, 'valid_days', Number(event.target.value))}
                 onKeyDown={event => { if (event.key === 'Enter') (event.target as HTMLInputElement).blur() }}
-                disabled={savingCategory === bundle.category}
+                disabled={savingCategory === String(bundle.id)}
                 className="w-16 bg-black border border-zinc-700 rounded-lg px-2 py-1 text-white"
               />
               <button
-                onClick={() => void saveBundle(bundle.category, 'is_active', !bundle.is_active)}
-                disabled={savingCategory === bundle.category}
+                onClick={() => void saveBundle(bundle.id, 'is_active', !bundle.is_active)}
+                disabled={savingCategory === String(bundle.id)}
                 className={`px-3 py-1 rounded-full text-xs disabled:opacity-50 ${bundle.is_active ? 'bg-green-600' : 'bg-red-600'}`}
               >
-                {savingCategory === bundle.category ? 'Saving...' : bundle.is_active ? 'Active' : 'Off'}
+                {savingCategory === String(bundle.id) ? 'Saving...' : bundle.is_active ? 'Active' : 'Off'}
               </button>
             </div>
           </div>

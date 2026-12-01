@@ -38,8 +38,7 @@ $$;
 alter table public.bundle_prices
   add constraint bundle_prices_valid_days_positive_check check (valid_days > 0) not valid;
 
-create unique index if not exists bundle_prices_category_uidx
-  on public.bundle_prices(category);
+drop index if exists public.bundle_prices_category_uidx;
 
 alter table public.bundle_purchases
   add column if not exists valid_days integer;
@@ -50,6 +49,7 @@ alter table public.bundle_purchases
   alter column valid_days set not null;
 
 alter table public.driver_bundles
+  add column if not exists category text default 'buddy_plus',
   add column if not exists bundle_category text,
   add column if not exists bundle_expires_at timestamptz;
 
@@ -96,11 +96,11 @@ begin
 
   insert into public.driver_bundles (
     driver_id, purchase_id, bundle_id, category, bundle_category,
-    trips_total, trips_remaining, amount_paid, status, payment_reference,
+    trips_total, trips_remaining, price, amount_paid, status, payment_reference,
     expires_at, bundle_expires_at
   ) values (
     purchase.driver_id, purchase.id, purchase.bundle_price_id, purchase.category, purchase.category,
-    purchase.trips, purchase.trips, purchase.amount, 'active', purchase.paystack_reference,
+    purchase.trips, purchase.trips, purchase.price, purchase.amount, 'active', purchase.paystack_reference,
     expiry, expiry
   ) returning id into new_bundle_id;
 

@@ -11,6 +11,11 @@ const CATEGORY_LABELS: Record<string, string> = {
   buddy_plus: 'Buddy (4 seats) - POPULAR',
   buddy_max: 'Buddy XL (7 seats)',
 }
+const CATEGORY_SEATS: Record<string, number> = {
+  buddy_lite: 2,
+  buddy_plus: 4,
+  buddy_max: 7,
+}
 
 function PaystackLogo() {
   return (
@@ -24,6 +29,7 @@ function PaystackLogo() {
 }
 
 type Bundle = {
+  id: number
   category: 'buddy_lite' | 'buddy_plus' | 'buddy_max'
   trips: number
   price: number
@@ -73,12 +79,13 @@ export function DriverBundlePurchase({ profile, onBack }: { profile: Profile; on
       const mapped: Bundle[] = (data || [])
         .filter(row => allowedCategories.includes(row.category))
         .map(row => ({
+          id: Number(row.id),
           category: row.category as Bundle['category'],
           trips: Number(row.trips),
           price: Number(row.price),
           validDays: Number(row.valid_days),
         }))
-        .filter(bundle => bundle.trips > 0 && bundle.price > 0 && bundle.validDays > 0)
+        .filter(bundle => Number.isSafeInteger(bundle.id) && bundle.id > 0 && bundle.trips > 0 && bundle.price > 0 && bundle.validDays > 0)
       setBundles(mapped)
     } catch (error) {
       setBundles([])
@@ -132,7 +139,7 @@ export function DriverBundlePurchase({ profile, onBack }: { profile: Profile; on
 
   async function handleBuy(bundle: Bundle) {
     if (buying) return
-    setBuying(bundle.category)
+    setBuying(String(bundle.id))
     setMsg('')
     setIsError(false)
     try {
@@ -140,10 +147,18 @@ export function DriverBundlePurchase({ profile, onBack }: { profile: Profile; on
       if (!session?.access_token) throw new Error('Please login again - session expired')
       const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string
       const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string
+      const body = {
+        bundle_id: bundle.id,
+        category: bundle.category,
+        bundle_name: CATEGORY_LABELS[bundle.category],
+        seats: CATEGORY_SEATS[bundle.category],
+        trips: bundle.trips,
+      }
+      if (import.meta.env.DEV) console.info('[bundle-checkout] sending request', body)
       const res = await fetch(`${supabaseUrl}/functions/v1/start-bundle-checkout`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'apikey': anonKey, 'Authorization': `Bearer ${session.access_token}` },
-        body: JSON.stringify({ category: bundle.category })
+        body: JSON.stringify(body)
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || 'Paystack failed')
@@ -207,9 +222,9 @@ export function DriverBundlePurchase({ profile, onBack }: { profile: Profile; on
         {loadingBundles ? <p style={{ fontSize: 13, color: '#667085' }}>Loading active bundles...</p> : bundles.length === 0 ? <p style={{fontSize:13,color:'#B42318'}}>No active bundles are configured. Please contact BuddyRide support.</p> : (
         <div style={{ display: 'grid', gap: 12 }}>
           {bundles.map(bundle => {
-            const isBuying = buying === bundle.category
+            const isBuying = buying === String(bundle.id)
             return (
-              <div key={bundle.category} style={{ padding: 16, borderRadius: 16, background: '#fff', border: bundle.category === 'buddy_plus' ? `2px solid ${BRAND}` : '1px solid #E4E7EC', boxShadow: bundle.category === 'buddy_plus' ? `0 0 0 4px rgba(0,102,255,.12)` : '0 5px 18px rgba(0,0,0,.08)', position: 'relative' }}>
+              <div key={bundle.id} style={{ padding: 16, borderRadius: 16, background: '#fff', border: bundle.category === 'buddy_plus' ? `2px solid ${BRAND}` : '1px solid #E4E7EC', boxShadow: bundle.category === 'buddy_plus' ? `0 0 0 4px rgba(0,102,255,.12)` : '0 5px 18px rgba(0,0,0,.08)', position: 'relative' }}>
                 <strong style={{ fontSize: 16 }}>{CATEGORY_LABELS[bundle.category]}</strong>
                 <div style={{ fontSize: 14, color: '#667085', marginTop: 6 }}>{bundle.trips} trips • {bundle.validDays} days • R{bundle.price}</div>
                 <button
