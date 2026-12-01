@@ -44,7 +44,7 @@ export function useDriverLiveLocation(driverId: string | null) {
 
     const channel = supabase.channel(`passenger-driver-location-${driverId}`)
       .on('postgres_changes', {
-        event: '*', schema: 'public', table: 'driver_locations',
+        event: '*', schema: 'public', table: 'driver_status',
         filter: `driver_id=eq.${driverId}`,
       }, payload => {
         receivedRealtimeUpdate = true
@@ -59,8 +59,8 @@ export function useDriverLiveLocation(driverId: string | null) {
         }
       })
 
-    void supabase.from('driver_locations')
-      .select('driver_id,lat,lng,heading,updated_at')
+    void supabase.from('driver_status')
+      .select('driver_id,lat,lng,updated_at')
       .eq('driver_id', driverId).maybeSingle()
       .then(({ data, error: queryError }) => {
         if (!active || receivedRealtimeUpdate) return
@@ -70,9 +70,10 @@ export function useDriverLiveLocation(driverId: string | null) {
 
     const poll = setInterval(async () => {
       if (!active || receivedRealtimeUpdate) return
-      const { data } = await supabase.from('driver_locations')
-        .select('driver_id,lat,lng,heading,updated_at')
+      const { data, error: queryError } = await supabase.from('driver_status')
+        .select('driver_id,lat,lng,updated_at')
         .eq('driver_id', driverId).maybeSingle()
+      if (queryError) { setError(`Could not refresh the driver's location: ${queryError.message}`); return }
       if (data) applyLocation(data as DriverLocationRow)
     }, 3000)
 

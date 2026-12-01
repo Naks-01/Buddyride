@@ -29,21 +29,27 @@ export function useDriverLocation(driverId: string, isOnline: boolean, hasRide: 
     const id = driverRef.current
     if (!id) return
     if (!onlineRef.current && !rideRef.current) return
-    // FIX: Throttle 5s + min 10m move - was upserting on EVERY GPS tick, hammering DB + battery
     const now = Date.now()
     const last = lastUploadedRef.current
-    if (last && now - lastUploadRef.current < 5000) return
-    if (last) {
+    if (last && now - lastUploadRef.current < 3000) return
+    if (last && !rideRef.current) {
       const dist = Math.hypot((lng - last[0]) * 111000, (lat - last[1]) * 111000)
       if (dist < 10 && now - lastUploadRef.current < 30000) return
     }
     lastUploadRef.current = now
     lastUploadedRef.current = [lng, lat]
-    const { error } = await supabase.from('driver_locations').upsert({
-      driver_id: id, lat, lng,
-      is_online: onlineRef.current, updated_at: new Date().toISOString(),
-    }, { onConflict: 'driver_id' })
-    if (error) console.warn('[useDriverLocation] upload failed', error.message)
+    const updatedAt = new Date().toISOString()
+    const [locationResult, statusResult] = await Promise.all([
+      supabase.from('driver_locations').upsert({
+        driver_id: id, lat, lng,
+        is_online: onlineRef.current, updated_at: updatedAt,
+      }, { onConflict: 'driver_id' }),
+      supabase.from('driver_status').update({
+        lat, lng, updated_at: updatedAt,
+      }).eq('driver_id', id),
+    ])
+    if (locationResult.error) console.warn('[useDriverLocation] location upload failed', locationResult.error.message)
+    if (statusResult.error) console.warn('[useDriverLocation] live status upload failed', statusResult.error.message)
   }, [])
 
   useEffect(() => {
@@ -104,7 +110,14 @@ export function useDriverLocation(driverId: string, isOnline: boolean, hasRide: 
   // FIX: When driver goes offline, mark offline in DB - was staying online forever
   useEffect(() => {
     if (isOnline || !driverId || !lastLoc.current) return
-    void supabase.from('driver_locations').upsert({ driver_id: driverId, lat: lastLoc.current[1], lng: lastLoc.current[0], is_online: false, updated_at: new Date().toISOString() }, { onConflict: 'driver_id' })
+    const updatedAt = new Date().toISOString()
+    void Promise.all([
+      supabase.from('driver_locations').upsert({ driver_id: driverId, lat: lastLoc.current[1], lng: lastLoc.current[0], is_online: false, updated_at: updatedAt }, { onConflict: 'driver_id' }),
+      supabase.from('driver_status').update({ is_online: false, updated_at: updatedAt }).eq('driver_id', driverId),
+    ]).then(([locationResult, statusResult]) => {
+      if (locationResult.error) console.warn('[useDriverLocation] offline location update failed', locationResult.error.message)
+      if (statusResult.error) console.warn('[useDriverLocation] offline status update failed', statusResult.error.message)
+    })
   }, [isOnline, driverId])
 
   return { location, lastLoc, gpsError, accuracy, permission }

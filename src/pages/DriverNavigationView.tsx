@@ -12,6 +12,13 @@ const BLUE_LIGHT = '#E6F0FF'
 const ARRIVED_STATUSES = ['arrived', 'driver_arrived']
 const isArrivedStatus = (s: string) => ARRIVED_STATUSES.includes(s.toLowerCase())
 function toTel(phone: string) { let d = phone.replace(/\D/g, ''); if (d.startsWith('0')) d = '27' + d.slice(1); return d ? `+${d}` : phone }
+function distanceMeters(from: [number, number], to: [number, number]) {
+  const radians = (degrees: number) => degrees * Math.PI / 180
+  const dLat = radians(to[1] - from[1])
+  const dLng = radians(to[0] - from[0])
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(radians(from[1])) * Math.cos(radians(to[1])) * Math.sin(dLng / 2) ** 2
+  return 6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
+}
 function isWebGLAvailable() {
   try {
     const canvas = document.createElement('canvas')
@@ -26,6 +33,7 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
   const destMarkerRef = useRef<any>(null)
   const latestLocationRef = useRef<[number, number] | null>(null)
   const lastLocationSyncRef = useRef(0)
+  const lastProfileSyncRef = useRef(0)
   const arrivedAtRef = useRef<number | null>(null)
   const userHasInteractedRef = useRef(false)
   const routeDataRef = useRef<RouteData | null>(null)
@@ -89,11 +97,23 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
         if (Math.abs(dLng) > 0.000005 || Math.abs(dLat) > 0.000005) setBearing((Math.atan2(dLng, dLat) * 180 / Math.PI + 360) % 360)
       }
       latestLocationRef.current = coords; setLocation(coords); setLocationError('')
-      // FIX: 10s throttle, was 3s - was hammering driver_locations + profiles
-      if (Date.now() - lastLocationSyncRef.current < 10000) return
-      lastLocationSyncRef.current = Date.now()
-      void supabase.from('driver_locations').upsert({ driver_id: effectiveId, lat: coords[1], lng: coords[0], is_online: true, updated_at: new Date().toISOString() }, { onConflict: 'driver_id' }).then(() => {})
-      void supabase.from('profiles').update({ current_lat: coords[1], current_lng: coords[0] } as any).eq('id', effectiveId).then(() => {})
+      const now = Date.now()
+      if (now - lastLocationSyncRef.current < 3000) return
+      lastLocationSyncRef.current = now
+      const updatedAt = new Date(now).toISOString()
+      void Promise.all([
+        supabase.from('driver_locations').upsert({ driver_id: effectiveId, lat: coords[1], lng: coords[0], is_online: false, updated_at: updatedAt }, { onConflict: 'driver_id' }),
+        supabase.from('driver_status').update({ lat: coords[1], lng: coords[0], updated_at: updatedAt }).eq('driver_id', effectiveId),
+      ]).then(([locationsResult, statusResult]) => {
+        if (locationsResult.error) console.warn('Driver navigation location update failed:', locationsResult.error.message)
+        if (statusResult.error) console.warn('Driver navigation status update failed:', statusResult.error.message)
+      })
+      if (now - lastProfileSyncRef.current >= 10000) {
+        lastProfileSyncRef.current = now
+        void supabase.from('profiles').update({ current_lat: coords[1], current_lng: coords[0] } as any).eq('id', effectiveId).then(({ error }) => {
+          if (error) console.warn('Driver navigation profile location update failed:', error.message)
+        })
+      }
     }, err => setLocationError(err.message), { enableHighAccuracy: true, maximumAge: 1000, timeout: 10000 })
     return () => navigator.geolocation.clearWatch(watchId)
   }, [effectiveId])
@@ -183,9 +203,10 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
       if (status === 'arrived' && !['accepted', 'driver_assigned', 'driver_arriving', 'arrived', 'driver_arrived'].includes(current)) throw new Error(`Cannot mark arrived from ${current}`)
       if (status === 'in_progress' && !isArrivedStatus(current)) throw new Error(`Cannot start trip from ${current}`)
       // FIX: Check GPS distance - was allowing arrived from anywhere
-      if (status === 'arrived' && location && target) {
-        const dist = Math.hypot(location[0] - target[0], location[1] - target[1])
-        if (dist > 0.005) { if (!confirm(`You are ${Math.round(dist * 111000)}m away from pickup. Mark arrived anyway?`)) { setActionBusy(false); return } }
+      if (status === 'arrived') {
+        if (!location || !target) throw new Error('Waiting for your GPS location before confirming arrival.')
+        const distance = distanceMeters(location, target)
+        if (distance > 50) throw new Error(`Move within 50 metres of the pickup. You are about ${Math.round(distance)} metres away.`)
       }
       const payload: any = { status }
       if (status === 'arrived') payload.arrived_at = new Date().toISOString()
@@ -199,7 +220,15 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
   async function cancelNoShow() {
     if (!ride || !confirm('Passenger did not show after 5 min. Cancel as No-Show?')) return
     setActionBusy(true)
-    try { const { error } = await supabase.from('rides').update({ status: 'cancelled', cancel_reason: 'no_show', cancelled_by: 'driver', cancelled_at: new Date().toISOString() } as any).eq('id', ride.id).eq('driver_id', effectiveId); if (error) throw error; onBack() } catch (e: any) { setRideError(e.message) } finally { setActionBusy(false) }
+    try {
+      const { error } = await supabase.rpc('cancel_ride', {
+        ride_id_param: ride.id,
+        cancelled_by_param: effectiveId,
+        reason_param: 'no_show',
+      })
+      if (error) throw error
+      onBack()
+    } catch (e: any) { setRideError(e.message) } finally { setActionBusy(false) }
   }
   async function sendSos() {
     if (!confirm('Send SOS alert to admin?')) return

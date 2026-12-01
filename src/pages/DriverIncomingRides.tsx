@@ -48,7 +48,7 @@ export function DriverIncomingRides({ driverId, onBack }: { driverId: string, on
       // FIX: Only active + not expired - was counting expired bundles
       const { data: bundles } = await supabase.from('driver_bundles').select('trips_remaining').eq('driver_id', driverId).eq('status', 'active').gt('trips_remaining', 0).gt('expires_at', new Date().toISOString())
       if (bundles) setTripsLeft(bundles.reduce((s: number, b: any) => s + (b.trips_remaining || 0), 0))
-      const { data, error } = await supabase.from('ride_requests').select('*, rides(*)').eq('driver_id', driverId).eq('status', 'pending').order('created_at', { ascending: false })
+      const { data, error } = await supabase.from('ride_requests').select('*, rides(*)').eq('driver_id', driverId).eq('status', 'pending').gt('expires_at', new Date().toISOString()).order('created_at', { ascending: false })
       if (!error && data) setRequests(data as any)
       setLoading(false)
     }
@@ -89,9 +89,14 @@ export function DriverIncomingRides({ driverId, onBack }: { driverId: string, on
     } catch (e: any) { setMsg('Could not accept: ' + (e?.message || String(e))) } finally { setAccepting(null) }
   }
 
-  async function handleDecline(reqId: string) {
-    await supabase.from('ride_requests').update({ status: 'declined' }).eq('id', reqId)
-    setRequests(prev => prev.filter(r => r.id !== reqId))
+  async function handleDecline(request: RideRequest) {
+    try {
+      const { error } = await supabase.rpc('decline_ride', { ride_id_param: request.ride_id, driver_id_param: driverId })
+      if (error) throw error
+      setRequests(prev => prev.filter(r => r.id !== request.id))
+    } catch (error) {
+      setMsg(`Could not decline ride: ${error instanceof Error ? error.message : String(error)}`)
+    }
   }
 
   const goToOnboarding = () => window.location.assign('/driver/onboarding')
@@ -146,7 +151,7 @@ export function DriverIncomingRides({ driverId, onBack }: { driverId: string, on
             <div style={{ fontSize: 12, color: '#9ca3af', marginTop: 4 }}>Type: {cat.label} • {cat.seats} • Zone: {req.rides?.pickup_zone_name} • {req.rides?.distance_km ? `${req.rides.distance_km.toFixed(1)}km` : ''} • {credits} credit{credits > 1 ? 's' : ''}</div>
           </div>
           <div style={{ display: 'flex', gap: 8, marginTop: 14 }}>
-            <button onClick={() => void handleDecline(req.id)} style={{ flex: 1, padding: 12, borderRadius: 8, background: '#333', color: 'white', border: 0, fontWeight: 700 }}>Decline</button>
+            <button onClick={() => void handleDecline(req)} style={{ flex: 1, minHeight: 44, padding: 12, borderRadius: 8, background: '#333', color: 'white', border: 0, fontWeight: 700 }}>Decline</button>
             <button disabled={accepting === req.id} onClick={() => void handleAccept(req)} style={{ flex: 2, padding: 12, borderRadius: 8, background: '#22c55e', color: 'black', border: 0, fontWeight: 800, opacity: accepting === req.id ? 0.6 : 1 }}>{accepting === req.id ? 'Accepting...' : `Accept → R${req.rides?.fare?.toFixed(0)} • ${credits} credit${credits > 1 ? 's' : ''}`}</button>
           </div>
         </section>

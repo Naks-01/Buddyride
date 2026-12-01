@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import * as maplibregl from 'maplibre-gl'
 import 'maplibre-gl/dist/maplibre-gl.css'
+import { parseRouteCoordinates } from '../lib/routePolyline'
 
 type Props = {
   center?: [number, number] | null
@@ -12,25 +13,14 @@ type Props = {
   isNavigating?: boolean
   followDriver?: boolean
   theme?: string
+  routeColor?: string
+  routeDashed?: boolean
   onMapMove?: () => void
   bottomOffset?: number
 }
 
 function parseRoute(route: any): [number, number][] {
-  if (!route) return []
-  try {
-    if (route.routes?.[0]?.legs) {
-      const pts: [number, number][] = []
-      for (const leg of route.routes[0].legs) for (const p of leg.points || []) if (p.latitude !== undefined) pts.push([p.longitude, p.latitude])
-      if (pts.length >= 2) return pts
-    }
-    let coords: any = route.geometry?.coordinates || route.coordinates || route.features?.[0]?.geometry?.coordinates
-    if (Array.isArray(coords?.[0]) && typeof coords[0][0] === 'number') return coords as [number, number][]
-    if (Array.isArray(coords?.[0]?.[0])) return coords[0] as [number, number][]
-    if (Array.isArray(route.points)) return route.points.map((p: any) => [p.longitude ?? p.lng, p.latitude ?? p.lat] as [number, number])
-    if (Array.isArray(route) && route[0]?.latitude !== undefined) return route.map((p: any) => [p.longitude, p.latitude] as [number, number])
-  } catch {}
-  return []
+  return parseRouteCoordinates(route)
 }
 
 function lerpAngle(a: number, b: number, t: number) {
@@ -80,7 +70,7 @@ function getMapStyle(theme: string | undefined) {
   } as any
 }
 
-function drawRoute(map: maplibregl.Map, route: any, isDark: boolean) {
+function drawRoute(map: maplibregl.Map, route: any, isDark: boolean, routeColor: string, routeDashed: boolean) {
   const routeId = 'buddy-route'
   const outlineId = 'buddy-route-outline'
   const remove = () => {
@@ -95,20 +85,27 @@ function drawRoute(map: maplibregl.Map, route: any, isDark: boolean) {
   const coords = parseRoute(route)
   if (coords.length < 2) { remove(); return }
   const geo = { type: 'Feature', geometry: { type: 'LineString', coordinates: coords } } as any
+  const fitBounds = () => {
+    const bounds = new maplibregl.LngLatBounds()
+    coords.forEach(coordinate => bounds.extend(coordinate))
+    map.fitBounds(bounds, { padding: { top: 72, bottom: 240, left: 36, right: 36 }, duration: 0, maxZoom: 16.5 })
+  }
   try {
     if (map.getSource(routeId)) {
       ;(map.getSource(routeId) as any).setData(geo)
       ;(map.getSource(outlineId) as any).setData(geo)
+      fitBounds()
       return
     }
     map.addSource(outlineId, { type: 'geojson', data: geo })
     map.addSource(routeId, { type: 'geojson', data: geo })
-    map.addLayer({ id: outlineId, type: 'line', source: outlineId, paint: { 'line-color': isDark ? '#0e0e10' : 'white', 'line-width': 10 } })
-    map.addLayer({ id: routeId, type: 'line', source: routeId, paint: { 'line-color': '#0066FF', 'line-width': 6 } })
+    map.addLayer({ id: outlineId, type: 'line', source: outlineId, layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': isDark ? '#0e0e10' : 'white', 'line-width': 10 } })
+    map.addLayer({ id: routeId, type: 'line', source: routeId, layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': routeColor, 'line-width': 6, ...(routeDashed ? { 'line-dasharray': [2, 1.5] } : {}) } })
+    fitBounds()
   } catch {}
 }
 
-export function DriverTomTomMap({ center, driverLocation, accuracy, route, bearing = 0, followDriver = true, onMapMove, theme = 'light', bottomOffset = 0 }: Props) {
+export function DriverTomTomMap({ center, driverLocation, accuracy, route, bearing = 0, followDriver = true, onMapMove, theme = 'light', routeColor = '#2A5BD7', routeDashed = false, bottomOffset = 0 }: Props) {
   const [mapFailed, setMapFailed] = useState(false)
   const [mapFallbackReason, setMapFallbackReason] = useState('')
   const mapRef = useRef<maplibregl.Map | null>(null)
@@ -195,13 +192,13 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
       map.once('style.load', () => {
         map.setPadding(getPadding())
         map.jumpTo({ center: [centerNow.lng, centerNow.lat], zoom: zoomNow, bearing: bearingNow, padding: getPadding() })
-        drawRoute(map, routeRef.current, theme === 'dark')
+        drawRoute(map, routeRef.current, theme === 'dark', routeColor, routeDashed)
         if (markerRef.current && currentPos.current) {
           markerRef.current.addTo(map)
         }
       })
     } catch {}
-  }, [theme])
+  }, [theme, routeColor, routeDashed])
 
   useEffect(() => {
     const map = mapRef.current
@@ -244,9 +241,9 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
   useEffect(() => {
     const map = mapRef.current
     if (!map) return
-    const draw = () => drawRoute(map, route, isDark)
+    const draw = () => drawRoute(map, route, isDark, routeColor, routeDashed)
     try { if (map.isStyleLoaded()) draw(); else map.once('load', draw) } catch {}
-  }, [route, isDark])
+  }, [route, isDark, routeColor, routeDashed])
 
   return (
     <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, width: '100%', background: isDark ? '#0e0e10' : '#F8F9FA', overflow: 'hidden' }}>

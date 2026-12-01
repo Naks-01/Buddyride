@@ -151,11 +151,16 @@ export type Ride = {
   offered_driver_id?: string | null
   offer_expires_at?: string | null
   tried_driver_ids?: string[] | null
+  route_polyline?: string | null
+  distance_meters?: number | null
+  duration_seconds?: number | null
   cancel_reason?: string | null
   cancelled_by?: 'passenger' | 'driver' | 'system' | null
   cancelled_at?: string | null
   accepted_at?: string | null
+  arrived_at?: string | null
   started_at?: string | null
+  completed_at?: string | null
   ended_at?: string | null
   created_at?: string
   updated_at?: string | null
