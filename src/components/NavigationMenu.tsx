@@ -54,7 +54,7 @@ export function NavigationMenu({ profile, onSignOut, isOpen: propIsOpen, onClose
   const balance = 0
   const totalTrips = driverStatRides.length
   const acceptedTrips = driverStatRides.filter((trip) => ['completed', 'accepted', 'in_progress'].includes(trip.status || '')).length
-  const cancelledByDriver = driverStatRides.filter((trip) => trip.status === 'cancelled_by_driver' || (trip.status === 'cancelled' && trip.cancelled_by === 'driver')).length
+  const cancelledByDriver = driverStatRides.filter((trip) => trip.status === 'cancelled_by_driver' || (trip.status === 'cancelled' && trip.cancelled_by === profile?.id)).length
   const hasRating = driverStatRating !== null || profile?.rating != null
   const ratingNum = driverStatRating !== null ? driverStatRating : (profile?.rating != null ? Number(profile.rating) : null)
   const rating = ratingNum != null ? ratingNum.toFixed(2) : 'No rating yet'

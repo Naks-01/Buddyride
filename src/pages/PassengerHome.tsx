@@ -283,7 +283,7 @@ export function PassengerHome({ profile }: { profile: Profile }) {
         handleRideCompleted(newRide as Ride)
         return
       }
-      if (newStatus === 'cancelled' && newRide.cancelled_by === 'driver') {
+      if (newStatus === 'cancelled' && newRide.driver_id && newRide.cancelled_by === newRide.driver_id) {
         playRideStatusSound('cancel')
         setCancelledNotification('Driver cancelled: ' + (newRide.cancel_reason || 'No reason'))
         if (cancelledRideTimer.current) clearTimeout(cancelledRideTimer.current)
@@ -397,13 +397,15 @@ export function PassengerHome({ profile }: { profile: Profile }) {
     if (!ride) return
     if (!cancelReason) { setShowCancelReason(true); return }
     try {
-      const { data, error } = await supabase.rpc('cancel_ride', {
-        ride_id_param: ride.id,
-        cancelled_by_param: profile.id,
-        reason_param: cancelReason,
-      })
+      const { data: { user } } = await supabase.auth.getUser()
+      if (!user) throw new Error('Your session has expired. Please log in again.')
+      const { error } = await supabase.from('rides').update({
+        status: 'cancelled',
+        cancelled_at: new Date().toISOString(),
+        cancelled_by: user.id,
+        cancel_reason: cancelReason,
+      }).eq('id', ride.id)
       if (error) throw error
-      if (Number(data?.fee) > 0) window.alert(`Ride cancelled. A R${Number(data.fee).toFixed(2)} cancellation fee applies.`)
       setShowCancelReason(false); setRoute(undefined); setDriverProfile(null); setShowEstimate(false); setRide(null); setShowChat(false); setSheetSnap(25); setCancelReason('')
     } catch (error) { setRideError('Could not cancel: ' + errMsg(error)) }
   }

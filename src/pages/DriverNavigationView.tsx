@@ -221,11 +221,14 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
     if (!ride || !confirm('Passenger did not show after 5 min. Cancel as No-Show?')) return
     setActionBusy(true)
     try {
-      const { error } = await supabase.rpc('cancel_ride', {
-        ride_id_param: ride.id,
-        cancelled_by_param: effectiveId,
-        reason_param: 'no_show',
-      })
+      const { data: { user } } = await supabase.auth.getUser()
+      if (!user) throw new Error('Your session has expired. Please log in again.')
+      const { error } = await supabase.from('rides').update({
+        status: 'cancelled',
+        cancelled_at: new Date().toISOString(),
+        cancelled_by: user.id,
+        cancel_reason: 'no_show',
+      }).eq('id', ride.id)
       if (error) throw error
       onBack()
     } catch (e: any) { setRideError(e.message) } finally { setActionBusy(false) }

@@ -24,7 +24,6 @@ type RideRow = {
   dropoff_address: string
   driver_id: string | null
   passenger_id: string
-  rider_id?: string | null
   fare: number
   status: string
   created_at: string
@@ -77,9 +76,9 @@ export function AdminRides({ onBack }: { onBack: () => void }) {
     loadingRef.current = true
     if (!isBackground) setLoading(true)
     try {
-      const { data, error: ridesError } = await supabase.from('rides').select('id,pickup_address,dropoff_address,driver_id,passenger_id,rider_id,fare,status,created_at,payment_method,cancel_reason,cancelled_by,distance_km,duration_min,ride_category,ride_type').order('created_at', { ascending: false }).limit(500)
+      const { data, error: ridesError } = await supabase.from('rides').select('id,pickup_address,dropoff_address,driver_id,passenger_id,fare,status,created_at,payment_method,cancel_reason,cancelled_by,distance_km,duration_min,ride_category,ride_type').order('created_at', { ascending: false }).limit(500)
       if (ridesError) { setError(ridesError.message); return }
-      const rows = (data || []).map((r: any) => ({ ...r, passenger_id: r.passenger_id || r.rider_id || '', distance_km: r.distance_km != null ? Number(r.distance_km) : null, fare: Number(r.fare ?? 0) })) as RideRow[]
+      const rows = (data || []).map((r: any) => ({ ...r, passenger_id: r.passenger_id || '', distance_km: r.distance_km != null ? Number(r.distance_km) : null, fare: Number(r.fare ?? 0) })) as RideRow[]
       setRides(rows); setError('')
       const ids = [...new Set(rows.flatMap(ride => [ride.driver_id, ride.passenger_id].filter((id): id is string => Boolean(id))))]
       if (ids.length) {

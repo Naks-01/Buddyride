@@ -47,12 +47,8 @@ export function AdminPassengers({ onBack }: { onBack: () => void }) {
     const ids = (data || []).map(p => p.id)
     let counts: Record<string, number> = {}
     if (ids.length) {
-      const { data: rides } = await supabase.from('rides').select('rider_id,passenger_id').in('rider_id', ids)
-      if (rides?.length) rides.forEach((r: any) => { const id = r.rider_id || r.passenger_id; if (id) counts[id] = (counts[id] || 0) + 1 })
-      else {
-        const { data: rides2 } = await supabase.from('rides').select('passenger_id').in('passenger_id', ids)
-        rides2?.forEach((r: any) => { if (r.passenger_id) counts[r.passenger_id] = (counts[r.passenger_id] || 0) + 1 })
-      }
+      const { data: rides } = await supabase.from('rides').select('passenger_id').in('passenger_id', ids)
+      rides?.forEach((r: any) => { if (r.passenger_id) counts[r.passenger_id] = (counts[r.passenger_id] || 0) + 1 })
     }
     // FIX: Create signed URLs for private bucket - raw path = 403
     const withPreviews = await Promise.all((data || []).map(async (p: any) => {

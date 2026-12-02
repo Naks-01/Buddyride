@@ -155,7 +155,7 @@ export type Ride = {
   distance_meters?: number | null
   duration_seconds?: number | null
   cancel_reason?: string | null
-  cancelled_by?: 'passenger' | 'driver' | 'system' | null
+  cancelled_by?: string | null
   cancelled_at?: string | null
   accepted_at?: string | null
   arrived_at?: string | null

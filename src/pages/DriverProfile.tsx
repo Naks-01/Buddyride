@@ -51,7 +51,7 @@ export default function DriverProfile({ onBack }: { onBack?: () => void }) {
           hasTrips = true
           const acceptedStates = ['accepted', 'driver_assigned', 'driver_arriving', 'arrived', 'picked_up', 'in_progress', 'en_route', 'on_trip', 'driving_to_destination', 'completed', 'rated']
           acceptance = Math.round((rides.filter(r => acceptedStates.includes(String(r.status).toLowerCase())).length / rides.length) * 100)
-          cancellation = Math.round((rides.filter(r => r.status === 'cancelled' && (r as any).cancelled_by === 'driver').length / rides.length) * 100 * 10) / 10
+          cancellation = Math.round((rides.filter(r => r.status === 'cancelled' && (r as any).cancelled_by === user.id).length / rides.length) * 100 * 10) / 10
           const completed = rides.filter(r => r.status === 'completed' || r.status === 'rated')
           tripsCount = completed.length; totalFare = completed.reduce((sum, r: any) => sum + Number(r.fare || 0), 0); earnings = totalFare
           setTrips(rides.slice(0, 20)); setTotalFares(totalFare)

@@ -93,13 +93,13 @@ export async function getDriversInZone(zoneId: string) {
 }
 
 export async function requestRideInZone(params: {
-  riderId: string
+  passengerId: string
   pickupText: string
   dropoffText: string
   rideType: string
   fare: number
 }) {
-  if (!params.riderId) throw new Error('You must be logged in to request a ride.')
+  if (!params.passengerId) throw new Error('You must be logged in to request a ride.')
   if (!params.pickupText?.trim() || !params.dropoffText?.trim()) throw new Error('Please enter pickup and dropoff.')
   if (!Number.isFinite(params.fare) || params.fare <= 0) throw new Error('Invalid fare.')
 
@@ -112,7 +112,7 @@ export async function requestRideInZone(params: {
   }
 
   const { data: ride, error } = await supabase.from('rides').insert({
-    rider_id: params.riderId,
+    passenger_id: params.passengerId,
     pickup_address: params.pickupText,
     dropoff_address: params.dropoffText,
     pickup_zone_id: zone.id,
