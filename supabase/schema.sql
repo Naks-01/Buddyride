@@ -1466,6 +1466,16 @@ with check (
   auth.uid() = driver_id
   or (driver_id = auth.uid() and status = 'accepted')
 );
+drop policy if exists "rides_participant_cancel_update" on public.rides;
+create policy "rides_participant_cancel_update" on public.rides for update to authenticated
+using (
+  (auth.uid() = passenger_id or auth.uid() = driver_id)
+  and status not in ('completed', 'cancelled')
+)
+with check (
+  (auth.uid() = passenger_id or auth.uid() = driver_id)
+  and status = 'cancelled'
+);
 drop policy if exists "rides_admin_select" on public.rides;
 create policy "rides_admin_select" on public.rides for select to authenticated using (public.is_admin());
 drop policy if exists "rides_admin_update" on public.rides;

@@ -35,6 +35,25 @@ test('driver online state depends on a successful dispatch status write', async 
   assert.match(driver, /if \(!statusSaved\) throw new Error\('Could not save your availability to the dispatch system/)
 })
 
+test('passengers and assigned drivers can cancel accepted rides with status-only updates', async () => {
+  const passenger = await read('../src/pages/PassengerHome.tsx')
+  const driver = await read('../src/pages/DriverHome.tsx')
+  const navigation = await read('../src/pages/DriverNavigationView.tsx')
+  const schema = await read('../supabase/schema.sql')
+  const migration = await read('../supabase/migrations/20261202000200_participant_ride_cancellation.sql')
+
+  for (const [source, participantColumn] of [[passenger, 'passenger_id'], [driver, 'driver_id'], [navigation, 'driver_id']]) {
+    assert.match(source, /\.update\(\{ status: 'cancelled' \}\)/)
+    assert.match(source, new RegExp(`\\.eq\\('${participantColumn}', user\\.id\\)`))
+    assert.match(source, /\.select\('id,status'\)/)
+    assert.match(source, /data\.status !== 'cancelled'/)
+  }
+  assert.match(schema, /rides_participant_cancel_update[\s\S]*auth\.uid\(\) = passenger_id or auth\.uid\(\) = driver_id[\s\S]*status = 'cancelled'/)
+  assert.match(migration, /rides_participant_cancel_update[\s\S]*auth\.uid\(\) = passenger_id or auth\.uid\(\) = driver_id[\s\S]*status = 'cancelled'/)
+  assert.match(schema, /new\.status = 'cancelled' and old\.status in \('searching','awaiting_payment','accepted','arrived','driver_arrived'\)/)
+  assert.match(schema, /new\.status = 'cancelled' and old\.status not in \('accepted','arrived','driver_arrived','in_progress','picked_up','en_route'\)/)
+})
+
 test('driver home bundle balance only selects deployed active unexpired bundle fields', async () => {
   const hook = await read('../src/hooks/useBundle.ts')
   assert.match(hook, /\.select\('id,trips_remaining,expires_at,status,created_at'\)/)

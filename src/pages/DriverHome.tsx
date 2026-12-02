@@ -75,6 +75,7 @@ export function DriverHome({ profile }: { profile: Profile }) {
   const [isOnline, setIsOnline] = useState(false)
   const [countdown, setCountdown] = useState(EXPIRE)
   const [showChat, setShowChat] = useState(false)
+  const [cancellingRide, setCancellingRide] = useState(false)
   const timer = useRef<any>(null)
   const incomingSoundLoop = useRef<number | null>(null)
   const [showFix, setShowFix] = useState(false)
@@ -132,6 +133,28 @@ export function DriverHome({ profile }: { profile: Profile }) {
       window.clearInterval(incomingSoundLoop.current)
       incomingSoundLoop.current = null
     }
+  }
+  async function cancelActiveRide() {
+    if (!ride || cancellingRide || !window.confirm('Cancel this trip?')) return
+    setCancellingRide(true)
+    try {
+      const { data: { user }, error: authError } = await supabase.auth.getUser()
+      if (authError) throw authError
+      if (!user) throw new Error('Your session has expired. Please log in again.')
+      const { data, error } = await supabase.from('rides')
+        .update({ status: 'cancelled' })
+        .eq('id', ride.id)
+        .eq('driver_id', user.id)
+        .select('id,status')
+        .maybeSingle()
+      if (error) throw error
+      if (!data || data.status !== 'cancelled') throw new Error('Ride could not be cancelled. It may already be finished or you may not have permission.')
+      setRide(null)
+      setRoute(undefined)
+      setShowChat(false)
+    } catch (error) {
+      notifyError(`Could not cancel this trip: ${error instanceof Error ? error.message : String(error)}`)
+    } finally { setCancellingRide(false) }
   }
 
   useEffect(() => () => { if (toastTimer.current !== null) window.clearTimeout(toastTimer.current) }, [])
@@ -669,6 +692,14 @@ export function DriverHome({ profile }: { profile: Profile }) {
                   {ride.status === 'accepted' ? 'Arrived' : ride.status === 'arrived' ? 'Start ride' : ride.status === 'in_progress' ? 'Complete ride' : 'Ride update unavailable'}
                 </button>
               </div>
+              <button
+                type="button"
+                onClick={() => void cancelActiveRide()}
+                disabled={cancellingRide}
+                style={{ width: '100%', minHeight: 44, marginTop: 10, border: '1px solid #FECACA', borderRadius: 12, background: isDark ? '#451a1a' : '#FEF2F2', color: '#B42318', fontWeight: 800, opacity: cancellingRide ? 0.6 : 1 }}
+              >
+                {cancellingRide ? 'Cancelling…' : 'Cancel Trip'}
+              </button>
             </div>
           )}
         </BottomSheet>
