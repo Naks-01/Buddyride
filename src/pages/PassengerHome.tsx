@@ -106,6 +106,7 @@ export function PassengerHome({ profile }: { profile: Profile }) {
   const [showPickupSug, setShowPickupSug] = useState(false); const [showDropoffSug, setShowDropoffSug] = useState(false)
   const [route, setRoute] = useState<any>(); const [ride, setRide] = useState<Ride | null>(null)
   const [completedRide, setCompletedRide] = useState<Ride | null>(null); const [completedReceipt, setCompletedReceipt] = useState<Ride | null>(null)
+  const [cancelledRide, setCancelledRide] = useState<Ride | null>(null)
   const [driverProfile, setDriverProfile] = useState<(Profile & { car_make?: string | null; license_plate?: string | null }) | null>(null)
   const { location: liveDriverLocation } = useDriverLiveLocation(ride?.driver_id || null)
   const [loading, setLoading] = useState(false); const [rideError, setRideError] = useState(''); const [distance, setDistance] = useState<number | null>(null)
@@ -117,7 +118,10 @@ export function PassengerHome({ profile }: { profile: Profile }) {
   const [paymentMethod, setPaymentMethod] = useState<'cash' | 'card'>('cash')
   const [rating, setRating] = useState(0); const [ratingComment, setRatingComment] = useState('')
   const [ratingSubmitting, setRatingSubmitting] = useState(false)
+  const [ratingStatus, setRatingStatus] = useState<'idle' | 'checking' | 'available' | 'already_rated' | 'error'>('idle')
+  const [ratingCheckError, setRatingCheckError] = useState('')
   const [cancellingRide, setCancellingRide] = useState(false)
+  const [showCancelConfirmation, setShowCancelConfirmation] = useState(false)
   const [nearbyCars, setNearbyCars] = useState<any[]>([]); const [showChat, setShowChat] = useState(false)
   const [sheetSnap, setSheetSnap] = useState<BottomSheetSnapPoint>(25)
   const [pinTarget, setPinTarget] = useState<'pickup' | 'dropoff'>('pickup')
@@ -129,8 +133,9 @@ export function PassengerHome({ profile }: { profile: Profile }) {
   const [verificationStatus, setVerificationStatus] = useState(profile.verification_status || 'not_started'); const [verificationRejectionReason, setVerificationRejectionReason] = useState(profile.verification_rejection_reason || ''); const [verificationLoaded, setVerificationLoaded] = useState(false); const [verificationError, setVerificationError] = useState(''); const [uploadToast, setUploadToast] = useState(''); const [showSafetyModal, setShowSafetyModal] = useState(false); const [safetyIdNumber, setSafetyIdNumber] = useState(''); const [verificationUploadType, setVerificationUploadType] = useState<string | null>(null); const [cameraDocument, setCameraDocument] = useState<PassengerSafetyCapture | null>(null); const [cameraError, setCameraError] = useState(''); const [cameraReady, setCameraReady] = useState(false)
   const cameraVideoRef = useRef<HTMLVideoElement | null>(null); const cameraStreamRef = useRef<MediaStream | null>(null)
   const galleryInputRef = useRef<HTMLInputElement | null>(null); const galleryDocRef = useRef<PassengerSafetyCapture | null>(null)
-  const pickupDebounce = useRef<any>(null); const dropoffDebounce = useRef<any>(null); const pickupAddressRequest = useRef(0); const dropoffAddressRequest = useRef(0); const mapAddressTimeout = useRef<ReturnType<typeof setTimeout> | null>(null); const cancelledRideTimer = useRef<ReturnType<typeof setTimeout> | null>(null); const uploadToastTimer = useRef<number | null>(null)
-  const [cancelledNotification, setCancelledNotification] = useState<string | null>(null); const prevStatusRef = useRef<string>('')
+  const pickupDebounce = useRef<any>(null); const dropoffDebounce = useRef<any>(null); const pickupAddressRequest = useRef(0); const dropoffAddressRequest = useRef(0); const mapAddressTimeout = useRef<ReturnType<typeof setTimeout> | null>(null); const uploadToastTimer = useRef<number | null>(null)
+  const cancelledRideIdRef = useRef<string | null>(null)
+  const prevStatusRef = useRef<string>('')
   const [pickupApproachRoute, setPickupApproachRoute] = useState<any>(null)
   const lastPickupRouteRequestRef = useRef<{ from: [number, number]; requestedAt: number } | null>(null)
   const bg = '#f5f5f7'; const bgCard = '#ffffff'; const bg2 = '#F2F4F7'; const text = '#111827'; const muted = '#667085'; const border = '#E4E7EC'
@@ -232,7 +237,7 @@ export function PassengerHome({ profile }: { profile: Profile }) {
   }
   useEffect(() => { let active = true; async function loadPassengerVerification() { setVerificationLoaded(false); setVerificationError(''); try { const { data: { user } } = await supabase.auth.getUser(); const effectiveId = user?.id || profile.id; const { data, error } = await supabase.from('profiles').select('avatar_url,selfie_url,id_document_url,id_number,id_verified,is_verified,id_verification_method,verification_status,verification_rejection_reason').eq('id', effectiveId).single(); if (error) throw error; if (!active) return; setSafetyProfile({ avatar_url: data.avatar_url, selfie_url: data.selfie_url, id_document_url: data.id_document_url, id_number: data.id_number, id_verified: data.id_verified, is_verified: data.is_verified }); setVerificationStatus(data.verification_status || 'not_started'); setVerificationRejectionReason(data.verification_rejection_reason || ''); setSafetyIdNumber(data.id_number || '') } catch (error) { if (!active) return; setVerificationError('Could not load safety verification: ' + errMsg(error)) } finally { if (active) setVerificationLoaded(true) } }; void loadPassengerVerification(); return () => { active = false } }, [profile.id])
   useEffect(() => { if (!cameraDocument) return; let active = true; setCameraReady(false); setCameraError(''); if (!navigator.mediaDevices?.getUserMedia) { setCameraError('Camera access is not available in this browser.'); return }; void navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: cameraDocument.facingMode } }).then(stream => { if (!active) { stream.getTracks().forEach(track => track.stop()); return }; cameraStreamRef.current = stream; setCameraReady(true); if (cameraVideoRef.current) { cameraVideoRef.current.srcObject = stream; void cameraVideoRef.current.play().catch(error => { setCameraError('Could not start the camera preview: ' + errMsg(error)) }) } }).catch(error => { if (active) setCameraError('Could not access the camera: ' + errMsg(error)) }); return () => { active = false; cameraStreamRef.current?.getTracks().forEach(track => track.stop()); cameraStreamRef.current = null } }, [cameraDocument])
-  useEffect(() => () => { if (mapAddressTimeout.current) clearTimeout(mapAddressTimeout.current); if (pickupDebounce.current) clearTimeout(pickupDebounce.current); if (dropoffDebounce.current) clearTimeout(dropoffDebounce.current); if (cancelledRideTimer.current) clearTimeout(cancelledRideTimer.current) }, [])
+  useEffect(() => () => { if (mapAddressTimeout.current) clearTimeout(mapAddressTimeout.current); if (pickupDebounce.current) clearTimeout(pickupDebounce.current); if (dropoffDebounce.current) clearTimeout(dropoffDebounce.current) }, [])
   useEffect(() => { const fiveMinAgo = new Date(Date.now() - 5 * 60 * 1000).toISOString(); supabase.from('driver_status').select('*').eq('is_online', true).gt('updated_at', fiveMinAgo).then(({ data }) => { if (data) setNearbyCars(data) }); const ch = createRealtimeChannel('buddyride-cars-live').on('postgres_changes', { event: '*', schema: 'public', table: 'driver_status' }, (payload) => { const car = payload.new as any; if (!car) return; if (car.updated_at && new Date(car.updated_at).getTime() < Date.now() - 5 * 60 * 1000) { setNearbyCars(prev => prev.filter(c => c.driver_id !== car.driver_id)); return } if (car.is_online) { setNearbyCars(prev => { const exists = prev.find(c => c.driver_id === car.driver_id); return exists ? prev.map(c => c.driver_id === car.driver_id ? car : c) : [...prev, car] }) } else { setNearbyCars(prev => prev.filter(c => c.driver_id !== car.driver_id)) } }).subscribe(); return () => { supabase.removeChannel(ch) } }, [])
   useEffect(() => {
     let active = true
@@ -248,13 +253,12 @@ export function PassengerHome({ profile }: { profile: Profile }) {
     }
     async function loadActiveRide() {
       const { data: { user } } = await supabase.auth.getUser(); const effectiveId = user?.id || profile.id
-      try { await supabase.from('rides').update({ status: 'cancelled', cancel_reason: 'Auto-cancelled stale awaiting_payment on open', cancelled_at: new Date().toISOString(), cancelled_by: 'passenger' } as any).eq('passenger_id', effectiveId).eq('status', 'awaiting_payment').lt('created_at', new Date(Date.now() - 10 * 60 * 1000).toISOString()) } catch {}
       const { data: activeRide, error: activeRideError } = await supabase.from('rides').select(RIDE_SELECT_COLUMNS).eq('passenger_id', effectiveId).in('status', ['searching', 'driver_assigned', 'accepted', 'arrived', 'picked_up', 'en_route', 'in_progress', 'on_trip', 'driving_to_destination'] as any).order('created_at', { ascending: false }).limit(1).maybeSingle()
       if (activeRideError) { if (active) setRideError('Could not restore your active ride: ' + errMsg(activeRideError)); return }
       const { data: completedRideData, error: completedRideError } = activeRide ? { data: null, error: null } as any : await supabase.from('rides').select(RIDE_SELECT_COLUMNS).eq('passenger_id', effectiveId).eq('status', 'completed').order('created_at', { ascending: false }).limit(1).maybeSingle()
       if (completedRideError) { if (active) setRideError('Could not restore your pending rating: ' + errMsg(completedRideError)); return }
       const data = activeRide || completedRideData
-      if (active && data) { prevStatusRef.current = data.status; if (data.status === 'completed') { const alreadyRated = (data as any).passenger_rating != null || (data as any).rating != null; if (alreadyRated) return; handleRideCompleted(data as Ride) } else { setRide(data as Ride); setSheetSnap(data.status === 'completed' ? 90 : 50) } }
+      if (active && data) { prevStatusRef.current = data.status; if (data.status === 'completed') handleRideCompleted(data as Ride); else { setRide(data as Ride); setSheetSnap(50) } }
     }
     void loadActiveRide(); return () => { active = false }
   }, [profile.id])
@@ -267,34 +271,26 @@ export function PassengerHome({ profile }: { profile: Profile }) {
       const oldStatus = prevStatusRef.current
       const newStatus = newRide.status
 
+      if (newStatus === 'cancelled') {
+        playRideStatusSound('cancel')
+        handleRideCancelled(newRide as Ride)
+        prevStatusRef.current = newStatus
+        return
+      }
       if (newStatus === 'rated') {
         setCompletedReceipt(newRide as Ride)
         setCompletedRide(null)
         clearActiveRideState()
         setRating(0)
         setRatingComment('')
+        setRatingStatus('already_rated')
         setSheetSnap(50)
         prevStatusRef.current = newStatus
         return
       }
       if (newStatus === 'completed') {
-        playRideStatusSound('complete')
         prevStatusRef.current = newStatus
         handleRideCompleted(newRide as Ride)
-        return
-      }
-      if (newStatus === 'cancelled' && newRide.driver_id && newRide.cancelled_by === newRide.driver_id) {
-        playRideStatusSound('cancel')
-        setCancelledNotification('Driver cancelled: ' + (newRide.cancel_reason || 'No reason'))
-        if (cancelledRideTimer.current) clearTimeout(cancelledRideTimer.current)
-        cancelledRideTimer.current = setTimeout(() => {
-          setCancelledNotification(null)
-          clearActiveRideState()
-          setCompletedRide(null)
-          setSheetSnap(25)
-          cancelledRideTimer.current = null
-        }, 5000) as any
-        prevStatusRef.current = newStatus
         return
       }
 
@@ -386,6 +382,8 @@ export function PassengerHome({ profile }: { profile: Profile }) {
       if (error) throw error
       if (!data) throw new Error('The ride request was not returned. Please try again.')
       console.log('Inserted ride id', data.id)
+      cancelledRideIdRef.current = null
+      setCancelledRide(null); setCompletedRide(null); setCompletedReceipt(null); setRatingStatus('idle')
       setFareQuote(null); setRide(data as Ride); setSheetSnap(50); prevStatusRef.current = data.status
       const { error: dispatchError } = await supabase.rpc('dispatch_ride_to_driver', { ride_id_param: data.id })
       if (dispatchError) throw new Error(`Your ride was created, but nearby drivers could not be notified: ${dispatchError.message}`)
@@ -401,21 +399,58 @@ export function PassengerHome({ profile }: { profile: Profile }) {
       const { data: { user }, error: authError } = await supabase.auth.getUser()
       if (authError) throw authError
       if (!user) throw new Error('Your session has expired. Please log in again.')
+      const cancelledAt = new Date().toISOString()
       const { data, error } = await supabase.from('rides')
-        .update({ status: 'cancelled' })
+        .update({ status: 'cancelled', cancelled_by: 'passenger', cancelled_at: cancelledAt, cancelled_reason: 'Passenger cancelled', cancellation_fee: 0 })
         .eq('id', ride.id)
         .eq('passenger_id', user.id)
-        .select('id,status')
+        .select(RIDE_SELECT_COLUMNS)
         .maybeSingle()
       if (error) throw error
       if (!data || data.status !== 'cancelled') throw new Error('Ride could not be cancelled. It may already be finished or you may not have permission.')
-      setRoute(undefined); setDriverProfile(null); setShowEstimate(false); setRide(null); setShowChat(false); setSheetSnap(25)
+      setShowCancelConfirmation(false)
+      handleRideCancelled(data as Ride)
     } catch (error) { setRideError('Could not cancel: ' + errMsg(error)) }
     finally { setCancellingRide(false) }
+  }
+  function requestRideCancellation() {
+    if (!ride || !['searching', 'accepted', 'arrived'].includes(rideStatus)) return
+    const searchingUnderThreeMinutes = rideStatus === 'searching'
+      && Date.now() - Date.parse(ride.created_at || '') < 3 * 60 * 1000
+    if (searchingUnderThreeMinutes) void cancelRide()
+    else setShowCancelConfirmation(true)
+  }
+  async function checkPassengerRating(finishedRide: Ride) {
+    setRatingStatus('checking')
+    setRatingCheckError('')
+    try {
+      const { data: { user }, error: authError } = await supabase.auth.getUser()
+      if (authError) throw authError
+      if (!user) throw new Error('Your session has expired. Please log in again.')
+      const [{ data: rating, error: ratingError }, { data: legacyRating, error: legacyError }] = await Promise.all([
+        supabase.from('ratings').select('id')
+          .eq('ride_id', finishedRide.id)
+          .eq('from_user_id', user.id)
+          .eq('role', 'passenger_rates_driver')
+          .maybeSingle(),
+        supabase.from('ride_ratings').select('id,passenger_rating')
+          .eq('ride_id', finishedRide.id)
+          .eq('passenger_id', user.id)
+          .maybeSingle(),
+      ])
+      if (ratingError) throw ratingError
+      if (legacyError) throw legacyError
+      setRatingStatus(rating || legacyRating?.passenger_rating != null ? 'already_rated' : 'available')
+    } catch (error) {
+      setRatingCheckError('Could not check your rating: ' + errMsg(error))
+      setRatingStatus('error')
+    }
   }
   async function finishTrip() {
     const finishedRide = completedRide || completedReceipt
     if (!finishedRide) return
+    if (finishedRide.status !== 'completed' || cancelledRideIdRef.current === finishedRide.id) { setRideError('Only completed rides can be rated.'); return }
+    if (ratingStatus !== 'available') { setRideError('Rating availability has not been confirmed.'); return }
     if (rating === 0 || !finishedRide.driver_id) { setRideError('Select a star rating before submitting.'); return }
     if (rating < 4 && !ratingComment.trim()) { setRideError('Please add a comment for ratings below 4 stars.'); return }
     setRatingSubmitting(true)
@@ -429,7 +464,29 @@ export function PassengerHome({ profile }: { profile: Profile }) {
   const sugStyle = (dark: boolean) => ({ position: 'absolute' as const, top: '48px', left: 0, right: 0, zIndex: 9999, background: dark ? '#2a2a2a' : 'white', border: '1px solid ' + (dark ? '#444' : '#ddd'), borderRadius: '12px', maxHeight: '220px', overflowY: 'auto' as const })
   const sugItemStyle = (dark: boolean) => ({ padding: '12px 14px', borderBottom: '1px solid ' + (dark ? '#333' : '#eee'), cursor: 'pointer', fontSize: '14px', color: dark ? 'white' : 'black' })
   function clearActiveRideState() { setRide(null); setDriverProfile(null); setRoute(undefined); setShowChat(false); setPickup(''); setDropoff(''); setPickupCoords(null); setDropoffCoords(null); setDistance(null); setPrice(null); setShowEstimate(false); setRideError(''); setRating(0); setRatingComment(''); setSheetSnap(25); setPinTarget('pickup') }
-  function handleRideCompleted(finishedRide: Ride) { setCompletedRide(finishedRide); clearActiveRideState() }
+  function handleRideCancelled(cancelledRide: Ride) {
+    cancelledRideIdRef.current = cancelledRide.id
+    setCancelledRide(cancelledRide)
+    setCompletedRide(null)
+    setCompletedReceipt(null)
+    setRatingStatus('idle')
+    setRatingCheckError('')
+    clearActiveRideState()
+  }
+  function handleRideCompleted(finishedRide: Ride) {
+    if (finishedRide.status !== 'completed' || cancelledRideIdRef.current === finishedRide.id) return
+    setCompletedRide(finishedRide)
+    setCompletedReceipt(null)
+    clearActiveRideState()
+    void checkPassengerRating(finishedRide)
+  }
+  function leaveCompletedRide() {
+    setCompletedRide(null)
+    setCompletedReceipt(null)
+    setRatingStatus('idle')
+    setRatingCheckError('')
+    clearActiveRideState()
+  }
   async function uploadPassengerVerification(document: PassengerSafetyCapture, photo: Blob) { setVerificationUploadType(document.type); setVerificationError(''); let uploadedPath: string | null = null; let uploadedBucket = ''; try { const { data: { user } } = await supabase.auth.getUser(); if (!user) throw new Error('Not logged in'); const ownerId = user.id; const bucket = document.type === 'passenger_selfie' ? 'safety-selfies' : 'passenger-ids'; uploadedBucket = bucket; let blobToUpload: Blob = photo; try { blobToUpload = await compress(photo) } catch { blobToUpload = photo }; const path = `${ownerId}/${document.type}-${safeUUID()}.jpg`; uploadedPath = path; const { error: uploadError } = await supabase.storage.from(bucket).upload(path, blobToUpload, { contentType: 'image/jpeg', upsert: true }); if (uploadError) throw new Error(uploadError.message); const storageRef = `${bucket}:${path}`; const { data: urlData } = supabase.storage.from(bucket).getPublicUrl(path); const publicUrl = urlData.publicUrl; const savedValue = publicUrl && publicUrl.startsWith('https://') ? publicUrl : storageRef; const idSavedValue = document.type === 'passenger_id' ? storageRef : savedValue; const profileField = document.type === 'passenger_selfie' ? { selfie_url: savedValue } : { id_document_url: idSavedValue }; const { error: saveError } = await supabase.from('profiles').update(profileField).eq('id', ownerId); if (saveError) { await supabase.storage.from(bucket).remove([path]).catch(()=>{}); throw new Error(saveError.message) }; setSafetyProfile(current => document.type === 'passenger_selfie' ? { ...current, selfie_url: savedValue } : { ...current, id_document_url: idSavedValue }) } catch (error) { if (uploadedPath && uploadedBucket) await supabase.storage.from(uploadedBucket).remove([uploadedPath]).catch(()=>{}); const message = error instanceof Error ? error.message : errMsg(error); setVerificationError(message); setUploadToast(message); if (uploadToastTimer.current) window.clearTimeout(uploadToastTimer.current); uploadToastTimer.current = window.setTimeout(() => setUploadToast(''), 4000) as any } finally { setVerificationUploadType(null) } }
   function closeVerificationCamera() { cameraStreamRef.current?.getTracks().forEach(track => track.stop()); cameraStreamRef.current = null; setCameraDocument(null); setCameraError(''); setCameraReady(false) }
   async function handleGalleryFile(file: File) { const doc = galleryDocRef.current || cameraDocument; if (!doc) return; closeVerificationCamera(); await uploadPassengerVerification(doc, file) }
@@ -441,13 +498,30 @@ export function PassengerHome({ profile }: { profile: Profile }) {
     {showSafetyModal && <PassengerSafetyModal dark={false} avatarUrl={safetyProfile.selfie_url} idDocumentUrl={safetyProfile.id_document_url} idNumber={safetyIdNumber} loading={loading} uploading={verificationUploadType !== null} error={verificationError} onIdNumberChange={setSafetyIdNumber} onOpenCamera={type => { const cap = type === 'passenger_selfie' ? PASSENGER_SAFETY_CAPTURES[0] : PASSENGER_SAFETY_CAPTURES[1]; galleryDocRef.current = cap; setCameraDocument(cap) }} onSubmit={event => { void verifyAndRequestRide(event) }} onClose={() => setShowSafetyModal(false)} />}
     {cameraDocument && <div role="dialog" aria-modal="true" style={{ position: 'fixed', inset: 0, zIndex: 100002, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 18, background: 'rgba(0,0,0,.88)' }}><section style={{ width: '100%', maxWidth: 480, padding: 16, borderRadius: 18, background: bgCard, color: text }}><h2 style={{ margin: '0 0 12px' }}>{cameraDocument.action}</h2><video ref={cameraVideoRef} autoPlay playsInline muted style={{ display: 'block', width: '100%', maxHeight: '60vh', borderRadius: 12, background: '#111', objectFit: 'cover' }} />{cameraError && <p role="alert" style={{ color: '#dc2626', fontSize: 13 }}>{cameraError}</p>}<div style={{ display: 'grid', gap: 10, marginTop: 12 }}><div style={{ display: 'flex', gap: 10 }}><button type="button" onClick={closeVerificationCamera} style={{ flex: 1, padding: 13, borderRadius: 12, border: '1px solid ' + border, background: bg2, color: text }}>Cancel</button><button type="button" onClick={() => void captureVerificationPhoto()} disabled={!cameraReady} style={{ flex: 1, padding: 13, borderRadius: 12, border: 'none', background: cameraReady ? BLUE : '#555', color: 'white', fontWeight: 700 }}>Capture</button></div><button type="button" onClick={() => { galleryDocRef.current = cameraDocument; galleryInputRef.current?.click() }} style={{ width: '100%', padding: 13, borderRadius: 12, border: `2px solid ${BLUE}`, background: bgCard, color: BLUE, fontWeight: 800 }}>🖼️ Choose from Gallery instead</button></div></section></div>}
     {outOfService && <div style={{ position:'fixed', inset:0, zIndex:100003, background: bg, display:'grid', placeItems:'center', padding:24, textAlign:'center' }}><div><div style={{fontSize:80}}>😭</div><h2 style={{color: text}}>Out Of Service Area</h2><p style={{color: muted, lineHeight:1.6}}>Apologies! We are currently not serving in <strong style={{color:BLUE}}>{outOfServicePlace}</strong>. Our services are only available in <span style={{color:BLUE, fontWeight:700}}>Polokwane, Tzaneen, Giyani, Thohoyandou, Mankweng, Seshego, Mokopane, Makhado, Lebowakgomo + TSHWANE, Soweto, EastRand, Soshanguve, Vaal, Johannesburg, Klerksdorp, Durban, Pietermaritzburg, Potchefstroom.</span></p><button onClick={()=>{ setOutOfService(false); setDropoff(''); setDropoffCoords(null); setPrice(null) }} style={{width:'100%', marginTop:12, background:BLUE, color:'#fff', border:0, borderRadius:12, padding:14, fontWeight:800}}>Try other Location</button><button onClick={()=>{ setOutOfService(false) }} style={{width:'100%', marginTop:8, background:bg2, color:text, border:'1px solid '+border, borderRadius:12, padding:14, fontWeight:700}}>Back to Home</button></div></div>}
-    {ride && rideStatus==='searching' && <div style={{ position:'fixed', inset:0, zIndex:9998, background: bg, display:'grid', placeItems:'start center', paddingTop:'calc(env(safe-area-inset-top) + 12px)' }}><div style={{ width:'100%', maxWidth:480, padding:16, textAlign:'left' }}><div style={{ height:220, position:'relative', display:'grid', placeItems:'center', background: bg2, borderRadius:20, border: '1px solid '+border }}><div style={{ width:140, height:140, borderRadius:70, background:'rgba(0,102,255,0.15)', animation:'bro-pulse 1.8s infinite', display:'grid', placeItems:'center' }}><div style={{ width:60, height:60, borderRadius:30, background:BLUE, display:'grid', placeItems:'center', fontSize:24 }}>📍</div></div></div><h3 style={{ margin:'16px 0 4px', color: text }}>Finding nearest Buddy — {selectedCategoryLabel}</h3><p style={{ margin:'0 0 12px', color: muted, fontSize:13 }}>Searching... 0:{String(searchSec).padStart(2,'0')}</p><div style={{ background: bg2, border: '1px solid '+border, borderRadius:12, padding:12, display:'grid', gap:8, fontSize:13, color: text }}><div>● Pickup: <strong>{ride.pickup_address}</strong></div><div>● Destination: <strong>{ride.dropoff_address}</strong></div><div style={{ display:'flex', justifyContent:'space-between' }}><span style={{color: muted}}>{paymentMethod === 'card' ? 'Card' : 'Cash'} - Fixed Fare</span><strong>R {ride.fare}</strong></div></div>{rideError && <p role="alert" style={{ color: '#b91c1c', fontSize: 13 }}>{rideError}</p>}<button disabled={cancellingRide} onClick={() => void cancelRide()} style={{ width:'100%', marginTop:16, background:'none', border:0, color:'#FF6B6B', fontWeight:800, opacity:cancellingRide ? 0.6 : 1 }}>{cancellingRide ? 'Cancelling…' : 'Cancel ride'}</button></div><style>{'@keyframes bro-pulse{0%{transform:scale(1)}50%{transform:scale(1.15)}100%{transform:scale(1)}}'}</style></div>}
+    {ride && rideStatus==='searching' && <div style={{ position:'fixed', inset:0, zIndex:9998, background: bg, display:'grid', placeItems:'start center', paddingTop:'calc(env(safe-area-inset-top) + 12px)' }}><div style={{ width:'100%', maxWidth:480, padding:16, textAlign:'left' }}><div style={{ height:220, position:'relative', display:'grid', placeItems:'center', background: bg2, borderRadius:20, border: '1px solid '+border }}><div style={{ width:140, height:140, borderRadius:70, background:'rgba(0,102,255,0.15)', animation:'bro-pulse 1.8s infinite', display:'grid', placeItems:'center' }}><div style={{ width:60, height:60, borderRadius:30, background:BLUE, display:'grid', placeItems:'center', fontSize:24 }}>📍</div></div></div><h3 style={{ margin:'16px 0 4px', color: text }}>Finding nearest Buddy — {selectedCategoryLabel}</h3><p style={{ margin:'0 0 12px', color: muted, fontSize:13 }}>Searching... 0:{String(searchSec).padStart(2,'0')}</p><div style={{ background: bg2, border: '1px solid '+border, borderRadius:12, padding:12, display:'grid', gap:8, fontSize:13, color: text }}><div>● Pickup: <strong>{ride.pickup_address}</strong></div><div>● Destination: <strong>{ride.dropoff_address}</strong></div><div style={{ display:'flex', justifyContent:'space-between' }}><span style={{color: muted}}>{paymentMethod === 'card' ? 'Card' : 'Cash'} - Fixed Fare</span><strong>R {ride.fare}</strong></div></div>{rideError && <p role="alert" style={{ color: '#b91c1c', fontSize: 13 }}>{rideError}</p>}<button disabled={cancellingRide} onClick={requestRideCancellation} style={{ width:'100%', marginTop:16, background:'none', border:0, color:'#FF6B6B', fontWeight:800, opacity:cancellingRide ? 0.6 : 1 }}>{cancellingRide ? 'Cancelling…' : 'Cancel ride'}</button></div><style>{'@keyframes bro-pulse{0%{transform:scale(1)}50%{transform:scale(1.15)}100%{transform:scale(1)}}'}</style></div>}
     <header className="ride-header" style={{ zIndex: 100, display: 'flex', alignItems: 'center', gap: '10px', padding: '10px 12px', background: bgCard, color: text, borderBottom: '1px solid ' + border, minHeight: 56, position: 'relative' }}>
       <PassengerNavigationMenu profile={profile} theme={theme} onThemeChange={() => {}} onSignOut={() => { void supabase.auth.signOut() }} verificationStatus={verificationStatus} verificationRejectionReason={verificationRejectionReason} onReuploadVerification={() => { setVerificationError(''); setShowSafetyModal(true) }} />
       <div style={{ flex: 1, minWidth: 0, display: 'grid', gap: 1 }}><strong style={{ fontSize: 16, fontWeight: 800, letterSpacing: '-0.2px', lineHeight: 1.1, color: BLUE }}>BuddyRide</strong><span style={{ fontSize: 12, fontWeight: 600, color: muted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{formatDisplayName(profile.full_name)} {isVerified && <span style={{ color: '#22c55e' }}>● Verified</span>}</span></div>
       <div style={{ marginLeft: 'auto', display: 'flex', gap: 8, flexShrink: 0 }}><button type="button" className="sos-btn" onClick={() => void sendPassengerSos()} aria-label="Send emergency SOS" style={{ height: 36, padding: '0 14px', borderRadius: 20, background: '#dc2626', color: 'white', border: 0, fontWeight: 900, fontSize: 13 }}>SOS</button></div>
     </header>
-    {cancelledNotification && (<div style={{ position: 'fixed', top: 'calc(env(safe-area-inset-top) + 70px)', left: '12px', right: '12px', zIndex: 99999, background: '#ff3b30', borderRadius: '16px', padding: '16px', display: 'flex', gap: '12px', alignItems: 'center' }}><div style={{ width: '48px', height: '48px', borderRadius: '24px', background: 'white', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '24px' }}>❌</div><div style={{ flex: 1 }}><div style={{ color: 'white', fontWeight: '900' }}>Driver Cancelled!</div><div style={{ color: 'white', fontSize: '13px' }}>{cancelledNotification}</div></div><button onClick={() => setCancelledNotification(null)} style={{ background: 'white', color: '#ff3b30', border: 'none', borderRadius: '20px', padding: '8px 14px', fontWeight: 'bold' }}>OK</button></div>)}
+    {cancelledRide && <div role="dialog" aria-modal="true" aria-labelledby="cancelled-ride-title" style={{ position: 'fixed', inset: 0, zIndex: 200000, display: 'grid', placeItems: 'center', padding: 24, background: '#0b1120', color: '#f8fafc', textAlign: 'center' }}>
+      <section style={{ width: '100%', maxWidth: 420, padding: 24, borderRadius: 22, background: '#111a2a', border: '1px solid #29364a' }}>
+        <div style={{ fontSize: 54, marginBottom: 8 }}>✕</div>
+        <h1 id="cancelled-ride-title" style={{ margin: '0 0 8px', fontSize: 26 }}>Trip Cancelled</h1>
+        <p style={{ margin: '0 0 20px', color: '#aeb9cb' }}>{cancelledRide.cancelled_by === 'driver' ? 'Driver cancelled' : cancelledRide.cancelled_by === 'admin' ? 'BuddyRide cancelled' : 'You cancelled'}{(cancelledRide.cancelled_reason || cancelledRide.cancel_reason) ? ` • ${cancelledRide.cancelled_reason || cancelledRide.cancel_reason}` : ''}</p>
+        <button type="button" onClick={() => { setCancelledRide(null); clearActiveRideState() }} style={{ width: '100%', minHeight: 50, border: 0, borderRadius: 14, background: BLUE, color: 'white', fontWeight: 800, fontSize: 16 }}>Book a new ride</button>
+      </section>
+    </div>}
+    {showCancelConfirmation && ride && <div role="dialog" aria-modal="true" aria-labelledby="cancel-confirm-title" style={{ position: 'fixed', inset: 0, zIndex: 120000, display: 'grid', placeItems: 'center', padding: 20, background: 'rgba(0,0,0,.68)' }}>
+      <section style={{ width: '100%', maxWidth: 400, padding: 22, borderRadius: 20, background: '#111a2a', color: '#f8fafc', border: '1px solid #29364a' }}>
+        <h2 id="cancel-confirm-title" style={{ margin: '0 0 10px', fontSize: 20 }}>Cancel this ride?</h2>
+        <p style={{ margin: '0 0 20px', color: '#aeb9cb' }}>{['accepted', 'arrived', 'driver_arrived'].includes(rideStatus) ? 'Driver is on the way. Cancel anyway?' : 'Your ride has been searching for 3 minutes. Cancel anyway?'}</p>
+        <div style={{ display: 'flex', gap: 10 }}>
+          <button type="button" disabled={cancellingRide} onClick={() => { setShowCancelConfirmation(false); void cancelRide() }} style={{ flex: 1, minHeight: 48, border: 0, borderRadius: 12, background: '#dc2626', color: 'white', fontWeight: 800 }}>{cancellingRide ? 'Cancelling…' : 'Yes, Cancel'}</button>
+          <button type="button" disabled={cancellingRide} onClick={() => setShowCancelConfirmation(false)} style={{ flex: 1, minHeight: 48, border: '1px solid #334155', borderRadius: 12, background: '#1e293b', color: 'white', fontWeight: 800 }}>Keep ride</button>
+        </div>
+      </section>
+    </div>}
     <div style={{ position: 'absolute', inset: '0 0 0 0', top: 'calc(env(safe-area-inset-top) + 56px)', bottom: 0, zIndex: 1 }}>
       <Suspense fallback={<div aria-label="Loading map" style={{ width: '100%', height: '100%', background: bg2 }} />}>
         <PassengerTomTomMap
@@ -531,7 +605,7 @@ export function PassengerHome({ profile }: { profile: Profile }) {
             )}
             <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
               <button onClick={() => setShowChat(true)} style={{ flex: 1, minHeight: 44, padding: 12, borderRadius: 12, border: '1px solid ' + border, background: bg2, color: text, fontWeight: 'bold' }}>💬 Chat</button>
-              <button disabled={cancellingRide} onClick={() => void cancelRide()} style={{ flex: 1, minHeight: 44, padding: 12, background: '#ff3b30', color: 'white', borderRadius: 12, border: 'none', fontWeight: 'bold', opacity: cancellingRide ? 0.6 : 1 }}>{cancellingRide ? 'Cancelling…' : 'Cancel'}</button>
+              {['accepted', 'arrived'].includes(rideStatus) && <button disabled={cancellingRide} onClick={requestRideCancellation} style={{ flex: 1, minHeight: 44, padding: 12, background: '#ff3b30', color: 'white', borderRadius: 12, border: 'none', fontWeight: 'bold', opacity: cancellingRide ? 0.6 : 1 }}>{cancellingRide ? 'Cancelling…' : 'Cancel'}</button>}
             </div>
             <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
               <button onClick={() => window.open(`https://wa.me/?text=${encodeURIComponent(`Track my BuddyRide ${ride.id} ${ride.pickup_address} → ${ride.dropoff_address}`)}`, '_blank')} style={{ flex: 1, minHeight: 44, padding: 10, borderRadius: 10, background: '#EFF6FF', color: BLUE, border: '1px solid #DBEAFE', fontWeight: 700, fontSize: 12 }}>📤 Share Trip</button>
@@ -546,19 +620,25 @@ export function PassengerHome({ profile }: { profile: Profile }) {
             <h2 style={{ margin: '8px 0', color: text }}>Trip Completed!</h2>
             <h1 style={{ color: BLUE, margin: '4px 0' }}>R {(completedRide || completedReceipt)?.fare}</h1>
             <p style={{ color: muted }}>🧾 Receipt: R {(completedRide || completedReceipt)?.fare} • {(completedRide || completedReceipt)?.payment_method || paymentMethod} • {(completedRide || completedReceipt)?.pickup_address} → {(completedRide || completedReceipt)?.dropoff_address}</p>
-            <p style={{ color: muted }}>Rate your driver</p>
-            <div style={{ display: 'flex', gap: 4, justifyContent: 'center', margin: '12px 0' }}>
-              {[1, 2, 3, 4, 5].map(stars => (
-                <button key={stars} onClick={() => setRating(stars)} aria-label={`${stars} stars`} style={{ minWidth: 44, minHeight: 44, fontSize: 36, background: 'none', border: 'none', color: rating >= stars ? BLUE : muted }}>
-                  {rating >= stars ? '★' : '☆'}
-                </button>
-              ))}
-            </div>
-            <textarea value={ratingComment} onChange={event => setRatingComment(event.target.value)} placeholder={rating > 0 && rating < 4 ? 'Comment required for ratings below 4 stars' : 'Comment (optional)'} style={{ width: '100%', minHeight: 80, padding: 12, borderRadius: 12, background: bg2, color: text, boxSizing: 'border-box', border: '1px solid ' + border }} />
-            {rideError && <p role="alert" style={{ color: '#b91c1c', fontSize: 13 }}>{rideError}</p>}
-            <button onClick={() => void finishTrip()} disabled={ratingSubmitting || rating === 0 || (rating < 4 && !ratingComment.trim())} style={{ width: '100%', minHeight: 48, marginTop: 12, padding: 16, borderRadius: 14, background: ratingSubmitting || rating === 0 || (rating < 4 && !ratingComment.trim()) ? '#98A2B3' : BLUE, color: 'white', border: 'none', fontWeight: 'bold' }}>
-              {ratingSubmitting ? 'Submitting…' : rating === 0 ? 'Select Stars' : rating < 4 && !ratingComment.trim() ? 'Add a comment' : 'Submit'}
-            </button>
+            {ratingStatus === 'checking' && <p role="status" style={{ color: muted }}>Checking your rating…</p>}
+            {ratingStatus === 'error' && <p role="alert" style={{ color: '#b91c1c' }}>{ratingCheckError}</p>}
+            {(ratingStatus === 'already_rated' || completedReceipt) && <p role="status" style={{ color: muted }}>You already rated this trip.</p>}
+            {ratingStatus === 'available' && completedRide && <>
+              <p style={{ color: muted }}>Rate your driver</p>
+              <div style={{ display: 'flex', gap: 4, justifyContent: 'center', margin: '12px 0' }}>
+                {[1, 2, 3, 4, 5].map(stars => (
+                  <button key={stars} onClick={() => setRating(stars)} aria-label={`${stars} stars`} style={{ minWidth: 44, minHeight: 44, fontSize: 36, background: 'none', border: 'none', color: rating >= stars ? BLUE : muted }}>
+                    {rating >= stars ? '★' : '☆'}
+                  </button>
+                ))}
+              </div>
+              <textarea value={ratingComment} onChange={event => setRatingComment(event.target.value)} placeholder={rating > 0 && rating < 4 ? 'Comment required for ratings below 4 stars' : 'Comment (optional)'} style={{ width: '100%', minHeight: 80, padding: 12, borderRadius: 12, background: bg2, color: text, boxSizing: 'border-box', border: '1px solid ' + border }} />
+              {rideError && <p role="alert" style={{ color: '#b91c1c', fontSize: 13 }}>{rideError}</p>}
+              <button onClick={() => void finishTrip()} disabled={ratingSubmitting || rating === 0 || (rating < 4 && !ratingComment.trim())} style={{ width: '100%', minHeight: 48, marginTop: 12, padding: 16, borderRadius: 14, background: ratingSubmitting || rating === 0 || (rating < 4 && !ratingComment.trim()) ? '#98A2B3' : BLUE, color: 'white', border: 'none', fontWeight: 'bold' }}>
+                {ratingSubmitting ? 'Submitting…' : rating === 0 ? 'Select Stars' : rating < 4 && !ratingComment.trim() ? 'Add a comment' : 'Submit'}
+              </button>
+            </>}
+            {(ratingStatus === 'already_rated' || ratingStatus === 'error' || completedReceipt) && <button type="button" onClick={leaveCompletedRide} style={{ width: '100%', minHeight: 48, marginTop: 12, border: 0, borderRadius: 14, background: BLUE, color: 'white', fontWeight: 800 }}>Back to Home</button>}
           </div>
         )}
       </BottomSheet>

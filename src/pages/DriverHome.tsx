@@ -11,6 +11,7 @@ import { useBundle } from '../hooks/useBundle'
 import { useVehicleCheck } from '../hooks/useVehicleCheck'
 import { useDocsCheck } from '../hooks/useDocsCheck'
 import { IncomingRideSheet } from '../hooks/IncomingRideSheet'
+import { DriverCancelReasonSheet, type DriverCancellationReason } from '../components/DriverCancelReasonSheet'
 import { useGlobalTheme } from '../hooks/useGlobalTheme'
 import { REQUIRED_DOCS, normalizeDocType } from '../lib/driverDocuments'
 import compressImageFile from '../lib/compressImageFile'
@@ -76,6 +77,7 @@ export function DriverHome({ profile }: { profile: Profile }) {
   const [countdown, setCountdown] = useState(EXPIRE)
   const [showChat, setShowChat] = useState(false)
   const [cancellingRide, setCancellingRide] = useState(false)
+  const [showCancelReasonSheet, setShowCancelReasonSheet] = useState(false)
   const timer = useRef<any>(null)
   const incomingSoundLoop = useRef<number | null>(null)
   const [showFix, setShowFix] = useState(false)
@@ -104,6 +106,8 @@ export function DriverHome({ profile }: { profile: Profile }) {
   const [passengerRating, setPassengerRating] = useState(0)
   const [passengerComment, setPassengerComment] = useState('')
   const [ratingBusy, setRatingBusy] = useState(false)
+  const [ratingAvailability, setRatingAvailability] = useState<'idle' | 'checking' | 'available' | 'already_rated' | 'error'>('idle')
+  const [ratingCheckError, setRatingCheckError] = useState('')
   const fileRef = useRef<HTMLInputElement>(null)
   const docInputRefs = useRef<Record<string, HTMLInputElement | null>>({})
   const pickupRef = useRef(MIN_KM)
@@ -134,27 +138,65 @@ export function DriverHome({ profile }: { profile: Profile }) {
       incomingSoundLoop.current = null
     }
   }
-  async function cancelActiveRide() {
-    if (!ride || cancellingRide || !window.confirm('Cancel this trip?')) return
+  async function cancelActiveRide(reason: DriverCancellationReason) {
+    if (!ride || cancellingRide) return
     setCancellingRide(true)
     try {
       const { data: { user }, error: authError } = await supabase.auth.getUser()
       if (authError) throw authError
       if (!user) throw new Error('Your session has expired. Please log in again.')
       const { data, error } = await supabase.from('rides')
-        .update({ status: 'cancelled' })
+        .update({
+          status: 'cancelled',
+          cancelled_by: 'driver',
+          cancelled_at: new Date().toISOString(),
+          cancelled_reason: reason,
+          cancellation_fee: 0,
+        })
         .eq('id', ride.id)
         .eq('driver_id', user.id)
-        .select('id,status')
+        .select('id,status,cancelled_by,cancelled_at,cancelled_reason,cancellation_fee')
         .maybeSingle()
       if (error) throw error
       if (!data || data.status !== 'cancelled') throw new Error('Ride could not be cancelled. It may already be finished or you may not have permission.')
+      setShowCancelReasonSheet(false)
       setRide(null)
       setRoute(undefined)
       setShowChat(false)
     } catch (error) {
       notifyError(`Could not cancel this trip: ${error instanceof Error ? error.message : String(error)}`)
     } finally { setCancellingRide(false) }
+  }
+
+  async function openDriverRating(completedRide: Ride) {
+    if (completedRide.status !== 'completed') return
+    setRatingRide(completedRide)
+    setPassengerRating(0)
+    setPassengerComment('')
+    setRatingAvailability('checking')
+    setRatingCheckError('')
+    try {
+      const { data: { user }, error: authError } = await supabase.auth.getUser()
+      if (authError) throw authError
+      if (!user) throw new Error('Your session has expired. Please log in again.')
+      const [{ data: rating, error: ratingError }, { data: legacyRating, error: legacyError }] = await Promise.all([
+        supabase.from('ratings').select('id')
+          .eq('ride_id', completedRide.id)
+          .eq('from_user_id', user.id)
+          .eq('role', 'driver_rates_passenger')
+          .maybeSingle(),
+        supabase.from('ride_ratings').select('id,driver_rating')
+          .eq('ride_id', completedRide.id)
+          .eq('driver_id', user.id)
+          .maybeSingle(),
+      ])
+      if (ratingError) throw ratingError
+      if (legacyError) throw legacyError
+      setRatingAvailability(rating || legacyRating?.driver_rating != null ? 'already_rated' : 'available')
+    } catch (error) {
+      setRatingCheckError(error instanceof Error ? error.message : String(error))
+      setRatingAvailability('error')
+    }
   }
 
   useEffect(() => () => { if (toastTimer.current !== null) window.clearTimeout(toastTimer.current) }, [])
@@ -410,6 +452,7 @@ export function DriverHome({ profile }: { profile: Profile }) {
   async function handleTripAction() {
     if (!ride) return
     const status = String(ride.status).toLowerCase()
+    if (status === 'cancelled') { notifyError('Cannot complete a cancelled ride.'); return }
     try {
       if (status === 'accepted') {
         const coords = location || lastLoc.current
@@ -439,9 +482,8 @@ export function DriverHome({ profile }: { profile: Profile }) {
         if (error) throw error
         const { data, error: queryError } = await supabase.from('rides').select(RIDE_SELECT_COLUMNS).eq('id', ride.id).single()
         if (queryError) throw queryError
-        setRatingRide((data || { ...ride, status: 'completed' }) as Ride)
-        setPassengerRating(0)
-        setPassengerComment('')
+        if (!data || data.status !== 'completed') throw new Error('The ride was not completed.')
+        void openDriverRating(data as Ride)
         setRide(null)
         setRoute(undefined)
         setShowChat(false)
@@ -456,6 +498,7 @@ export function DriverHome({ profile }: { profile: Profile }) {
   }
   async function submitPassengerRating() {
     if (!ratingRide) return
+    if (ratingRide.status !== 'completed' || ratingAvailability !== 'available') { notifyError('Only unrated completed rides can be rated.'); return }
     if (passengerRating === 0) { notifyError('Select a star rating before submitting.'); return }
     if (passengerRating < 4 && !passengerComment.trim()) { notifyError('Add a comment for ratings below 4 stars.'); return }
     setRatingBusy(true)
@@ -514,9 +557,7 @@ export function DriverHome({ profile }: { profile: Profile }) {
       if (!active) return
       if (completedRideError) { notifyError(`Could not check for a pending passenger rating: ${completedRideError.message}`); return }
       if (completedRide && (completedRide as any).driver_rating == null) {
-        setRatingRide(completedRide as Ride)
-        setPassengerRating(0)
-        setPassengerComment('')
+        void openDriverRating(completedRide as Ride)
       }
     })()
     return () => { active = false }
@@ -527,7 +568,7 @@ export function DriverHome({ profile }: { profile: Profile }) {
       .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'rides', filter: `id=eq.${ride.id}` }, payload => {
         const updatedRide = payload.new as Ride
         if (updatedRide.status === 'completed') {
-          setRatingRide(updatedRide)
+          void openDriverRating(updatedRide)
           setRide(null)
           setRoute(undefined)
           setShowChat(false)
@@ -535,6 +576,8 @@ export function DriverHome({ profile }: { profile: Profile }) {
           void reloadBundle()
         } else if (updatedRide.status === 'cancelled') {
           setRide(null)
+          setRatingRide(null)
+          setRatingAvailability('idle')
           setRoute(undefined)
           setShowChat(false)
           notifyError('This ride was cancelled.')
@@ -673,14 +716,19 @@ export function DriverHome({ profile }: { profile: Profile }) {
               <p style={{ fontSize: 13, color: THEME_SUB, margin: '8px 0' }}>{ride.pickup_address} → {ride.dropoff_address}</p>
               {routeRemaining && <p style={{ fontSize: 13, color: BLUE, fontWeight: 800, margin: '0 0 8px' }}>About {routeRemaining.distanceKm.toFixed(1)} km • {Math.max(1, Math.ceil(routeRemaining.durationMin))} min remaining</p>}
               {ride.status === 'accepted' && (
-                <a
-                  href={`https://www.google.com/maps/dir/?api=1&destination=${ride.pickup_lat},${ride.pickup_lng}&travelmode=driving`}
-                  target="_blank"
-                  rel="noreferrer"
-                  style={{ display: 'block', marginTop: 8, padding: 12, borderRadius: 12, background: isDark ? '#1e293b' : '#EFF6FF', color: BLUE, textAlign: 'center', textDecoration: 'none', fontWeight: 800 }}
-                >
-                  Navigate to pickup
-                </a>
+                <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+                  <a
+                    href={`https://www.google.com/maps/dir/?api=1&destination=${ride.pickup_lat},${ride.pickup_lng}&travelmode=driving`}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{ flex: 1, padding: 12, borderRadius: 12, background: isDark ? '#1e293b' : '#EFF6FF', color: BLUE, textAlign: 'center', textDecoration: 'none', fontWeight: 800 }}
+                  >
+                    Navigate to pickup
+                  </a>
+                  <button type="button" disabled={cancellingRide} onClick={() => setShowCancelReasonSheet(true)} style={{ padding: '12px 14px', border: '1px solid #FECACA', borderRadius: 12, background: isDark ? '#451a1a' : '#FEF2F2', color: '#B42318', fontWeight: 800, opacity: cancellingRide ? 0.6 : 1 }}>
+                    Cancel Trip
+                  </button>
+                </div>
               )}
               <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
                 <button onClick={() => setShowChat(true)} aria-label="Chat with passenger" style={{ padding: 12, borderRadius: 100, background: isDark ? '#1e293b' : '#F2F4F7', border: `1px solid ${THEME_BORDER}`, width: 48, height: 48 }}>💬</button>
@@ -692,36 +740,48 @@ export function DriverHome({ profile }: { profile: Profile }) {
                   {ride.status === 'accepted' ? 'Arrived' : ride.status === 'arrived' ? 'Start ride' : ride.status === 'in_progress' ? 'Complete ride' : 'Ride update unavailable'}
                 </button>
               </div>
-              <button
-                type="button"
-                onClick={() => void cancelActiveRide()}
-                disabled={cancellingRide}
-                style={{ width: '100%', minHeight: 44, marginTop: 10, border: '1px solid #FECACA', borderRadius: 12, background: isDark ? '#451a1a' : '#FEF2F2', color: '#B42318', fontWeight: 800, opacity: cancellingRide ? 0.6 : 1 }}
-              >
-                {cancellingRide ? 'Cancelling…' : 'Cancel Trip'}
-              </button>
+              {ride.status === 'arrived' && <button
+                  type="button"
+                  onClick={() => setShowCancelReasonSheet(true)}
+                  disabled={cancellingRide}
+                  style={{ width: '100%', minHeight: 44, marginTop: 10, border: '1px solid #FECACA', borderRadius: 12, background: isDark ? '#451a1a' : '#FEF2F2', color: '#B42318', fontWeight: 800, opacity: cancellingRide ? 0.6 : 1 }}
+                >
+                  {cancellingRide ? 'Cancelling…' : 'Cancel Trip'}
+                </button>}
             </div>
           )}
         </BottomSheet>
       </div>
       {incoming && <IncomingRideSheet ride={incoming} countdown={countdown} onAccept={accept} onDecline={decline} />}
       {toast && <div role="alert" style={{ position: 'fixed', left: 16, right: 16, bottom: 'calc(20px + env(safe-area-inset-bottom))', zIndex: 11000, padding: 14, borderRadius: 12, background: '#B42318', color: '#fff', fontWeight: 700, textAlign: 'center', boxShadow: '0 4px 16px #0003' }}>{toast}</div>}
+      <DriverCancelReasonSheet
+        open={showCancelReasonSheet}
+        busy={cancellingRide}
+        onClose={() => setShowCancelReasonSheet(false)}
+        onSelect={reason => void cancelActiveRide(reason)}
+      />
       {ratingRide && (
         <div role="dialog" aria-modal="true" aria-labelledby="passenger-rating-title" style={{ position: 'fixed', inset: 0, zIndex: 10000, display: 'grid', placeItems: 'center', padding: 'calc(16px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom))', background: 'rgba(0,0,0,.68)' }}>
           <section style={{ width: '100%', maxWidth: 420, padding: 20, borderRadius: 20, background: isDark ? '#111a2a' : 'white', color: THEME_TEXT, boxShadow: '0 16px 48px #0005' }}>
             <h2 id="passenger-rating-title" style={{ margin: '0 0 8px' }}>Rate your passenger</h2>
             <p style={{ margin: '0 0 12px', color: THEME_SUB }}>Ride completed • R{ratingRide.fare}</p>
-            <div style={{ display: 'flex', justifyContent: 'center', gap: 4, margin: '12px 0' }}>
-              {[1, 2, 3, 4, 5].map(stars => (
-                <button key={stars} onClick={() => setPassengerRating(stars)} aria-label={`${stars} stars`} style={{ minWidth: 44, minHeight: 44, fontSize: 34, color: passengerRating >= stars ? '#F59E0B' : THEME_SUB, background: 'transparent', border: 0 }}>
-                  {passengerRating >= stars ? '★' : '☆'}
-                </button>
-              ))}
-            </div>
-            <textarea value={passengerComment} onChange={event => setPassengerComment(event.target.value)} placeholder={passengerRating > 0 && passengerRating < 4 ? 'Comment required for ratings below 4 stars' : 'Comment (optional)'} style={{ width: '100%', minHeight: 80, boxSizing: 'border-box', padding: 12, borderRadius: 12, background: isDark ? '#0b1120' : '#F2F4F7', color: THEME_TEXT, border: `1px solid ${THEME_BORDER}` }} />
-            <button onClick={() => void submitPassengerRating()} disabled={ratingBusy || passengerRating === 0 || (passengerRating < 4 && !passengerComment.trim())} style={{ width: '100%', minHeight: 48, marginTop: 12, border: 0, borderRadius: 12, background: ratingBusy || passengerRating === 0 || (passengerRating < 4 && !passengerComment.trim()) ? '#98A2B3' : BLUE, color: 'white', fontWeight: 800 }}>
-              {ratingBusy ? 'Submitting…' : passengerRating === 0 ? 'Select Stars' : passengerRating < 4 && !passengerComment.trim() ? 'Add a comment' : 'Submit rating'}
-            </button>
+            {ratingAvailability === 'checking' && <p role="status" style={{ color: THEME_SUB }}>Checking your rating…</p>}
+            {ratingAvailability === 'error' && <p role="alert" style={{ color: '#B42318' }}>{ratingCheckError}</p>}
+            {ratingAvailability === 'already_rated' && <p role="status" style={{ color: THEME_SUB }}>You already rated this trip.</p>}
+            {ratingAvailability === 'available' && <>
+              <div style={{ display: 'flex', justifyContent: 'center', gap: 4, margin: '12px 0' }}>
+                {[1, 2, 3, 4, 5].map(stars => (
+                  <button key={stars} onClick={() => setPassengerRating(stars)} aria-label={`${stars} stars`} style={{ minWidth: 44, minHeight: 44, fontSize: 34, color: passengerRating >= stars ? '#F59E0B' : THEME_SUB, background: 'transparent', border: 0 }}>
+                    {passengerRating >= stars ? '★' : '☆'}
+                  </button>
+                ))}
+              </div>
+              <textarea value={passengerComment} onChange={event => setPassengerComment(event.target.value)} placeholder={passengerRating > 0 && passengerRating < 4 ? 'Comment required for ratings below 4 stars' : 'Comment (optional)'} style={{ width: '100%', minHeight: 80, boxSizing: 'border-box', padding: 12, borderRadius: 12, background: isDark ? '#0b1120' : '#F2F4F7', color: THEME_TEXT, border: `1px solid ${THEME_BORDER}` }} />
+              <button onClick={() => void submitPassengerRating()} disabled={ratingBusy || passengerRating === 0 || (passengerRating < 4 && !passengerComment.trim())} style={{ width: '100%', minHeight: 48, marginTop: 12, border: 0, borderRadius: 12, background: ratingBusy || passengerRating === 0 || (passengerRating < 4 && !passengerComment.trim()) ? '#98A2B3' : BLUE, color: 'white', fontWeight: 800 }}>
+                {ratingBusy ? 'Submitting…' : passengerRating === 0 ? 'Select Stars' : passengerRating < 4 && !passengerComment.trim() ? 'Add a comment' : 'Submit rating'}
+              </button>
+            </>}
+            {(ratingAvailability === 'already_rated' || ratingAvailability === 'error') && <button type="button" onClick={() => { setRatingRide(null); setRatingAvailability('idle'); setRatingCheckError('') }} style={{ width: '100%', minHeight: 46, marginTop: 12, border: 0, borderRadius: 12, background: BLUE, color: 'white', fontWeight: 800 }}>Back to Home</button>}
           </section>
         </div>
       )}

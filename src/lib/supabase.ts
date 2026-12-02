@@ -155,8 +155,10 @@ export type Ride = {
   distance_meters?: number | null
   duration_seconds?: number | null
   cancel_reason?: string | null
+  cancelled_reason?: string | null
   cancelled_by?: string | null
   cancelled_at?: string | null
+  cancellation_fee?: number | null
   accepted_at?: string | null
   arrived_at?: string | null
   started_at?: string | null
@@ -171,7 +173,7 @@ export type Ride = {
   driver_rating?: number | null
 }
 
-export const RIDE_SELECT_COLUMNS = 'id,passenger_id,fare_quote_id,driver_id,pickup_address,dropoff_address,pickup_lat,pickup_lng,dropoff_lat,dropoff_lng,distance_km,duration_min,fare,booking_fee,total_fare,driver_earnings,buddyride_commission,offer_expires_at,offered_driver_id,tried_driver_ids,payment_method,payment_status,payment_reference,ride_category,cancelled_by,cancel_reason,driver_lat,driver_lng,driver_rating,status,created_at,accepted_at,started_at,completed_at,cancelled_at'
+export const RIDE_SELECT_COLUMNS = 'id,passenger_id,fare_quote_id,driver_id,pickup_address,dropoff_address,pickup_lat,pickup_lng,dropoff_lat,dropoff_lng,distance_km,duration_min,fare,booking_fee,total_fare,driver_earnings,buddyride_commission,offer_expires_at,offered_driver_id,tried_driver_ids,payment_method,payment_status,payment_reference,ride_category,cancelled_by,cancel_reason,cancelled_reason,cancellation_fee,driver_lat,driver_lng,driver_rating,status,created_at,accepted_at,started_at,completed_at,cancelled_at'
 
 export type EmergencyLog = {
   id: string

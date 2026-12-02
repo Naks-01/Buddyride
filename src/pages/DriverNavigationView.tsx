@@ -4,6 +4,7 @@ import '@tomtom-international/web-sdk-maps/dist/maps.css'
 import { getTomTomRoute as getRoute } from '../lib/tomtom'
 import { createRealtimeChannel } from '../lib/realtime'
 import { supabase, RIDE_SELECT_COLUMNS, type Profile, type Ride } from '../lib/supabase'
+import { DriverCancelReasonSheet, type DriverCancellationReason } from '../components/DriverCancelReasonSheet'
 
 const PASSENGER_WAIT_SECONDS = 5 * 60
 type RouteData = Awaited<ReturnType<typeof getRoute>>
@@ -57,6 +58,7 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
   const [activeStepIndex, setActiveStepIndex] = useState(0)
   const [now, setNow] = useState(Date.now())
   const [actionBusy, setActionBusy] = useState(false)
+  const [showCancelReasonSheet, setShowCancelReasonSheet] = useState(false)
   const [passenger, setPassenger] = useState<{ full_name?: string, phone?: string } | null>(null)
   const [arrivedAt, setArrivedAt] = useState<number | null>(null)
   const [voiceOn, setVoiceOn] = useState(true)
@@ -217,21 +219,28 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
       if (status === 'arrived') { const t = Date.now(); arrivedAtRef.current = t; setArrivedAt(t) }
     } catch (e: any) { setRideError(e.message) } finally { setActionBusy(false) }
   }
-  async function cancelTrip() {
-    if (!ride || actionBusy || !confirm('Cancel this trip?')) return
+  async function cancelTrip(reason: DriverCancellationReason) {
+    if (!ride || actionBusy) return
     setActionBusy(true)
     try {
       const { data: { user }, error: authError } = await supabase.auth.getUser()
       if (authError) throw authError
       if (!user) throw new Error('Your session has expired. Please log in again.')
       const { data, error } = await supabase.from('rides')
-        .update({ status: 'cancelled' })
+        .update({
+          status: 'cancelled',
+          cancelled_by: 'driver',
+          cancelled_at: new Date().toISOString(),
+          cancelled_reason: reason,
+          cancellation_fee: 0,
+        })
         .eq('id', ride.id)
         .eq('driver_id', user.id)
-        .select('id,status')
+        .select('id,status,cancelled_by,cancelled_at,cancelled_reason,cancellation_fee')
         .maybeSingle()
       if (error) throw error
       if (!data || data.status !== 'cancelled') throw new Error('Ride could not be cancelled. It may already be finished or you may not have permission.')
+      setShowCancelReasonSheet(false)
       onBack()
     } catch (e: any) { setRideError(e.message) } finally { setActionBusy(false) }
   }
@@ -279,12 +288,18 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
           {passenger?.phone && <a href={`tel:${toTel(passenger.phone)}`} style={{ padding: '10px 14px', borderRadius: 10, background: BLUE, color: 'white', fontWeight: 800, textDecoration: 'none' }}>📞 Call</a>}
         </div>
         {isArrived && !canNoShow && <p style={{ fontSize: 13, color: '#b45309', background: '#fef3c7', padding: '8px 10px', borderRadius: 8, marginTop: 10 }}>Waiting for passenger... No-show available in {Math.floor(waitLeft / 60)}:{String(waitLeft % 60).padStart(2, '0')}</p>}
-        <button disabled={actionBusy} onClick={() => void cancelTrip()} style={{ width: '100%', minHeight: 48, marginTop: 10, border: '1px solid #fecaca', borderRadius: 12, background: '#fef2f2', color: '#b91c1c', fontWeight: 800 }}>{actionBusy ? 'Cancelling…' : canNoShow ? 'Cancel - Passenger No-Show' : 'Cancel Trip'}</button>
+        {['accepted', 'arrived'].includes(rideStatus) && <button disabled={actionBusy} onClick={() => setShowCancelReasonSheet(true)} style={{ width: '100%', minHeight: 48, marginTop: 10, border: '1px solid #fecaca', borderRadius: 12, background: '#fef2f2', color: '#b91c1c', fontWeight: 800 }}>{actionBusy ? 'Cancelling…' : canNoShow ? 'Cancel - Passenger No-Show' : 'Cancel Trip'}</button>}
         {isOnPickupLeg && !isArrived && <button disabled={actionBusy} onClick={() => void updateRideStatus('arrived')} style={{ width: '100%', minHeight: 50, marginTop: 16, border: 0, borderRadius: 14, background: BLUE, color: 'white', fontSize: 15, fontWeight: 800 }}>{actionBusy ? 'Updating…' : 'I have arrived'}</button>}
         {isArrived && <button disabled={actionBusy} onClick={() => void updateRideStatus('in_progress')} style={{ width: '100%', minHeight: 50, marginTop: 16, border: 0, borderRadius: 14, background: BLUE, color: 'white', fontSize: 15, fontWeight: 800 }}>{actionBusy ? 'Updating…' : 'Start Trip → Passenger In'}</button>}
         {rideStatus === 'in_progress' && <div style={{ marginTop: 16, textAlign: 'center', color: '#6b7280' }}>Drive to destination - Complete in DriverHome</div>}
       </section>
       {(rideError || locationError || routeError || mapError) && <div style={{ position: 'absolute', zIndex: 6, left: 12, right: 12, top: 'calc(env(safe-area-inset-top) + 102px)', padding: '10px 12px', borderRadius: 12, background: '#fee2e2', color: '#991b1b', fontSize: 13 }}>{[rideError, locationError, routeError, mapError].filter(Boolean).join(' · ')}</div>}
+      <DriverCancelReasonSheet
+        open={showCancelReasonSheet}
+        busy={actionBusy}
+        onClose={() => setShowCancelReasonSheet(false)}
+        onSelect={reason => void cancelTrip(reason)}
+      />
     </main>
   )
 }

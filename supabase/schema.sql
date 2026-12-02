@@ -484,6 +484,8 @@ create table if not exists public.rides (
   ride_category text not null default 'buddy_go',
   cancelled_by text check (cancelled_by in ('passenger', 'driver', 'admin')),
   cancel_reason text,
+  cancelled_reason text,
+  cancellation_fee numeric(10,2) not null default 0 check (cancellation_fee >= 0),
   driver_lat double precision,
   driver_lng double precision,
   driver_rating integer check (driver_rating between 1 and 5),
@@ -505,6 +507,8 @@ alter table public.rides add column if not exists payment_reference text unique;
 alter table public.rides add column if not exists ride_category text not null default 'buddy_go';
 alter table public.rides add column if not exists cancelled_by text;
 alter table public.rides add column if not exists cancel_reason text;
+alter table public.rides add column if not exists cancelled_reason text;
+alter table public.rides add column if not exists cancellation_fee numeric(10,2) not null default 0;
 alter table public.rides add column if not exists driver_lat double precision;
 alter table public.rides add column if not exists driver_lng double precision;
 alter table public.rides add column if not exists driver_rating integer;
@@ -544,6 +548,20 @@ create table if not exists public.ride_ratings (
 alter table public.ride_ratings add column if not exists passenger_comment text;
 alter table public.ride_ratings add column if not exists driver_comment text;
 
+create table if not exists public.ratings (
+  id uuid primary key default gen_random_uuid(),
+  ride_id uuid not null references public.rides(id) on delete cascade,
+  from_user_id uuid not null references public.profiles(id) on delete cascade,
+  to_user_id uuid not null references public.profiles(id) on delete cascade,
+  rating integer not null check (rating between 1 and 5),
+  comment text,
+  role text not null,
+  tip numeric,
+  created_at timestamptz not null default now()
+);
+create unique index if not exists ratings_ride_from_role_uidx
+  on public.ratings (ride_id, from_user_id, role);
+
 create index if not exists rides_status_idx on public.rides(status);
 create index if not exists rides_passenger_idx on public.rides(passenger_id);
 create index if not exists rides_driver_idx on public.rides(driver_id);
@@ -562,6 +580,7 @@ alter table public.sos_reports enable row level security;
 alter table public.vehicles enable row level security;
 alter table public.rides enable row level security;
 alter table public.ride_ratings enable row level security;
+alter table public.ratings enable row level security;
 alter table public.driver_documents enable row level security;
 alter table public.passenger_documents enable row level security;
 
@@ -917,6 +936,34 @@ drop trigger if exists guard_ride_changes on public.rides;
 create trigger guard_ride_changes
 before insert or update on public.rides
 for each row execute function public.guard_ride_changes();
+
+create or replace function public.enforce_ride_status_transition()
+returns trigger
+language plpgsql
+set search_path = public
+as $$
+begin
+  if new.status is not distinct from old.status then
+    return new;
+  end if;
+
+  if not (
+    (old.status = 'searching' and new.status in ('accepted', 'cancelled'))
+    or (old.status = 'accepted' and new.status in ('arrived', 'cancelled'))
+    or (old.status = 'arrived' and new.status in ('in_progress', 'cancelled'))
+    or (old.status = 'in_progress' and new.status = 'completed')
+  ) then
+    raise exception 'Invalid ride transition: % -> %', old.status, new.status;
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists rides_status_transition_guard on public.rides;
+create trigger rides_status_transition_guard
+before update of status on public.rides
+for each row execute function public.enforce_ride_status_transition();
 
 create or replace function public.apply_server_fare_quote()
 returns trigger
@@ -1279,7 +1326,7 @@ begin
   perform set_config('buddyride.internal_ride_update', 'on', true);
   update public.rides
   set driver_rating = existing_rating.driver_rating,
-      status = case when existing_rating.passenger_rating is not null then 'rated' else status end
+      status = status
   where id = p_ride_id and status in ('completed', 'rated');
 end;
 $$;
@@ -1484,6 +1531,9 @@ create policy "rides_admin_update" on public.rides for update to authenticated u
 -- Ratings: participants can read/write their own ride rating.
 create policy "ratings_participant_select" on public.ride_ratings
 for select using (auth.uid() = passenger_id or auth.uid() = driver_id);
+drop policy if exists "ratings_participant_select" on public.ratings;
+create policy "ratings_participant_select" on public.ratings
+for select to authenticated using (from_user_id = auth.uid() or to_user_id = auth.uid());
 create policy "ratings_participant_insert" on public.ride_ratings
 for insert with check (false);
 drop policy if exists "ratings_participant_update" on public.ride_ratings;
