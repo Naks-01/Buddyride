@@ -6,7 +6,7 @@ create extension if not exists pgcrypto;
 create type public.user_role as enum ('passenger','driver','admin');
 create type public.ride_status as enum (
   'searching','accepted','driver_arriving','driver_arrived',
-  'awaiting_payment','arrived','picked_up','en_route','in_progress','completed','rated','cancelled'
+  'awaiting_payment','arrived','picked_up','en_route','in_progress','completed','rated','closed','cancelled'
 );
 
 create table if not exists public.profiles (
@@ -28,6 +28,7 @@ create table if not exists public.profiles (
   verified_at timestamptz,
   is_banned boolean not null default false,
   is_online boolean not null default false,
+  search_radius_km double precision not null default 2 check (search_radius_km between 2 and 10),
   current_lat double precision,
   current_lng double precision,
   wallet_balance numeric(10,2) not null default 0,
@@ -58,6 +59,7 @@ alter table public.profiles add column if not exists verification_rejection_reas
 alter table public.profiles add column if not exists verified_at timestamptz;
 alter table public.profiles add column if not exists is_banned boolean not null default false;
 alter table public.profiles add column if not exists is_online boolean not null default false;
+alter table public.profiles add column if not exists search_radius_km double precision not null default 2;
 alter table public.profiles add column if not exists current_lat double precision;
 alter table public.profiles add column if not exists current_lng double precision;
 alter table public.profiles add column if not exists wallet_balance numeric(10,2) not null default 0;
@@ -489,6 +491,7 @@ create table if not exists public.rides (
   driver_lat double precision,
   driver_lng double precision,
   driver_rating integer check (driver_rating between 1 and 5),
+  rated boolean not null default false,
   status public.ride_status not null default 'searching',
   created_at timestamptz not null default now(),
   accepted_at timestamptz,
@@ -512,6 +515,7 @@ alter table public.rides add column if not exists cancellation_fee numeric(10,2)
 alter table public.rides add column if not exists driver_lat double precision;
 alter table public.rides add column if not exists driver_lng double precision;
 alter table public.rides add column if not exists driver_rating integer;
+alter table public.rides add column if not exists rated boolean not null default false;
 alter table public.rides add column if not exists accepted_at timestamptz;
 alter table public.rides add column if not exists started_at timestamptz;
 alter table public.rides add column if not exists completed_at timestamptz;
@@ -911,10 +915,12 @@ begin
       or new.offered_driver_id is distinct from old.offered_driver_id
       or new.offer_expires_at is distinct from old.offer_expires_at
       or new.cancelled_by is distinct from old.cancelled_by and new.status <> 'cancelled'
-      or new.status not in ('accepted','arrived','driver_arrived','in_progress','picked_up','en_route','completed','cancelled')
+      or new.status not in ('accepted','arrived','driver_arrived','in_progress','picked_up','en_route','completed','rated','closed','cancelled')
       or (new.status = 'arrived' and old.status <> 'accepted')
       or (new.status = 'in_progress' and old.status not in ('arrived','driver_arrived','picked_up','en_route'))
       or (new.status = 'completed' and old.status not in ('in_progress','picked_up','en_route'))
+      or (new.status = 'closed' and (old.status not in ('completed','rated') or new.rated is not true))
+      or (new.rated is distinct from old.rated and not (new.status = 'closed' and old.status in ('completed','rated') and new.rated is true))
       or (new.status = 'cancelled' and old.status not in ('accepted','arrived','driver_arrived','in_progress','picked_up','en_route')) then
       raise exception 'Driver cannot make this ride status change';
     end if;
@@ -952,6 +958,7 @@ begin
     or (old.status = 'accepted' and new.status in ('arrived', 'cancelled'))
     or (old.status = 'arrived' and new.status in ('in_progress', 'cancelled'))
     or (old.status = 'in_progress' and new.status = 'completed')
+    or (old.status in ('completed', 'rated') and new.status = 'closed' and new.rated is true)
   ) then
     raise exception 'Invalid ride transition: % -> %', old.status, new.status;
   end if;
@@ -1201,7 +1208,7 @@ create or replace function public.auto_dispatch_ride()
 returns trigger
 language plpgsql
 security definer
-set search_path = public
+set search_path = public, pg_temp
 as $$
 declare
   should_dispatch boolean := false;
@@ -1216,7 +1223,7 @@ begin
 
   if should_dispatch then
     perform set_config('buddyride.internal_dispatch', 'on', true);
-    perform public.dispatch_ride(new.id);
+    perform public.dispatch_ride_to_driver(new.id);
     perform set_config('buddyride.internal_dispatch', 'off', true);
   end if;
   return new;
@@ -1334,6 +1341,30 @@ $$;
 revoke all on function public.submit_ride_rating(uuid, integer, text) from public;
 grant execute on function public.submit_ride_rating(uuid, integer, text) to authenticated;
 
+create or replace function public.get_ride_passenger_identity(p_ride_id uuid)
+returns table(full_name text, email text)
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  if auth.uid() is null or not exists (
+    select 1 from public.rides
+    where id = p_ride_id and driver_id = auth.uid()
+  ) then
+    raise exception 'Only the assigned driver can view passenger details';
+  end if;
+
+  return query
+  select passenger.full_name, passenger.email
+  from public.rides ride
+  join public.profiles passenger on passenger.id = ride.passenger_id
+  where ride.id = p_ride_id and ride.driver_id = auth.uid();
+end;
+$$;
+revoke all on function public.get_ride_passenger_identity(uuid) from public;
+grant execute on function public.get_ride_passenger_identity(uuid) to authenticated;
+
 drop policy if exists "profiles_select_own" on public.profiles;
 create policy "profiles_select_own" on public.profiles for select using (auth.uid() = id);
 drop policy if exists "profiles_select_admin" on public.profiles;
@@ -1387,6 +1418,9 @@ for all using (auth.uid() = driver_id) with check (auth.uid() = driver_id);
 drop policy if exists "driver_status_read_authenticated" on public.driver_status;
 create policy "driver_status_read_authenticated" on public.driver_status
 for select to authenticated using (is_online or auth.uid() = driver_id or public.is_admin());
+drop policy if exists "Passengers can read online drivers" on public.driver_status;
+create policy "Passengers can read online drivers" on public.driver_status
+for select to authenticated using (is_online is true);
 
 drop policy if exists "app_settings_read_authenticated" on public.app_settings;
 create policy "app_settings_read_authenticated" on public.app_settings
@@ -1564,6 +1598,13 @@ begin
       select 1 from pg_publication_tables
       where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'messages'
     ) then alter publication supabase_realtime add table public.messages; end if;
+    if to_regclass('public.ride_requests') is not null then
+      execute 'alter table public.ride_requests replica identity full';
+      if not exists (
+        select 1 from pg_publication_tables
+        where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'ride_requests'
+      ) then execute 'alter publication supabase_realtime add table public.ride_requests'; end if;
+    end if;
   end if;
 end $$;
 

@@ -42,7 +42,7 @@ test('passengers and assigned drivers can cancel rides with role and cancellatio
   const schema = await read('../supabase/schema.sql')
   const migration = await read('../supabase/migrations/20261202000200_participant_ride_cancellation.sql')
 
-  for (const [source, participantColumn] of [[passenger, 'passenger_id'], [driver, 'driver_id'], [navigation, 'driver_id']]) {
+  for (const [source, participantColumn] of [[driver, 'driver_id'], [navigation, 'driver_id']]) {
     assert.match(source, /\.update\(\{[\s\S]*status: 'cancelled',[\s\S]*cancelled_by: '(?:passenger|driver)'/)
     assert.match(source, /cancelled_at: (?:new Date\(\)\.toISOString\(\)|cancelledAt)/)
     assert.match(source, /cancelled_reason:/)
@@ -50,6 +50,8 @@ test('passengers and assigned drivers can cancel rides with role and cancellatio
     assert.match(source, /\.select\('id,status,cancelled_by,cancelled_at,cancelled_reason,cancellation_fee'\)|\.select\(RIDE_SELECT_COLUMNS\)/)
     assert.match(source, /data\.status !== 'cancelled'/)
   }
+  assert.match(passenger, /rpc\('cancel_ride', \{[\s\S]*ride_id_param: ride\.id,[\s\S]*cancelled_by_param: user\.id/)
+  assert.match(passenger, /data\.status !== 'cancelled'/)
   assert.match(schema, /rides_participant_cancel_update[\s\S]*auth\.uid\(\) = passenger_id or auth\.uid\(\) = driver_id[\s\S]*status = 'cancelled'/)
   assert.match(migration, /rides_participant_cancel_update[\s\S]*auth\.uid\(\) = passenger_id or auth\.uid\(\) = driver_id[\s\S]*status = 'cancelled'/)
   assert.match(schema, /old\.status = 'searching' and new\.status in \('accepted', 'cancelled'\)/)
@@ -71,7 +73,37 @@ test('strict lifecycle blocks cancelled rides from completion and permits partic
   assert.match(passenger, /if \(newStatus === 'cancelled'\)[\s\S]*handleRideCancelled/)
   assert.match(passenger, /finishedRide\.status !== 'completed' \|\| cancelledRideIdRef\.current === finishedRide\.id/)
   assert.match(driver, /if \(updatedRide\.status === 'completed'\)[\s\S]*else if \(updatedRide\.status === 'cancelled'\)/)
-  assert.match(driver, /ratingRide\.status !== 'completed'/)
+  assert.match(driver, /!?\[['"]completed['"], ['"]rated['"]\]\.includes\(ratingRide\.status\)/)
+})
+
+test('driver rating flow closes pending rides and recovers stale R2 test rides', async () => {
+  const driver = await read('../src/pages/DriverHome.tsx')
+  const closureMigration = await read('../supabase/migrations/20261203000400_allow_driver_ride_closure.sql')
+
+  assert.match(driver, /\.update\(\{ status: 'closed', rated: true \}\)/)
+  assert.match(driver, /\.eq\('fare', 2\)[\s\S]*\.in\('status', \['completed', 'rated'\]\)[\s\S]*\.lt\('created_at', staleTestRideCutoff\)/)
+  assert.match(driver, /\.in\('status', \['completed', 'rated'\]\)[\s\S]*\.eq\('rated', false\)/)
+  assert.match(driver, /get_ride_passenger_identity/)
+  assert.doesNotMatch(driver, /ratingRide \? 'RATE PASSENGER'/)
+  assert.match(closureMigration, /actor_id = old\.driver_id and new\.rated is true/)
+})
+
+test('passenger dispatch uses the request channel and cancellation RPC', async () => {
+  const passenger = await read('../src/pages/PassengerHome.tsx')
+  const driver = await read('../src/pages/DriverHome.tsx')
+  const schema = await read('../supabase/schema.sql')
+  const migration = await read('../supabase/migrations/20261203000500_create_ride_ratings.sql')
+
+  assert.match(passenger, /passenger_id: effectiveId,[\s\S]*pickup_lat: pCoords\[1\],[\s\S]*pickup_lng: pCoords\[0\],[\s\S]*dropoff_address:[\s\S]*status: 'searching'/)
+  assert.match(passenger, /table: 'rides', filter: 'id=eq\.' \+ ride\.id/)
+  assert.match(passenger, /rpc\('cancel_ride'/)
+  assert.match(passenger, /receiptRide\.fare/)
+  assert.match(driver, /table: 'ride_requests'/)
+  assert.match(schema, /perform public\.dispatch_ride_to_driver\(new\.id\)/)
+  assert.match(migration, /alter publication supabase_realtime add table public\.ride_requests/)
+  assert.match(migration, /search_radius_km double precision not null default 2/)
+  assert.match(migration, /create table if not exists public\.ride_ratings/)
+  assert.doesNotMatch(migration, /Anyone can (?:insert|read) ratings/)
 })
 
 test('driver home bundle balance only selects deployed active unexpired bundle fields', async () => {

@@ -106,6 +106,8 @@ export function DriverHome({ profile }: { profile: Profile }) {
   const [passengerRating, setPassengerRating] = useState(0)
   const [passengerComment, setPassengerComment] = useState('')
   const [ratingBusy, setRatingBusy] = useState(false)
+  const [ratingClosing, setRatingClosing] = useState(false)
+  const [passengerName, setPassengerName] = useState('Passenger')
   const [ratingAvailability, setRatingAvailability] = useState<'idle' | 'checking' | 'available' | 'already_rated' | 'error'>('idle')
   const [ratingCheckError, setRatingCheckError] = useState('')
   const fileRef = useRef<HTMLInputElement>(null)
@@ -169,12 +171,30 @@ export function DriverHome({ profile }: { profile: Profile }) {
   }
 
   async function openDriverRating(completedRide: Ride) {
-    if (completedRide.status !== 'completed') return
+    if (!['completed', 'rated'].includes(completedRide.status) || completedRide.rated) return
     setRatingRide(completedRide)
     setPassengerRating(0)
     setPassengerComment('')
     setRatingAvailability('checking')
     setRatingCheckError('')
+    const rideWithPassenger = completedRide as Ride & {
+      passenger?: { full_name?: string | null } | null
+      rider?: { email?: string | null } | null
+    }
+    let displayName = rideWithPassenger.passenger?.full_name
+      || completedRide.passenger_name
+      || rideWithPassenger.rider?.email
+      || ''
+    if (!displayName && completedRide.passenger_id) {
+      const { data: passengers, error: passengerError } = await supabase.rpc(
+        'get_ride_passenger_identity',
+        { p_ride_id: completedRide.id },
+      )
+      if (passengerError) notifyError(`Could not load passenger details: ${passengerError.message}`)
+      const passenger = passengers?.[0]
+      displayName = passenger?.full_name || passenger?.email || 'Passenger'
+    }
+    setPassengerName(displayName || 'Passenger')
     try {
       const { data: { user }, error: authError } = await supabase.auth.getUser()
       if (authError) throw authError
@@ -498,7 +518,7 @@ export function DriverHome({ profile }: { profile: Profile }) {
   }
   async function submitPassengerRating() {
     if (!ratingRide) return
-    if (ratingRide.status !== 'completed' || ratingAvailability !== 'available') { notifyError('Only unrated completed rides can be rated.'); return }
+    if (!['completed', 'rated'].includes(ratingRide.status) || ratingAvailability !== 'available') { notifyError('Only unrated completed rides can be rated.'); return }
     if (passengerRating === 0) { notifyError('Select a star rating before submitting.'); return }
     if (passengerRating < 4 && !passengerComment.trim()) { notifyError('Add a comment for ratings below 4 stars.'); return }
     setRatingBusy(true)
@@ -516,9 +536,41 @@ export function DriverHome({ profile }: { profile: Profile }) {
       notifyError(`Could not submit passenger rating: ${error instanceof Error ? error.message : String(error)}`)
     } finally { setRatingBusy(false) }
   }
+  async function closeDriverRating() {
+    if (!ratingRide || ratingClosing) return
+    setRatingClosing(true)
+    try {
+      const { data, error } = await supabase.from('rides')
+        .update({ status: 'closed', rated: true })
+        .eq('id', ratingRide.id)
+        .eq('driver_id', profile.id)
+        .select('id')
+        .maybeSingle()
+      if (error) throw error
+      if (!data) throw new Error('The completed ride could not be closed.')
+      setRatingRide(null)
+      setRatingAvailability('idle')
+      setRatingCheckError('')
+      setPassengerName('Passenger')
+    } catch (error) {
+      notifyError(`Could not close this completed ride: ${error instanceof Error ? error.message : String(error)}`)
+    } finally {
+      setRatingClosing(false)
+    }
+  }
   useEffect(() => {
     let active = true
     void (async () => {
+      const staleTestRideCutoff = new Date(Date.now() - 60 * 60 * 1000).toISOString()
+      const { error: staleTestRideError } = await supabase.from('rides')
+        .update({ status: 'closed', rated: true })
+        .eq('driver_id', profile.id)
+        .eq('fare', 2)
+        .in('status', ['completed', 'rated'])
+        .lt('created_at', staleTestRideCutoff)
+      if (!active) return
+      if (staleTestRideError) notifyError(`Could not close an expired R2 test ride: ${staleTestRideError.message}`)
+
       const { data: activeRide, error: activeRideError } = await supabase.from('rides').select(RIDE_SELECT_COLUMNS)
         .eq('driver_id', profile.id)
         .in('status', ['accepted', 'arrived', 'in_progress'])
@@ -550,7 +602,8 @@ export function DriverHome({ profile }: { profile: Profile }) {
       }
       const { data: completedRide, error: completedRideError } = await supabase.from('rides').select(RIDE_SELECT_COLUMNS)
         .eq('driver_id', profile.id)
-        .eq('status', 'completed')
+        .in('status', ['completed', 'rated'])
+        .eq('rated', false)
         .order('completed_at', { ascending: false })
         .limit(1)
         .maybeSingle()
@@ -697,7 +750,7 @@ export function DriverHome({ profile }: { profile: Profile }) {
                 disabled={!isOnline && (Boolean(ratingRide) || bundleLoading || !driverApproved || bundleCredits === null || (bundleCredits > 0 && !hasGpsFix))}
                 style={{ width: '100%', minHeight: 52, padding: 18, borderRadius: 100, background: isOnline ? (isDark ? '#334155' : '#1D2939') : BLUE, color: 'white', border: 0, fontWeight: 800, fontSize: 16, cursor: 'pointer', boxShadow: '0 4px 12px rgba(0,102,255,.25)' }}
               >
-                {ratingRide ? 'RATE PASSENGER' : isOnline ? 'GO OFFLINE' : !driverApproved ? 'WAITING APPROVAL' : bundleLoading || bundleCredits === null ? 'CHECKING BUNDLE…' : bundleCredits <= 0 ? 'BUY BUNDLE' : !hasGpsFix ? 'WAITING FOR GPS' : 'GO ONLINE'}
+                {isOnline ? 'GO OFFLINE' : 'GO ONLINE'}
               </button>
               {!hasGpsFix && (
                 <div role="status" style={{ marginTop: 10, textAlign: 'center', color: THEME_SUB, fontSize: 12 }}>
@@ -765,6 +818,7 @@ export function DriverHome({ profile }: { profile: Profile }) {
           <section style={{ width: '100%', maxWidth: 420, padding: 20, borderRadius: 20, background: isDark ? '#111a2a' : 'white', color: THEME_TEXT, boxShadow: '0 16px 48px #0005' }}>
             <h2 id="passenger-rating-title" style={{ margin: '0 0 8px' }}>Rate your passenger</h2>
             <p style={{ margin: '0 0 12px', color: THEME_SUB }}>Ride completed • R{ratingRide.fare}</p>
+            <p style={{ margin: '0 0 12px', color: THEME_SUB }}>{passengerName}</p>
             {ratingAvailability === 'checking' && <p role="status" style={{ color: THEME_SUB }}>Checking your rating…</p>}
             {ratingAvailability === 'error' && <p role="alert" style={{ color: '#B42318' }}>{ratingCheckError}</p>}
             {ratingAvailability === 'already_rated' && <p role="status" style={{ color: THEME_SUB }}>You already rated this trip.</p>}
@@ -781,7 +835,9 @@ export function DriverHome({ profile }: { profile: Profile }) {
                 {ratingBusy ? 'Submitting…' : passengerRating === 0 ? 'Select Stars' : passengerRating < 4 && !passengerComment.trim() ? 'Add a comment' : 'Submit rating'}
               </button>
             </>}
-            {(ratingAvailability === 'already_rated' || ratingAvailability === 'error') && <button type="button" onClick={() => { setRatingRide(null); setRatingAvailability('idle'); setRatingCheckError('') }} style={{ width: '100%', minHeight: 46, marginTop: 12, border: 0, borderRadius: 12, background: BLUE, color: 'white', fontWeight: 800 }}>Back to Home</button>}
+            <button type="button" onClick={() => void closeDriverRating()} disabled={ratingClosing} style={{ width: '100%', minHeight: 46, marginTop: 12, border: 0, borderRadius: 12, background: BLUE, color: 'white', fontWeight: 800, opacity: ratingClosing ? 0.6 : 1 }}>
+              {ratingClosing ? 'Closing…' : 'Back to Home'}
+            </button>
           </section>
         </div>
       )}

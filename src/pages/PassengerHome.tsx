@@ -143,6 +143,7 @@ export function PassengerHome({ profile }: { profile: Profile }) {
   const isVerified = verificationLoaded && hasRequiredDocs && (safetyProfile.is_verified === true || ['verified', 'approved'].includes(verificationStatus))
   const rideStatus = String(ride?.status || '').toLowerCase().replace(/[\s-]+/g, '_')
   const mapRide = ride || completedRide || completedReceipt
+  const receiptRide = completedRide || completedReceipt
   const mapRideStatus = String(mapRide?.status || '').toLowerCase().replace(/[\s-]+/g, '_')
   const pickupLocation: [number, number] | undefined = mapRide
     ? [Number(mapRide.pickup_lng), Number(mapRide.pickup_lat)]
@@ -385,8 +386,11 @@ export function PassengerHome({ profile }: { profile: Profile }) {
       cancelledRideIdRef.current = null
       setCancelledRide(null); setCompletedRide(null); setCompletedReceipt(null); setRatingStatus('idle')
       setFareQuote(null); setRide(data as Ride); setSheetSnap(50); prevStatusRef.current = data.status
-      const { error: dispatchError } = await supabase.rpc('dispatch_ride_to_driver', { ride_id_param: data.id })
+      const { data: dispatchResult, error: dispatchError } = await supabase.rpc('dispatch_ride_to_driver', { ride_id_param: data.id })
       if (dispatchError) throw new Error(`Your ride was created, but nearby drivers could not be notified: ${dispatchError.message}`)
+      if (dispatchResult?.success !== true) {
+        setRideError('Your ride is searching, but no eligible driver is available yet. Please keep this screen open or try again shortly.')
+      }
     } catch (error) { console.error('createRide error:', error); setRideError(errMsg(error)) } finally { setLoading(false) }
   }
   async function verifyAndRequestRide(event: FormEvent<HTMLFormElement>) { event.preventDefault(); setVerificationError(''); if (!safetyProfile.selfie_url) { setVerificationError('Take a selfie before continuing.'); return }; const trimmedIdNumber = safetyIdNumber.trim(); const idDocumentUrl = safetyProfile.id_document_url; if (!trimmedIdNumber) { setVerificationError('Enter your SA ID number.'); return }; if (/^\d{13}$/.test(trimmedIdNumber) && !isValidSAID(trimmedIdNumber)) { setVerificationError('Enter a valid 13-digit SA ID.'); return }; if (!idDocumentUrl) { setVerificationError('Upload ID document.'); return }; setLoading(true); try { const { error } = await supabase.rpc('verify_passenger_safety', { p_method: 'id_both', p_id_number: trimmedIdNumber, p_id_document_url: idDocumentUrl }); if (error) throw error; setSafetyProfile(current => ({ ...current, id_number: trimmedIdNumber, id_document_url: idDocumentUrl, id_verified: false, is_verified: false })); setVerificationStatus('pending_verification'); setVerificationLoaded(true); setShowSafetyModal(false); setRideError('Submitted for approval.') } catch (error) { setVerificationError('Could not verify: ' + errMsg(error)) } finally { setLoading(false) } }
@@ -399,15 +403,19 @@ export function PassengerHome({ profile }: { profile: Profile }) {
       const { data: { user }, error: authError } = await supabase.auth.getUser()
       if (authError) throw authError
       if (!user) throw new Error('Your session has expired. Please log in again.')
-      const cancelledAt = new Date().toISOString()
-      const { data, error } = await supabase.from('rides')
-        .update({ status: 'cancelled', cancelled_by: 'passenger', cancelled_at: cancelledAt, cancelled_reason: 'Passenger cancelled', cancellation_fee: 0 })
+      const { error: cancelError } = await supabase.rpc('cancel_ride', {
+        ride_id_param: ride.id,
+        cancelled_by_param: user.id,
+        reason_param: 'Passenger cancelled',
+      })
+      if (cancelError) throw cancelError
+      const { data, error: queryError } = await supabase.from('rides')
+        .select(RIDE_SELECT_COLUMNS)
         .eq('id', ride.id)
         .eq('passenger_id', user.id)
-        .select(RIDE_SELECT_COLUMNS)
-        .maybeSingle()
-      if (error) throw error
-      if (!data || data.status !== 'cancelled') throw new Error('Ride could not be cancelled. It may already be finished or you may not have permission.')
+        .single()
+      if (queryError) throw queryError
+      if (data.status !== 'cancelled') throw new Error('Ride cancellation was not confirmed.')
       setShowCancelConfirmation(false)
       handleRideCancelled(data as Ride)
     } catch (error) { setRideError('Could not cancel: ' + errMsg(error)) }
@@ -614,12 +622,12 @@ export function PassengerHome({ profile }: { profile: Profile }) {
             <p style={{ fontSize: 11, color: muted, textAlign: 'center', marginTop: 8 }}>Receipt auto on Complete • POPIA 6 months • SOS in header</p>
           </div>
         )}
-        {(completedRide || completedReceipt) && (
+        {receiptRide && (
           <div style={{ padding: 16, textAlign: 'center' }}>
             <div style={{ fontSize: 48 }}>✅</div>
             <h2 style={{ margin: '8px 0', color: text }}>Trip Completed!</h2>
-            <h1 style={{ color: BLUE, margin: '4px 0' }}>R {(completedRide || completedReceipt)?.fare}</h1>
-            <p style={{ color: muted }}>🧾 Receipt: R {(completedRide || completedReceipt)?.fare} • {(completedRide || completedReceipt)?.payment_method || paymentMethod} • {(completedRide || completedReceipt)?.pickup_address} → {(completedRide || completedReceipt)?.dropoff_address}</p>
+            <h1 style={{ color: BLUE, margin: '4px 0' }}>R {receiptRide.fare}</h1>
+            <p style={{ color: muted }}>🧾 Receipt: R {receiptRide.fare} • {receiptRide.payment_method || paymentMethod} • {receiptRide.pickup_address} → {receiptRide.dropoff_address}</p>
             {ratingStatus === 'checking' && <p role="status" style={{ color: muted }}>Checking your rating…</p>}
             {ratingStatus === 'error' && <p role="alert" style={{ color: '#b91c1c' }}>{ratingCheckError}</p>}
             {(ratingStatus === 'already_rated' || completedReceipt) && <p role="status" style={{ color: muted }}>You already rated this trip.</p>}
