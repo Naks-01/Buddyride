@@ -299,7 +299,7 @@ export default function PassengerProfile({ onBack }: { onBack: () => void }) {
         <div style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 0', borderBottom: '1px solid #EDF0F3', fontSize: 14 }}><span>🤳 Selfie (live camera)</span><span style={{ fontWeight: 800, color: hasSelfie ? '#16a34a' : '#dc2626' }}>{hasSelfie ? '✅ Uploaded' : '❌ Missing'}</span></div>
         <div style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 0', borderBottom: '1px solid #EDF0F3', fontSize: 14 }}><span>🪪 SA ID / Passport Document</span><span style={{ fontWeight: 800, color: hasIdDoc ? '#16a34a' : '#dc2626' }}>{hasIdDoc ? '✅ Uploaded' : '❌ Missing'}</span></div>
         <div style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 0', fontSize: 14 }}><span>🔢 SA ID / Passport Number</span><span style={{ fontWeight: 800, color: hasIdNumber ? '#16a34a' : '#dc2626' }}>{hasIdNumber ? '✅ Uploaded' : '❌ Missing'}</span></div>
-        {!isVerified && !isPendingApproval && <button onClick={() => { setVerificationFormOpen(true); setVerificationMessage('') }} style={{ width: '100%', marginTop: 10, padding: 13, borderRadius: 12, border: 'none', background: BLUE, color: 'white', fontWeight: 800, fontSize: 14, cursor: 'pointer' }}>📸 Get Verified ✅</button>}
+        {!isVerified && !isPendingApproval && <button onClick={() => { setVerificationFormOpen(true); setVerificationMessage('') }} style={{ width: '100%', marginTop: 10, padding: 13, borderRadius: 12, border: 'none', background: BLUE, color: 'white', fontWeight: 800, fontSize: 14, cursor: 'pointer' }}>Get Verified - Upload Selfie + ID</button>}
         {isPendingApproval && <div style={{ marginTop: 10, textAlign: 'center', color: '#b45309', fontWeight: 800 }}>⏳ Pending Approval</div>}
         {verificationStatus === 'rejected' && <div style={{ marginTop: 8, fontSize: 12, color: '#dc2626', fontWeight: 600 }}>Reason: {rejectionReason || 'Contact Admin on WhatsApp 064 101 8991'}</div>}
       </div>
@@ -316,13 +316,13 @@ export default function PassengerProfile({ onBack }: { onBack: () => void }) {
           )
         })}
         <section style={{ background: '#fff', borderRadius: 12, padding: 14, border: '1px solid #EDF0F3' }}>
-          <div style={{ fontWeight: 800, fontSize: 14, marginBottom: 8 }}>Verification Status</div>
+          <div style={{ fontWeight: 800, fontSize: 14, marginBottom: 8 }}>Safety Verification</div>
           <div role="status" style={{ fontWeight: 800, color: isVerified ? '#15803d' : isPendingApproval ? '#b45309' : '#dc2626' }}>
             {isVerified ? '✅ Verified Passenger' : isPendingApproval ? '⏳ Pending Approval' : '❌ Not Verified'}
           </div>
           {!isVerified && !isPendingApproval && (
             <button type="button" onClick={() => { setVerificationFormOpen(true); setVerificationMessage('') }} style={{ width: '100%', marginTop: 10, padding: 13, borderRadius: 12, border: 'none', background: BLUE, color: 'white', fontWeight: 800, fontSize: 14, cursor: 'pointer' }}>
-              📸 Get Verified ✅
+              Get Verified - Upload Selfie + ID
             </button>
           )}
           {verificationFormOpen && !isVerified && !isPendingApproval && (
