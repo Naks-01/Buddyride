@@ -119,8 +119,8 @@ export default function PassengerProfile({ onBack }: { onBack: () => void }) {
       setVerificationMessage('Please choose a JPG, PNG, or WebP photo.')
       return
     }
-    if (!file.type.startsWith('image/')) {
-      setVerificationMessage('Please choose an image file.')
+    if ((file.type && file.type !== 'image/jpeg') || !['jpg', 'jpeg'].includes(extension)) {
+      setVerificationMessage('Please choose a JPG photo.')
       return
     }
     if (file.size > 20 * 1024 * 1024) {
@@ -146,7 +146,6 @@ export default function PassengerProfile({ onBack }: { onBack: () => void }) {
     }
 
     setVerificationUploading(true)
-    const uploadedObjects: { bucket: 'safety-selfies' | 'passenger-ids'; path: string }[] = []
     let updatedSelfieProfile = false
     let previousSelfieUrl: string | null = null
     let ownerId = ''
@@ -165,29 +164,24 @@ export default function PassengerProfile({ onBack }: { onBack: () => void }) {
       if (currentProfile.role !== 'passenger') throw new Error('Passenger account required.')
       previousSelfieUrl = currentProfile.selfie_url
 
-      async function uploadPhoto(bucket: 'safety-selfies' | 'passenger-ids', prefix: string, file: File) {
+      async function uploadPhoto(bucket: 'safety-selfies' | 'passenger-ids', filename: 'selfie.jpg' | 'id.jpg', file: File) {
         const compressed = await compressImageFile(file)
-        const contentType = compressed.type || file.type
-        if (!['image/jpeg', 'image/png', 'image/webp'].includes(contentType)) {
-          throw new Error('Photo must be JPG, PNG, or WebP.')
+        const contentType = compressed.type || file.type || 'image/jpeg'
+        if (contentType !== 'image/jpeg') {
+          throw new Error('Photo must be JPG.')
         }
         if (compressed.size > 10 * 1024 * 1024) throw new Error('Processed photo must be under 10 MB.')
-        const extension = contentType === 'image/png' ? 'png' : contentType === 'image/webp' ? 'webp' : 'jpg'
-        const suffix = typeof crypto !== 'undefined' && 'randomUUID' in crypto
-          ? crypto.randomUUID()
-          : `${Date.now()}-${Math.random().toString(36).slice(2)}`
-        const path = `${ownerId}/${prefix}-${suffix}.${extension}`
+        const path = `${ownerId}/${filename}`
         const { error: uploadError } = await supabase.storage.from(bucket).upload(path, compressed, {
           contentType,
-          upsert: false,
+          upsert: true,
         })
         if (uploadError) throw uploadError
-        uploadedObjects.push({ bucket, path })
         return `${bucket}:${path}`
       }
 
-      const selfieRef = await uploadPhoto('safety-selfies', 'passenger-selfie', verificationSelfie)
-      const idPhotoRef = await uploadPhoto('passenger-ids', 'passenger-id', verificationIdPhoto)
+      const selfieRef = await uploadPhoto('safety-selfies', 'selfie.jpg', verificationSelfie)
+      const idPhotoRef = await uploadPhoto('passenger-ids', 'id.jpg', verificationIdPhoto)
       const { error: selfieUpdateError } = await supabase
         .from('profiles')
         .update({ selfie_url: selfieRef })
@@ -221,10 +215,6 @@ export default function PassengerProfile({ onBack }: { onBack: () => void }) {
           .update({ selfie_url: previousSelfieUrl })
           .eq('id', ownerId)
         if (rollbackError) console.error('Could not restore the previous selfie reference:', rollbackError.message)
-      }
-      for (const object of uploadedObjects) {
-        const { error: cleanupError } = await supabase.storage.from(object.bucket).remove([object.path])
-        if (cleanupError) console.error('Could not clean up an incomplete verification upload:', cleanupError.message)
       }
       setVerificationMessage(`Submission failed: ${errorMessage}`)
     } finally {
@@ -299,7 +289,6 @@ export default function PassengerProfile({ onBack }: { onBack: () => void }) {
         <div style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 0', borderBottom: '1px solid #EDF0F3', fontSize: 14 }}><span>🤳 Selfie (live camera)</span><span style={{ fontWeight: 800, color: hasSelfie ? '#16a34a' : '#dc2626' }}>{hasSelfie ? '✅ Uploaded' : '❌ Missing'}</span></div>
         <div style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 0', borderBottom: '1px solid #EDF0F3', fontSize: 14 }}><span>🪪 SA ID / Passport Document</span><span style={{ fontWeight: 800, color: hasIdDoc ? '#16a34a' : '#dc2626' }}>{hasIdDoc ? '✅ Uploaded' : '❌ Missing'}</span></div>
         <div style={{ display: 'flex', justifyContent: 'space-between', padding: '8px 0', fontSize: 14 }}><span>🔢 SA ID / Passport Number</span><span style={{ fontWeight: 800, color: hasIdNumber ? '#16a34a' : '#dc2626' }}>{hasIdNumber ? '✅ Uploaded' : '❌ Missing'}</span></div>
-        {!isVerified && !isPendingApproval && <button onClick={() => { setVerificationFormOpen(true); setVerificationMessage('') }} style={{ width: '100%', marginTop: 10, padding: 13, borderRadius: 12, border: 'none', background: BLUE, color: 'white', fontWeight: 800, fontSize: 14, cursor: 'pointer' }}>Get Verified - Upload Selfie + ID</button>}
         {isPendingApproval && <div style={{ marginTop: 10, textAlign: 'center', color: '#b45309', fontWeight: 800 }}>⏳ Pending Approval</div>}
         {verificationStatus === 'rejected' && <div style={{ marginTop: 8, fontSize: 12, color: '#dc2626', fontWeight: 600 }}>Reason: {rejectionReason || 'Contact Admin on WhatsApp 064 101 8991'}</div>}
       </div>
@@ -320,12 +309,12 @@ export default function PassengerProfile({ onBack }: { onBack: () => void }) {
           <div role="status" style={{ fontWeight: 800, color: isVerified ? '#15803d' : isPendingApproval ? '#b45309' : '#dc2626' }}>
             {isVerified ? '✅ Verified Passenger' : isPendingApproval ? '⏳ Pending Approval' : '❌ Not Verified'}
           </div>
-          {!isVerified && !isPendingApproval && (
+          {!isVerified && (
             <button type="button" onClick={() => { setVerificationFormOpen(true); setVerificationMessage('') }} style={{ width: '100%', marginTop: 10, padding: 13, borderRadius: 12, border: 'none', background: BLUE, color: 'white', fontWeight: 800, fontSize: 14, cursor: 'pointer' }}>
               Get Verified - Upload Selfie + ID
             </button>
           )}
-          {verificationFormOpen && !isVerified && !isPendingApproval && (
+          {verificationFormOpen && !isVerified && (
             <form onSubmit={submitVerification} style={{ display: 'grid', gap: 10, marginTop: 12 }}>
               <label style={{ display: 'grid', gap: 6, fontSize: 13, fontWeight: 700 }}>
                 SA ID Number
@@ -342,11 +331,11 @@ export default function PassengerProfile({ onBack }: { onBack: () => void }) {
                   style={{ width: '100%', height: 44, padding: '10px 12px', borderRadius: 8, border: '1px solid #D0D5DD', boxSizing: 'border-box' }}
                 />
               </label>
-              <input ref={selfieInputRef} type="file" accept="image/*" hidden onChange={event => handleVerificationPhoto('selfie', event)} />
+              <input ref={selfieInputRef} type="file" accept="image/jpeg" hidden onChange={event => handleVerificationPhoto('selfie', event)} />
               <button type="button" disabled={verificationUploading} onClick={() => selfieInputRef.current?.click()} style={{ minHeight: 44, padding: 12, borderRadius: 10, border: `1px solid ${BLUE}`, background: '#fff', color: BLUE, fontWeight: 800 }}>
                 {verificationSelfie ? `✅ Selfie selected: ${verificationSelfie.name}` : '📸 Take Selfie'}
               </button>
-              <input ref={idPhotoInputRef} type="file" accept="image/*" hidden onChange={event => handleVerificationPhoto('id', event)} />
+              <input ref={idPhotoInputRef} type="file" accept="image/jpeg" hidden onChange={event => handleVerificationPhoto('id', event)} />
               <button type="button" disabled={verificationUploading} onClick={() => idPhotoInputRef.current?.click()} style={{ minHeight: 44, padding: 12, borderRadius: 10, border: `1px solid ${BLUE}`, background: '#fff', color: BLUE, fontWeight: 800 }}>
                 {verificationIdPhoto ? `✅ ID photo selected: ${verificationIdPhoto.name}` : '🪪 Take ID Card Photo'}
               </button>
