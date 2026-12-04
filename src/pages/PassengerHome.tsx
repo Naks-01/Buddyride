@@ -403,19 +403,27 @@ export function PassengerHome({ profile }: { profile: Profile }) {
       const { data: { user }, error: authError } = await supabase.auth.getUser()
       if (authError) throw authError
       if (!user) throw new Error('Your session has expired. Please log in again.')
-      const { error: cancelError } = await supabase.rpc('cancel_ride', {
-        ride_id_param: ride.id,
-        cancelled_by_param: user.id,
-        reason_param: 'Passenger cancelled',
-      })
-      if (cancelError) throw cancelError
-      const { data, error: queryError } = await supabase.from('rides')
-        .select(RIDE_SELECT_COLUMNS)
+      const cancelledAt = new Date().toISOString()
+      const { data, error: cancelError } = await supabase.from('rides')
+        .update({
+          status: 'cancelled',
+          cancelled_by: 'passenger',
+          cancelled_at: cancelledAt,
+        })
         .eq('id', ride.id)
         .eq('passenger_id', user.id)
+        .select(RIDE_SELECT_COLUMNS)
         .single()
-      if (queryError) throw queryError
+      if (cancelError) throw cancelError
       if (data.status !== 'cancelled') throw new Error('Ride cancellation was not confirmed.')
+      const { error: requestsError } = await supabase.from('ride_requests')
+        .update({
+          status: 'cancelled',
+          cancelled_by: 'passenger',
+          cancelled_at: cancelledAt,
+        })
+        .eq('ride_id', ride.id)
+      if (requestsError) throw requestsError
       setShowCancelConfirmation(false)
       handleRideCancelled(data as Ride)
     } catch (error) { setRideError('Could not cancel: ' + errMsg(error)) }

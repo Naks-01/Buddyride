@@ -66,6 +66,15 @@ function getDistanceKm(lat1: number, lon1: number, lat2: number, lon2: number) {
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
 }
 
+function makeStraightRoute(from: [number, number], to: [number, number]) {
+  const distanceKm = getDistanceKm(from[1], from[0], to[1], to[0])
+  return {
+    geometry: { type: 'LineString', coordinates: [from, to] },
+    distanceKm,
+    durationMin: distanceKm / 30 * 60,
+  }
+}
+
 export function DriverHome({ profile }: { profile: Profile }) {
   const [ride, setRide] = useState<Ride | null>(null)
   const [incoming, setIncoming] = useState<Ride | null>(null)
@@ -124,6 +133,8 @@ export function DriverHome({ profile }: { profile: Profile }) {
   const { docsOk: docsOkHook, verified: verifiedHook } = useDocsCheck(profile.id) as any
   const { location: gpsLoc, lastLoc, accuracy: gpsAccuracy, gpsError, requestLocation } = useDriverLocation(profile.id, isOnline, !!ride)
   const location = gpsLoc && gpsLoc[0] !== 0 && gpsLoc[1] !== 0 ? gpsLoc : lastLoc.current
+  const locationRef = useRef<[number, number] | null>(location)
+  locationRef.current = location
   const driverApproved = profile.role === 'driver' && profile.is_verified === true && profile.verification_status === 'approved' && profile.is_banned !== true
   const hasGpsFix = Boolean(location && Number.isFinite(location[0]) && Number.isFinite(location[1])
     && location[0] !== 0 && location[1] !== 0 && (gpsAccuracy === null || gpsAccuracy <= 100))
@@ -177,24 +188,30 @@ export function DriverHome({ profile }: { profile: Profile }) {
     setPassengerComment('')
     setRatingAvailability('checking')
     setRatingCheckError('')
-    const rideWithPassenger = completedRide as Ride & {
-      passenger?: { full_name?: string | null } | null
-      rider?: { email?: string | null } | null
+    const { data: ridePassenger, error: passengerError } = await supabase.from('rides')
+      .select('passenger_id, passenger_name, passenger_phone')
+      .eq('id', completedRide.id)
+      .maybeSingle()
+    if (passengerError) notifyError(`Could not load passenger details: ${passengerError.message}`)
+    const passengerId = ridePassenger?.passenger_id || completedRide.passenger_id
+    let profileName = ''
+    let profileEmail = ''
+    if (passengerId) {
+      const { data: passengerProfile, error: profileError } = await supabase.from('profiles')
+        .select('full_name,email')
+        .eq('id', passengerId)
+        .maybeSingle()
+      if (profileError) notifyError(`Could not load passenger profile: ${profileError.message}`)
+      profileName = passengerProfile?.full_name?.trim() || ''
+      profileEmail = passengerProfile?.email || ''
     }
-    let displayName = rideWithPassenger.passenger?.full_name
-      || completedRide.passenger_name
-      || rideWithPassenger.rider?.email
-      || ''
-    if (!displayName && completedRide.passenger_id) {
-      const { data: passengers, error: passengerError } = await supabase.rpc(
-        'get_ride_passenger_identity',
-        { p_ride_id: completedRide.id },
-      )
-      if (passengerError) notifyError(`Could not load passenger details: ${passengerError.message}`)
-      const passenger = passengers?.[0]
-      displayName = passenger?.full_name || passenger?.email || 'Passenger'
-    }
-    setPassengerName(displayName || 'Passenger')
+    const ridePassengerName = ridePassenger?.passenger_name?.trim() || completedRide.passenger_name?.trim() || ''
+    const displayName = profileName
+      || (ridePassengerName.toLowerCase() !== 'passenger' ? ridePassengerName : '')
+      || profileEmail
+      || ridePassenger?.passenger_phone
+      || 'Passenger'
+    setPassengerName(displayName)
     try {
       const { data: { user }, error: authError } = await supabase.auth.getUser()
       if (authError) throw authError
@@ -446,12 +463,6 @@ export function DriverHome({ profile }: { profile: Profile }) {
       setIsOnline(false)
       setIncoming(null)
       setIncomingExpiresAt(null)
-      const origin = location || lastLoc.current
-      const destination: [number, number] = [Number(data.pickup_lng), Number(data.pickup_lat)]
-      if (origin && destination.every(Number.isFinite)) {
-        try { setRoute(await getRoute(origin, destination)) }
-        catch (error) { notifyError(`Ride accepted, but pickup directions could not load: ${error instanceof Error ? error.message : String(error)}`) }
-      }
       await reloadBundle()
     } catch (error) {
       notifyError(`Could not accept this ride: ${error instanceof Error ? error.message : String(error)}`)
@@ -484,12 +495,6 @@ export function DriverHome({ profile }: { profile: Profile }) {
         }
         const arrivedRide = await updateRide(ride.id, { status: 'arrived' })
         setRide(arrivedRide)
-        try {
-          const tripRoute = await getRoute([Number(ride.pickup_lng), Number(ride.pickup_lat)], [Number(ride.dropoff_lng), Number(ride.dropoff_lat)])
-          setRoute(tripRoute)
-        } catch (error) {
-          notifyError(`Arrived, but passenger directions could not load: ${error instanceof Error ? error.message : String(error)}`)
-        }
         return
       }
       if (status === 'arrived') {
@@ -582,22 +587,6 @@ export function DriverHome({ profile }: { profile: Profile }) {
       if (activeRide) {
         setRide(activeRide as Ride)
         setIsOnline(false)
-        const status = String(activeRide.status).toLowerCase()
-        const pickup: [number, number] = [Number(activeRide.pickup_lng), Number(activeRide.pickup_lat)]
-        const dropoff: [number, number] = [Number(activeRide.dropoff_lng), Number(activeRide.dropoff_lat)]
-        const { data: statusLocation } = await supabase.from('driver_status').select('lng,lat').eq('driver_id', profile.id).maybeSingle()
-        if (!active) return
-        const liveOrigin: [number, number] | null = statusLocation
-          && Number.isFinite(Number(statusLocation.lng))
-          && Number.isFinite(Number(statusLocation.lat))
-          ? [Number(statusLocation.lng), Number(statusLocation.lat)]
-          : location || lastLoc.current
-        try {
-          if (status === 'accepted' && liveOrigin) setRoute(await getRoute(liveOrigin, pickup))
-          if (status !== 'accepted') setRoute(await getRoute(pickup, dropoff))
-        } catch (error) {
-          if (active) notifyError(`Ride restored, but directions could not load: ${error instanceof Error ? error.message : String(error)}`)
-        }
         return
       }
       const { data: completedRide, error: completedRideError } = await supabase.from('rides').select(RIDE_SELECT_COLUMNS)
@@ -642,6 +631,62 @@ export function DriverHome({ profile }: { profile: Profile }) {
     return () => { void supabase.removeChannel(channel) }
   }, [ride?.id])
   useEffect(() => {
+    if (!ride || !['accepted', 'arrived', 'in_progress'].includes(String(ride.status).toLowerCase())) {
+      setRoute(undefined)
+      return
+    }
+
+    const navigatingToDropoff = ride.status === 'in_progress'
+    const destination: [number, number] = navigatingToDropoff
+      ? [Number(ride.dropoff_lng), Number(ride.dropoff_lat)]
+      : [Number(ride.pickup_lng), Number(ride.pickup_lat)]
+    if (!destination.every(Number.isFinite)) {
+      setRoute(undefined)
+      notifyError('Could not start navigation because the destination coordinates are invalid.')
+      return
+    }
+
+    let active = true
+    let refreshing = false
+    let hasRoute = false
+    let hasReportedFailure = false
+    const refreshRoute = async () => {
+      if (refreshing) return
+      const origin = locationRef.current || lastLoc.current
+      if (!origin || !origin.every(Number.isFinite)) return
+      refreshing = true
+      const fallbackRoute = makeStraightRoute(origin, destination)
+      if (!hasRoute) setRoute(fallbackRoute)
+      try {
+        const nextRoute = await getRoute(origin, destination)
+        if (!active) return
+        if (!nextRoute.geometry?.coordinates || nextRoute.geometry.coordinates.length < 2) {
+          throw new Error('TomTom returned no route geometry.')
+        }
+        setRoute(nextRoute)
+        hasRoute = true
+        hasReportedFailure = false
+      } catch (error) {
+        if (!active) return
+        setRoute(fallbackRoute)
+        hasRoute = true
+        if (!hasReportedFailure) {
+          notifyError(`TomTom directions unavailable; showing a direct route instead: ${error instanceof Error ? error.message : String(error)}`)
+          hasReportedFailure = true
+        }
+      } finally {
+        refreshing = false
+      }
+    }
+
+    void refreshRoute()
+    const interval = window.setInterval(() => { void refreshRoute() }, 15000)
+    return () => {
+      active = false
+      window.clearInterval(interval)
+    }
+  }, [ride?.id, ride?.status, Boolean(location)])
+  useEffect(() => {
     if (!incoming) return
     const expiry = Date.parse(incomingExpiresAt || '') || Date.now() + EXPIRE * 1000
     const updateCountdown = () => Math.max(0, Math.ceil((expiry - Date.now()) / 1000))
@@ -682,9 +727,10 @@ export function DriverHome({ profile }: { profile: Profile }) {
   }, [isOnline, ride])
 
   const pct = ((pickupDistance - MIN_KM) / (MAX_KM - MIN_KM)) * 100
-  const routeRemaining = ride?.status === 'in_progress' && route && location
+  const navigationMetrics = ride && route && location
     ? getRemainingRouteMetrics(route, location, Number((route as any).durationMin))
     : null
+  const routeRemaining = ride?.status === 'in_progress' ? navigationMetrics : null
   const initials = (profile.full_name || 'N').split(' ').map(w=>w[0]).join('').slice(0,2).toUpperCase()
   const showAvatar = avatarUrl && !avatarError
   const arrivalDistanceMeters = ride && location
@@ -718,10 +764,14 @@ export function DriverHome({ profile }: { profile: Profile }) {
           driverLocation={location || undefined}
           accuracy={gpsAccuracy}
           route={route}
-          routeColor={ride?.status === 'accepted' ? '#7D8796' : '#2A5BD7'}
+          followDriver={Boolean(ride)}
+          routeColor="#2563eb"
           routeDashed={ride?.status === 'accepted'}
           theme={theme}
         />
+        {ride && <div role="status" style={{ position: 'absolute', top: 12, left: 12, right: 68, zIndex: 4, padding: '10px 14px', borderRadius: 12, background: '#2563eb', color: 'white', boxShadow: '0 4px 16px #0004', fontWeight: 800, fontSize: 14, textAlign: 'center' }}>
+          Navigating to {ride.status === 'in_progress' ? 'Drop-off' : 'Pickup'}{navigationMetrics ? ` - ${navigationMetrics.distanceKm.toFixed(1)}km - ${Math.max(1, Math.ceil(navigationMetrics.durationMin))} mins` : ''}
+        </div>}
       </div>
 
       <header style={{ position: 'relative', zIndex: 300, display: 'flex', gap: 10, padding: 12, background: THEME_BG, borderBottom: `1px solid ${THEME_BORDER}`, alignItems: 'center' }}>
@@ -770,14 +820,6 @@ export function DriverHome({ profile }: { profile: Profile }) {
               {routeRemaining && <p style={{ fontSize: 13, color: BLUE, fontWeight: 800, margin: '0 0 8px' }}>About {routeRemaining.distanceKm.toFixed(1)} km • {Math.max(1, Math.ceil(routeRemaining.durationMin))} min remaining</p>}
               {ride.status === 'accepted' && (
                 <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-                  <a
-                    href={`https://www.google.com/maps/dir/?api=1&destination=${ride.pickup_lat},${ride.pickup_lng}&travelmode=driving`}
-                    target="_blank"
-                    rel="noreferrer"
-                    style={{ flex: 1, padding: 12, borderRadius: 12, background: isDark ? '#1e293b' : '#EFF6FF', color: BLUE, textAlign: 'center', textDecoration: 'none', fontWeight: 800 }}
-                  >
-                    Navigate to pickup
-                  </a>
                   <button type="button" disabled={cancellingRide} onClick={() => setShowCancelReasonSheet(true)} style={{ padding: '12px 14px', border: '1px solid #FECACA', borderRadius: 12, background: isDark ? '#451a1a' : '#FEF2F2', color: '#B42318', fontWeight: 800, opacity: cancellingRide ? 0.6 : 1 }}>
                     Cancel Trip
                   </button>

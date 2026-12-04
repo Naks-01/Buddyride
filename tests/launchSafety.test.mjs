@@ -50,7 +50,8 @@ test('passengers and assigned drivers can cancel rides with role and cancellatio
     assert.match(source, /\.select\('id,status,cancelled_by,cancelled_at,cancelled_reason,cancellation_fee'\)|\.select\(RIDE_SELECT_COLUMNS\)/)
     assert.match(source, /data\.status !== 'cancelled'/)
   }
-  assert.match(passenger, /rpc\('cancel_ride', \{[\s\S]*ride_id_param: ride\.id,[\s\S]*cancelled_by_param: user\.id/)
+  assert.match(passenger, /from\('rides'\)[\s\S]*update\(\{[\s\S]*status: 'cancelled',[\s\S]*cancelled_by: 'passenger',[\s\S]*cancelled_at: cancelledAt/)
+  assert.match(passenger, /from\('ride_requests'\)[\s\S]*update\(\{[\s\S]*status: 'cancelled',[\s\S]*cancelled_by: 'passenger',[\s\S]*cancelled_at: cancelledAt/)
   assert.match(passenger, /data\.status !== 'cancelled'/)
   assert.match(schema, /rides_participant_cancel_update[\s\S]*auth\.uid\(\) = passenger_id or auth\.uid\(\) = driver_id[\s\S]*status = 'cancelled'/)
   assert.match(migration, /rides_participant_cancel_update[\s\S]*auth\.uid\(\) = passenger_id or auth\.uid\(\) = driver_id[\s\S]*status = 'cancelled'/)
@@ -88,7 +89,7 @@ test('driver rating flow closes pending rides and recovers stale R2 test rides',
   assert.match(closureMigration, /actor_id = old\.driver_id and new\.rated is true/)
 })
 
-test('passenger dispatch uses the request channel and cancellation RPC', async () => {
+test('passenger dispatch uses the request channel and safe cancellation updates', async () => {
   const passenger = await read('../src/pages/PassengerHome.tsx')
   const driver = await read('../src/pages/DriverHome.tsx')
   const schema = await read('../supabase/schema.sql')
@@ -96,7 +97,9 @@ test('passenger dispatch uses the request channel and cancellation RPC', async (
 
   assert.match(passenger, /passenger_id: effectiveId,[\s\S]*pickup_lat: pCoords\[1\],[\s\S]*pickup_lng: pCoords\[0\],[\s\S]*dropoff_address:[\s\S]*status: 'searching'/)
   assert.match(passenger, /table: 'rides', filter: 'id=eq\.' \+ ride\.id/)
-  assert.match(passenger, /rpc\('cancel_ride'/)
+  assert.match(passenger, /from\('rides'\)[\s\S]*update\(\{[\s\S]*cancelled_by: 'passenger'/)
+  assert.match(passenger, /from\('ride_requests'\)[\s\S]*update\(\{[\s\S]*cancelled_by: 'passenger'/)
+  assert.doesNotMatch(passenger, /rpc\('cancel_ride'/)
   assert.match(passenger, /receiptRide\.fare/)
   assert.match(driver, /table: 'ride_requests'/)
   assert.match(schema, /perform public\.dispatch_ride_to_driver\(new\.id\)/)
