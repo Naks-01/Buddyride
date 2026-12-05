@@ -4,6 +4,12 @@ import { admin, anon, url, secret, response, originAllowed } from '../_shared/bu
 const CATEGORIES = ['buddy_lite', 'buddy_plus', 'buddy_max'] as const
 type BundleCategory = typeof CATEGORIES[number]
 
+const EXACT_BUNDLES: Record<BundleCategory, Record<number, number>> = {
+  buddy_lite: { 5: 25, 8: 35, 12: 50 },
+  buddy_plus: { 5: 30, 8: 45, 12: 65, 35: 130 },
+  buddy_max: { 5: 40, 8: 60, 35: 180 },
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -132,6 +138,11 @@ Deno.serve(async req => {
     const validDays = Number(bundle.valid_days)
     if (!Number.isInteger(trips) || trips <= 0 || !Number.isFinite(price) || price <= 0 || !Number.isInteger(validDays) || validDays <= 0) {
       return fail('Active bundle has invalid trips, price, or valid_days in Supabase', 500)
+    }
+    if (validDays !== 30) return fail('Only 30-day bundle periods are allowed', 500)
+    const exactPrice = EXACT_BUNDLES[bundle.category as BundleCategory]?.[trips]
+    if (exactPrice === undefined || price !== exactPrice) {
+      return fail('Selected bundle does not match the locked BuddyRide catalog', 500)
     }
     if (body.trips !== undefined && Number(body.trips) !== trips) return fail('Selected bundle_id and trips do not match', 400)
     category = bundle.category as BundleCategory

@@ -49,7 +49,7 @@ export default function PrivacyPage() {
         <li><strong>Trip and location information:</strong> pickup/drop-off details and coordinates, route, trip status, timestamps, driver availability and location while using relevant features, and support or safety reports.</li>
         <li><strong>Identity and safety information:</strong> ID/passport number or image, selfie, driver identity and qualification documents, vehicle documents and images, verification/review status, and safety-related communications. These may be sensitive and receive restricted access.</li>
         {/* FIX: Bundle model - no bank payouts, no card storage - was claiming bank details */}
-        <li><strong>Payment and bundle information:</strong> transaction references, payment status, fare and bundle records. Payment providers process card details directly; BuddyRide does not receive or store full card numbers, CVVs, or PINs. Drivers are paid directly by riders in cash - BuddyRide does not collect driver bank details.</li>
+        <li><strong>Payment and bundle information:</strong> transaction references, payment status, fare and bundle records. Payment providers process card details directly; BuddyRide does not receive or store full card numbers, CVVs, or PINs. Drivers are paid directly by riders in cash or card - BuddyRide does not collect driver bank details for trip fares.</li>
         <li><strong>Technical and usage information:</strong> device/browser details, app events, diagnostics, security logs, and cookie or local-storage preferences necessary for operation and security.</li>
         <li><strong>Communications:</strong> messages sent to support, ride chat where enabled, feedback, ratings, and notices sent through configured channels.</li>
       </ul>

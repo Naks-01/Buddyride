@@ -38,24 +38,13 @@ export function AdminSettings({ onBack }: { onBack: () => void }) {
     setSaving(true); setMessage('')
     const invalid = rules.find(c => [c.base_fare, c.per_km, c.per_min, c.min_fare, c.max_fare].some(v => Number.isNaN(v) || v < 0) || (c.max_fare > 0 && c.min_fare > c.max_fare) || !c.category.trim())
     if (invalid) { setMessage(`Check ${invalid.category || 'a category'}: All fares must be 0 or more, Min cannot be > Max (0 = no cap), name cannot be empty.`); setSaving(false); return }
-    const invalidBundle = bundles.find(b => !Number.isInteger(b.trips) || b.trips <= 0 || !Number.isFinite(b.price) || b.price <= 0 || !Number.isInteger(b.valid_days) || b.valid_days <= 0)
-    if (invalidBundle) { setMessage(`Check ${BUNDLE_LABELS[invalidBundle.category]}: trips, price and validity must be greater than 0.`); setSaving(false); return }
     try {
       for (const r of rules) {
         const payload = { category: r.category.trim(), base_fare: r.base_fare, per_km: r.per_km, per_min: r.per_min, min_fare: r.min_fare, max_fare: r.max_fare, commission_percent: 0, active: r.active }
         if (r._isNew) { const { error, data } = await supabase.from('fare_rules').insert(payload as any).select('id').single(); if (error) throw error; if (data) r.id = data.id; r._isNew = false }
         else { const { error } = await supabase.from('fare_rules').update(payload as any).eq('id', r.id); if (error) throw error }
       }
-      for (const b of bundles) {
-        const { error } = await supabase.from('bundle_prices').update({
-          trips: b.trips,
-          price: b.price,
-          valid_days: b.valid_days,
-          is_active: b.is_active,
-        }).eq('id', b.id)
-        if (error) throw error
-      }
-      setMessage(`✅ Saved. Fare rules and bundle prices saved. Drivers keep 100% of fares.`)
+      setMessage(`✅ Saved fare rules. Bundle prices are locked. Drivers keep 100% of fares.`)
     } catch (error) { setMessage(`Could not save: ${error instanceof Error ? error.message : String(error)}`) } finally { setSaving(false) }
   }
 
@@ -66,14 +55,6 @@ export function AdminSettings({ onBack }: { onBack: () => void }) {
       if (field === 'active') return { ...r, active: Boolean(value) }
       const num = value === '' ? 0 : Number(value)
       return { ...r, [field]: Number.isNaN(num) ? 0 : num }
-    }))
-  }
-  function updateBundle(id: number, field: 'trips' | 'price' | 'valid_days' | 'is_active', value: string | boolean) {
-    setBundles(current => current.map(b => {
-      if (b.id !== id) return b
-      if (field === 'is_active') return { ...b, is_active: Boolean(value) }
-      const num = value === '' ? 0 : Number(value)
-      return { ...b, [field]: Number.isNaN(num) ? 0 : num }
     }))
   }
   function addRule() {
@@ -98,20 +79,16 @@ export function AdminSettings({ onBack }: { onBack: () => void }) {
       <section style={{ maxWidth: '720px', background: '#14532d', padding: '16px', borderRadius: '12px', marginBottom: '12px' }}>
         <h2 style={{ marginTop: 0 }}>Driver Fare Policy</h2>
         <p style={{ fontSize: 28, fontWeight: 800, margin: '4px 0' }}>No fare deductions</p>
-        <p style={{ margin: '8px 0 0', fontSize: 13 }}>Driver keeps <strong>100%</strong> • Example: R100 ride = You get R0 from ride, Driver gets R100. You already got paid when driver bought bundle.</p>
+        <p style={{ margin: '8px 0 0', fontSize: 13 }}>Trip fares are paid directly to drivers. BuddyRide revenue comes from driver bundle purchases.</p>
       </section>
       <section style={{ maxWidth: '720px', background: '#1e293b', padding: '16px', borderRadius: '12px', marginBottom: '12px' }}>
-        <h2 style={{ marginTop: 0 }}>🎫 Supabase Bundle Prices</h2>
-        <p style={{ fontSize: 12, color: '#94a3b8', marginTop: 0 }}>Bundle prices and validity are stored in Supabase. Drivers retain 100% of fares; Paystack is used only to buy bundles.</p>
+        <h2 style={{ marginTop: 0 }}>🎫 Locked 30-Day Bundle Prices</h2>
+        <p style={{ fontSize: 12, color: '#94a3b8', marginTop: 0 }}>These BuddyRide prices are locked. They cannot be changed in Admin Settings.</p>
         {bundles.map(b => (
-          <div key={b.id} style={{ background: '#0f172a', padding: '12px', borderRadius: '10px', marginBottom: '10px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(120px,1fr))', gap: '10px' }}>
+          <div key={b.id} style={{ background: '#0f172a', padding: '12px', borderRadius: '10px', marginBottom: '10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
             <strong>{BUNDLE_LABELS[b.category]}</strong>
-            <label>Trips<input type="number" min="1" value={b.trips} onChange={e => updateBundle(b.id, 'trips', e.target.value)} style={{ display: 'block', width: '100%', padding: '10px', marginTop: '4px', borderRadius: 8, border: 0 }} /></label>
-            <label>Price (R)<input type="number" min="0.01" step="0.01" value={b.price} onChange={e => updateBundle(b.id, 'price', e.target.value)} style={{ display: 'block', width: '100%', padding: '10px', marginTop: '4px', borderRadius: 8, border: 0 }} /></label>
-            <label>Valid days<input type="number" min="1" value={b.valid_days} onChange={e => updateBundle(b.id, 'valid_days', e.target.value)} style={{ display: 'block', width: '100%', padding: '10px', marginTop: '4px', borderRadius: 8, border: 0 }} /></label>
-            <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', gap: 6 }}>
-              <label style={{ fontSize: 12 }}><input type="checkbox" checked={b.is_active} onChange={e => updateBundle(b.id, 'is_active', e.target.checked)} /> Active</label>
-            </div>
+            <span>{b.trips} trips • R{b.price} • {b.valid_days} days</span>
+            <span style={{ color: b.is_active ? '#86efac' : '#fca5a5' }}>{b.is_active ? 'Locked Active' : 'Locked Off'}</span>
           </div>
         ))}
         {bundles.length === 0 && <p style={{ color: '#94a3b8' }}>No bundles are configured in Supabase.</p>}
@@ -122,7 +99,7 @@ export function AdminSettings({ onBack }: { onBack: () => void }) {
           <label>Distance (km)<input type="number" min="0" value={Number.isNaN(previewKm) ? '' : previewKm} onChange={e => setPreviewKm(e.target.value === '' ? 0 : Number(e.target.value))} style={{ display: 'block', width: 100, padding: 8, marginTop: 4, borderRadius: 8, border: 0 }} /></label>
           <label>Time (min)<input type="number" min="0" value={Number.isNaN(previewMin) ? '' : previewMin} onChange={e => setPreviewMin(e.target.value === '' ? 0 : Number(e.target.value))} style={{ display: 'block', width: 100, padding: 8, marginTop: 4, borderRadius: 8, border: 0 }} /></label>
         </div>
-        <p style={{ fontSize: 12, color: '#94a3b8' }}>Polokwane example: CBD → Seshego ≈ 5km, 10 min • Set Max Fare to 0 = no cap • Driver keeps 100% of preview fare</p>
+        <p style={{ fontSize: 12, color: '#94a3b8' }}>Set Max Fare to 0 for no cap. Drivers keep the full fare for cash trips.</p>
       </section>
       {rules.map(category => <section key={category.id} style={{ maxWidth: '720px', background: '#1e293b', padding: '16px', borderRadius: '12px', marginBottom: '12px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -135,7 +112,7 @@ export function AdminSettings({ onBack }: { onBack: () => void }) {
             ['category', 'Category name'], ['base_fare', 'Base fare (R)'], ['per_km', 'Per kilometer (R)'], ['per_min', 'Per minute (R)'], ['min_fare', 'Minimum fare (R)'], ['max_fare', 'Maximum fare (R) - 0 = no cap'],
           ] as const).map(([field, label]) => <label key={field} style={{ display: 'block' }}>{label}<input type={field === 'category' ? 'text' : 'number'} min="0" step="0.5" value={category[field]} onChange={event => updateRule(category.id, field, event.target.value)} style={{ display: 'block', width: '100%', boxSizing: 'border-box', padding: '10px', marginTop: '4px', borderRadius: 8, border: 0 }} /></label>)}
         </div>
-        <p style={{ fontSize: 12, color: '#94a3b8', margin: '10px 0 0' }}>Formula: R{category.base_fare} + (R{category.per_km} × {safePreviewKm}km) + (R{category.per_min} × {safePreviewMin}min) = R{calcFare(category).toFixed(2)} • Driver gets R{calcFare(category).toFixed(2)} (100%) • You get R0 from ride</p>
+        <p style={{ fontSize: 12, color: '#94a3b8', margin: '10px 0 0' }}>Formula: R{category.base_fare} + (R{category.per_km} × {safePreviewKm}km) + (R{category.per_min} × {safePreviewMin}min) = R{calcFare(category).toFixed(2)} • Driver keeps the full fare.</p>
         <button onClick={() => void deleteRule(category.id)} style={{ marginTop: 10, padding: '6px 12px', borderRadius: 8, background: '#7f1d1d', color: 'white', border: 0, cursor: 'pointer' }}>Delete category</button>
       </section>)}
       {rules.length === 0 && <p style={{ color: '#94a3b8' }}>No fare rules yet. Add one below.</p>}
@@ -143,7 +120,7 @@ export function AdminSettings({ onBack }: { onBack: () => void }) {
         <p>Drivers receive 100% of the fare. Platform revenue comes from paid bundle purchases.</p>
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
           <button onClick={addRule} style={{ marginTop: '14px', padding: '12px 20px', borderRadius: 10, background: '#0ea5e9', color: 'white', fontWeight: 800, border: 0, cursor: 'pointer' }}>+ Add Category</button>
-          <button disabled={saving} onClick={() => void save()} style={{ marginTop: '14px', padding: '12px 20px', borderRadius: 10, background: '#22c55e', color: 'black', fontWeight: 800, border: 0, cursor: 'pointer' }}>{saving ? 'Saving…' : 'Save fare + bundle settings'}</button>
+          <button disabled={saving} onClick={() => void save()} style={{ marginTop: '14px', padding: '12px 20px', borderRadius: 10, background: '#22c55e', color: 'black', fontWeight: 800, border: 0, cursor: 'pointer' }}>{saving ? 'Saving…' : 'Save fare settings'}</button>
         </div>
       </section>
     </>}

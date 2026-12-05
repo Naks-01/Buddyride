@@ -147,7 +147,7 @@ export type Ride = {
   status: RideStatus
   ride_category?: string | null
   payment_method?: 'cash' | 'card' | null
-  payment_status?: 'awaiting_payment' | 'paid' | 'cash_due' | 'failed' | 'refunded' | null
+  payment_status?: 'awaiting_payment' | 'paid' | 'cash_due' | 'card_due' | 'failed' | 'refunded' | null
   payment_reference?: string | null
   fare_quote_id?: string | null
   offered_driver_id?: string | null

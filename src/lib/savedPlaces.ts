@@ -9,21 +9,31 @@ export type SavedPlace = {
   created_at: string
 }
 
-function normalizeCoords(raw: any): [number, number] {
-  if (Array.isArray(raw) && raw.length >= 2) return [Number(raw[0]), Number(raw[1])]
-  if (raw && typeof raw === 'object') {
-    const lng = raw.lng ?? raw.lon ?? raw.longitude ?? raw[0]
-    const lat = raw.lat ?? raw.latitude ?? raw[1]
-    if (lng != null && lat != null) return [Number(lng), Number(lat)]
+function normalizeCoords(raw: unknown): [number, number] {
+  let longitude: unknown
+  let latitude: unknown
+  if (Array.isArray(raw) && raw.length >= 2) {
+    longitude = raw[0]
+    latitude = raw[1]
+  } else if (raw && typeof raw === 'object') {
+    const coordinates = raw as Record<string, unknown>
+    longitude = coordinates.lng ?? coordinates.lon ?? coordinates.longitude ?? coordinates['0']
+    latitude = coordinates.lat ?? coordinates.latitude ?? coordinates['1']
   }
-  return [29.4589, -23.9045] // Polokwane fallback, never crash
+  const lng = Number(longitude)
+  const lat = Number(latitude)
+  if (!Number.isFinite(lng) || !Number.isFinite(lat) || lng < -180 || lng > 180 || lat < -90 || lat > 90 || (lng === 0 && lat === 0)) {
+    throw new Error('A saved location has invalid coordinates. Edit or remove that saved location before using it.')
+  }
+  return [lng, lat]
 }
 
 export async function getSavedPlaces(): Promise<SavedPlace[]> {
-  const { data: { user } } = await supabase.auth.getUser()
+  const { data: { user }, error: authError } = await supabase.auth.getUser()
+  if (authError) throw authError
   if (!user) return []
   const { data, error } = await supabase.from('saved_places').select('*').eq('user_id', user.id).order('created_at')
-  if (error) { console.error(error); return [] }
+  if (error) throw error
   return (data || []).map((d: any) => ({
     ...d,
     coords: normalizeCoords(d.coords),

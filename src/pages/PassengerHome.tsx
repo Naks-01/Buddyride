@@ -13,10 +13,9 @@ import { encodeRoutePolyline, getRemainingRouteMetrics, parseRouteCoordinates } 
 
 const BLUE = '#0066FF'
 const BLUE_LIGHT = '#E6F0FF'
-const FALLBACK_ZONES = ['Bela-Bela','Burgersfort','Giyani','Lebowakgomo','Lephalale','Makhado','Mankweng','Mokopane','Musina','Phalaborwa','Polokwane','Seshego','Thohoyandou','Tzaneen','Moletji','Soweto','Tembisa','EastRand','Soshanguve','Vaal','Johannesburg','Klerksdorp','Durban','TSHWANE','Pietermaritzburg','Potchefstroom']
 const PassengerTomTomMap = lazy(() => import('../components/PassengerTomTomMap').then(module => ({ default: module.PassengerTomTomMap })))
-const POLOKWANE_CENTER: [number, number] = [29.4589, -23.9045]
 const TOMTOM_KEY = import.meta.env.VITE_TOMTOM_API_KEY as string
+type ServiceZone = { id: string; name: string; latitude: number; longitude: number; radius_km: number }
 const CATEGORIES = [
   { id: 'buddy_lite', name: 'Buddy Lite', icon: '🛺', seats: '2 seats', desc: 'Small & cheapest' },
   { id: 'buddy_plus', name: 'Buddy Plus', icon: '🚗', seats: '3 seats', desc: 'Standard - popular' },
@@ -84,12 +83,13 @@ function buildPlaceName(r: any) {
   if (r.poi?.name) return cleanAddress(`${r.poi.name}, ${free}`)
   return cleanAddress(free)
 }
-async function searchPlaces(query: string, setter: any, setShow: any) {
+async function searchPlaces(query: string, setter: any, setShow: any, bias?: [number, number] | null) {
   if (!query || query.trim().length < 2) { setter([]); setShow(false); return }
   const q = encodeURIComponent(query.trim())
+  const locationBias = bias && bias.every(Number.isFinite) ? `&lat=${bias[1]}&lon=${bias[0]}&radius=50000` : ''
   if (TOMTOM_KEY) {
-    try { const res = await fetch(`https://api.tomtom.com/search/2/poiSearch/${q}.json?key=${TOMTOM_KEY}&countrySet=ZA&lat=-23.9045&lon=29.4589&radius=50000&limit=8`); if (res.ok) { const data = await res.json(); if (data.results?.length > 0) { const places = data.results.map((r: any) => ({ text: buildPlaceName(r), place_name: buildPlaceName(r), center: [r.position.lon, r.position.lat] as [number, number] })); setter(places); setShow(true); return } } } catch {}
-    try { const res = await fetch(`https://api.tomtom.com/search/2/search/${q}.json?key=${TOMTOM_KEY}&countrySet=ZA&lat=-23.9045&lon=29.4589&radius=50000&limit=8&idxSet=POI,Addr`); if (res.ok) { const data = await res.json(); if (data.results?.length > 0) { const places = data.results.map((r: any) => ({ text: buildPlaceName(r), place_name: buildPlaceName(r), center: [r.position.lon, r.position.lat] as [number, number] })); setter(places); setShow(true); return } } } catch {}
+    try { const res = await fetch(`https://api.tomtom.com/search/2/poiSearch/${q}.json?key=${TOMTOM_KEY}&countrySet=ZA${locationBias}&limit=8`); if (res.ok) { const data = await res.json(); if (data.results?.length > 0) { const places = data.results.map((r: any) => ({ text: buildPlaceName(r), place_name: buildPlaceName(r), center: [r.position.lon, r.position.lat] as [number, number] })); setter(places); setShow(true); return } } } catch {}
+    try { const res = await fetch(`https://api.tomtom.com/search/2/search/${q}.json?key=${TOMTOM_KEY}&countrySet=ZA${locationBias}&limit=8&idxSet=POI,Addr`); if (res.ok) { const data = await res.json(); if (data.results?.length > 0) { const places = data.results.map((r: any) => ({ text: buildPlaceName(r), place_name: buildPlaceName(r), center: [r.position.lon, r.position.lat] as [number, number] })); setter(places); setShow(true); return } } } catch {}
   }
   setter([]); setShow(false)
 }
@@ -98,8 +98,8 @@ async function geocodeAddress(text: string): Promise<[number, number] | null> {
   return null
 }
 export function PassengerHome({ profile }: { profile: Profile }) {
-  const [location, setLocation] = useState<[number, number]>(POLOKWANE_CENTER)
-  const [mapCenter, setMapCenter] = useState<[number, number]>(POLOKWANE_CENTER)
+  const [location, setLocation] = useState<[number, number] | null>(null)
+  const [mapCenter, setMapCenter] = useState<[number, number] | null>(null)
   const [pickup, setPickup] = useState(''); const [dropoff, setDropoff] = useState('')
   const [pickupCoords, setPickupCoords] = useState<[number, number] | null>(null); const [dropoffCoords, setDropoffCoords] = useState<[number, number] | null>(null)
   const [pickupSuggestions, setPickupSuggestions] = useState<any[]>([]); const [dropoffSuggestions, setDropoffSuggestions] = useState<any[]>([])
@@ -110,12 +110,16 @@ export function PassengerHome({ profile }: { profile: Profile }) {
   const [driverProfile, setDriverProfile] = useState<(Profile & { car_make?: string | null; license_plate?: string | null }) | null>(null)
   const { location: liveDriverLocation } = useDriverLiveLocation(ride?.driver_id || null)
   const [loading, setLoading] = useState(false); const [rideError, setRideError] = useState(''); const [distance, setDistance] = useState<number | null>(null)
+  const [serviceZones, setServiceZones] = useState<ServiceZone[]>([])
+  const [serviceZonesLoaded, setServiceZonesLoaded] = useState(false)
+  const [serviceZoneError, setServiceZoneError] = useState('')
   const [gpsAccuracy, setGpsAccuracy] = useState<number | null>(null)
   const [duration, setDuration] = useState(5); const [price, setPrice] = useState<number | null>(null); const [showEstimate, setShowEstimate] = useState(false)
   const [selectedCat, setSelectedCat] = useState('buddy_plus'); const [fareQuote, setFareQuote] = useState<any>(null)
+  const [selectedPaymentMethod, setSelectedPaymentMethod] = useState<'cash' | 'card'>('cash')
   const [categories] = useState(CATEGORIES)
   const theme = 'light' as const
-  const [paymentMethod, setPaymentMethod] = useState<'cash' | 'card'>('cash')
+  const paymentMethod = ride?.payment_method || 'cash'
   const [rating, setRating] = useState(0); const [ratingComment, setRatingComment] = useState('')
   const [ratingSubmitting, setRatingSubmitting] = useState(false)
   const [ratingStatus, setRatingStatus] = useState<'idle' | 'checking' | 'available' | 'already_rated' | 'error'>('idle')
@@ -200,9 +204,41 @@ export function PassengerHome({ profile }: { profile: Profile }) {
     : null
   const displayPrice = price; const selectedCategoryLabel = CATEGORIES.find(c => c.id === normalizeCategory(selectedCat))?.name || 'Buddy Plus'
   function checkServiceArea(addr: string, coord?: [number,number] | null) {
-    const lower = (addr||'').toLowerCase(); if (FALLBACK_ZONES.some(z=> lower.includes(z.toLowerCase()))) return true; if (coord) { const d = haversine(coord, POLOKWANE_CENTER); if (d < 180) return true }
+    if (!serviceZonesLoaded) { setRideError('Service-area coverage is still loading. Please try again.'); return false }
+    if (serviceZoneError) { setRideError(`Could not load service areas: ${serviceZoneError}`); return false }
+    if (!serviceZones.length) { setRideError('No active service areas are configured. Please contact BuddyRide support.'); return false }
+    const covered = coord && serviceZones.some(zone => {
+      const center: [number, number] = [zone.longitude, zone.latitude]
+      return Number.isFinite(zone.latitude) && Number.isFinite(zone.longitude)
+        && Number.isFinite(zone.radius_km) && zone.radius_km > 0
+        && haversine(coord, center) <= zone.radius_km
+    })
+    if (covered) return true
     setOutOfServicePlace(cleanAddress(addr)); setOutOfService(true); return false
   }
+  useEffect(() => {
+    let active = true
+    void supabase.from('service_zones').select('id,name,latitude,longitude,radius_km').eq('is_active', true).order('name')
+      .then(({ data, error }) => {
+        if (!active) return
+        if (error) setServiceZoneError(error.message)
+        else {
+          const loadedZones = (data || []).map(zone => ({
+            id: String(zone.id),
+            name: zone.name,
+            latitude: zone.latitude == null ? Number.NaN : Number(zone.latitude),
+            longitude: zone.longitude == null ? Number.NaN : Number(zone.longitude),
+            radius_km: zone.radius_km == null ? Number.NaN : Number(zone.radius_km),
+          }))
+          setServiceZones(loadedZones)
+          const firstUsableZone = loadedZones.find(zone => Number.isFinite(zone.latitude)
+            && Number.isFinite(zone.longitude) && Number.isFinite(zone.radius_km) && zone.radius_km > 0)
+          if (firstUsableZone) setMapCenter(current => current || [firstUsableZone.longitude, firstUsableZone.latitude])
+        }
+        setServiceZonesLoaded(true)
+      })
+    return () => { active = false }
+  }, [])
   useEffect(() => {
     if (rideStatus === 'searching' || rideStatus === 'finding') setSheetSnap(25)
     else if (['driver_assigned', 'accepted', 'driver_arriving'].includes(rideStatus)) setSheetSnap(50)
@@ -215,7 +251,7 @@ export function PassengerHome({ profile }: { profile: Profile }) {
   useEffect(() => () => { if (uploadToastTimer.current) window.clearTimeout(uploadToastTimer.current); cameraStreamRef.current?.getTracks().forEach(t => t.stop()) }, [])
   useEffect(() => { if (rideStatus !== 'searching') { setSearchSec(0); return }; const iv = setInterval(()=>setSearchSec(s=>s+1), 1000); return ()=>clearInterval(iv) }, [rideStatus])
   // GPS ONLY - load saved chips for display, NEVER auto-fill pickup from saved Home
-  useEffect(() => { getSavedPlaces().then(setSaved).catch(()=>{}) }, [])
+  useEffect(() => { getSavedPlaces().then(setSaved).catch(error => setRideError(`Could not load saved locations: ${errMsg(error)}`)) }, [])
   async function saveCurrentPlace(which: 'pickup' | 'dropoff') {
     const rawAddress = which === 'pickup' ? pickup : dropoff
     const address = cleanAddress(rawAddress)
@@ -249,9 +285,9 @@ export function PassengerHome({ profile }: { profile: Profile }) {
         const p: [number, number] = [pos.coords.longitude, pos.coords.latitude]
         setGpsAccuracy(pos.coords.accuracy ?? null)
         setLocation(p); setMapCenter(p); setPickupCoords(p)
-        try { const real = cleanAddress(await reverseTomTom(p)); if (active) setPickup(real) } catch { if (active) setPickup('My Location - Polokwane') }
-      }, () => { if (!active) return; setLocation(POLOKWANE_CENTER); setMapCenter(POLOKWANE_CENTER); setPickupCoords(POLOKWANE_CENTER); setPickup('Polokwane Central') }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 })
-    }
+        try { const real = cleanAddress(await reverseTomTom(p)); if (active) setPickup(real) } catch { if (active) setPickup('Current location') }
+      }, error => { if (active) setRideError(`Could not access your location: ${errMsg(error)}`) }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 })
+    } else setRideError('Location is not available in this browser. Search for a pickup location to continue.')
     async function loadActiveRide() {
       const { data: { user } } = await supabase.auth.getUser(); const effectiveId = user?.id || profile.id
       const { data: activeRide, error: activeRideError } = await supabase.from('rides').select(RIDE_SELECT_COLUMNS).eq('passenger_id', effectiveId).in('status', ['searching', 'driver_assigned', 'accepted', 'arrived', 'picked_up', 'en_route', 'in_progress', 'on_trip', 'driving_to_destination'] as any).order('created_at', { ascending: false }).limit(1).maybeSingle()
@@ -311,8 +347,8 @@ export function PassengerHome({ profile }: { profile: Profile }) {
       .subscribe()
     return () => { supabase.removeChannel(ch) }
   }, [ride?.id])
-  function onPickupChange(val: string) { setFareQuote(null); setPickup(val); setPickupCoords(null); setDistance(null); setPrice(null); setShowEstimate(false); if (pickupDebounce.current) clearTimeout(pickupDebounce.current); pickupDebounce.current = setTimeout(() => searchPlaces(val, setPickupSuggestions, setShowPickupSug), 300) }
-  function onDropoffChange(val: string) { setFareQuote(null); setDropoff(val); setDropoffCoords(null); setDistance(null); setPrice(null); setShowEstimate(false); if (dropoffDebounce.current) clearTimeout(dropoffDebounce.current); dropoffDebounce.current = setTimeout(() => searchPlaces(val, setDropoffSuggestions, setShowDropoffSug), 300) }
+  function onPickupChange(val: string) { setFareQuote(null); setPickup(val); setPickupCoords(null); setDistance(null); setPrice(null); setShowEstimate(false); if (pickupDebounce.current) clearTimeout(pickupDebounce.current); pickupDebounce.current = setTimeout(() => searchPlaces(val, setPickupSuggestions, setShowPickupSug, location), 300) }
+  function onDropoffChange(val: string) { setFareQuote(null); setDropoff(val); setDropoffCoords(null); setDistance(null); setPrice(null); setShowEstimate(false); if (dropoffDebounce.current) clearTimeout(dropoffDebounce.current); dropoffDebounce.current = setTimeout(() => searchPlaces(val, setDropoffSuggestions, setShowDropoffSug, location), 300) }
   function selectPickupSuggestion(item: any) { setFareQuote(null); const cleaned = cleanAddress(item.place_name); setPickup(cleaned); setPickupCoords([item.center[0], item.center[1]]); setMapCenter([item.center[0], item.center[1]]); setDistance(null); setPrice(null); setShowEstimate(false); setRoute(undefined); setRideError(''); setShowPickupSug(false); setPinTarget('dropoff'); setSheetSnap(50) }
   function selectDropoffSuggestion(item: any) { setFareQuote(null); const cleaned = cleanAddress(item.place_name); setDropoff(cleaned); setDropoffCoords([item.center[0], item.center[1]]); setMapCenter([item.center[0], item.center[1]]); setDistance(null); setPrice(null); setShowEstimate(false); setRoute(undefined); setRideError(''); setShowDropoffSug(false); setSheetSnap(50); if(!checkServiceArea(cleaned, [item.center[0], item.center[1]])) return }
   function onMapMove(coords: [number, number]) {
@@ -340,7 +376,7 @@ export function PassengerHome({ profile }: { profile: Profile }) {
       setRideError(''); setPickupCoords(pCoords); setDropoffCoords(dCoords)
       const normalizedCat = normalizeCategory(selectedCat)
       const { data: quote, error } = await supabase.functions.invoke('calculate-fare', { body: { pickup: { lng: pCoords[0], lat: pCoords[1] }, dropoff: { lng: dCoords[0], lat: dCoords[1] }, category: normalizedCat }, })
-      if (error) throw new Error(error.message || 'Fare service unavailable'); if (!quote?.quote_id || !Number.isFinite(Number(quote.total_fare))) throw new Error(quote?.error || 'Could not obtain a verified fare quote.')
+      if (error) throw new Error(error.message || 'Fare service unavailable'); if (!quote?.quote_id || !Number.isFinite(Number(quote.total_fare)) || Number(quote.total_fare) <= 0) throw new Error(quote?.error || 'Could not obtain a verified fare quote.')
       let roadRoute: Awaited<ReturnType<typeof getTomTomRoute>> | null = null
       try { roadRoute = await getTomTomRoute(pCoords, dCoords) } catch (routeError) { console.warn('TomTom route unavailable; showing the quote route.', routeError) }
       const quoteWithRoute = {
@@ -355,18 +391,25 @@ export function PassengerHome({ profile }: { profile: Profile }) {
       setFareQuote(quoteWithRoute); setRoute(roadRoute || quote.geometry || undefined); setDistance(Number(quote.distance_km)); setDuration(Number(quote.duration_min)); setPrice(Number(quote.total_fare)); setShowEstimate(true); setSheetSnap(50)
     } catch (error) { setShowEstimate(false); setFareQuote(null); setRideError('Could not calculate fare: ' + errMsg(error)) } finally { setLoading(false) }
   }
-  async function useMyLocation() { navigator.geolocation.getCurrentPosition(async pos => { const p: [number, number] = [pos.coords.longitude, pos.coords.latitude]; setGpsAccuracy(pos.coords.accuracy ?? null); setFareQuote(null); setLocation(p); setMapCenter(p); setPickupCoords(p); setDistance(null); setPrice(null); setShowEstimate(false); setPinTarget('pickup'); setSheetSnap(25); try { const raw = await reverseTomTom(p); const real = cleanAddress(raw); setPickup(real); setRideError('') } catch { setPickup('My Location - Polokwane') } }, error => setRideError('Could not access your location: ' + errMsg(error)), { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }) }
+  async function useMyLocation() {
+    if (!navigator.geolocation) { setRideError('Location is not available in this browser.'); return }
+    navigator.geolocation.getCurrentPosition(async pos => {
+      const p: [number, number] = [pos.coords.longitude, pos.coords.latitude]
+      setGpsAccuracy(pos.coords.accuracy ?? null); setFareQuote(null); setLocation(p); setMapCenter(p); setPickupCoords(p); setDistance(null); setPrice(null); setShowEstimate(false); setPinTarget('pickup'); setSheetSnap(25)
+      try { const raw = await reverseTomTom(p); const real = cleanAddress(raw); setPickup(real); setRideError('') } catch { setPickup('Current location') }
+    }, error => setRideError('Could not access your location: ' + errMsg(error)), { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 })
+  }
   async function requestRide() { if (!verificationLoaded) { setRideError('Safety verification is still loading. Please try again.'); return }; if (!pickup.trim() || !dropoff.trim()) { setRideError('Choose a pickup and destination.'); setSheetSnap(50); return }; const { data: { user } } = await supabase.auth.getUser(); const effectiveId = user?.id || profile.id; const { data: passengerProfile } = await supabase.from('profiles').select('is_banned').eq('id', effectiveId).single(); if (passengerProfile?.is_banned) { setRideError('Your account is banned - contact support on 064 101 8991'); return }; await createRide() }
   async function createRide() {
     setLoading(true); setRideError('')
     try {
       const { pCoords, dCoords } = await ensureCoords()
       if (!pCoords || !dCoords || !pickup.trim() || !dropoff.trim()) throw new Error('Choose a pickup and destination.')
-      if (!checkServiceArea(dropoff, dCoords)) throw new Error('Out of service area')
+      if (!checkServiceArea(dropoff, dCoords)) return
       const { data: { user } } = await supabase.auth.getUser(); const effectiveId = user?.id || profile.id; if (!user) throw new Error('Your session has expired. Please log in again.')
       let quote = fareQuote; const normalizedCat = normalizeCategory(selectedCat); const quoteMatches = quote && normalizeCategory(quote.category) === normalizedCat && quote.pickup?.[0] === pCoords[0] && quote.pickup?.[1] === pCoords[1] && quote.dropoff?.[0] === dCoords[0] && quote.dropoff?.[1] === dCoords[1] && Date.parse(quote.expires_at) > Date.now() + 5000
       if (!quoteMatches) { const { data, error: quoteError } = await supabase.functions.invoke('calculate-fare', { body: { pickup: { lng: pCoords[0], lat: pCoords[1] }, dropoff: { lng: dCoords[0], lat: dCoords[1] }, category: normalizedCat }, }); if (quoteError) throw new Error('Could not calculate a verified fare: ' + quoteError.message); quote = data }
-      if (!quote?.quote_id || !Number.isFinite(Number(quote.total_fare || quote.fare)) || !Number.isFinite(Number(quote.distance_km))) { throw new Error(quote?.error || 'The fare service returned an invalid quote. Please try again.') }
+      if (!quote?.quote_id || !Number.isFinite(Number(quote.total_fare || quote.fare)) || Number(quote.total_fare || quote.fare) <= 0 || !Number.isFinite(Number(quote.distance_km))) { throw new Error(quote?.error || 'The fare service returned an invalid quote. Please try again.') }
       let roadRoute: Awaited<ReturnType<typeof getTomTomRoute>> | null = null
       if (!quote.routeGeometry) {
         try { roadRoute = await getTomTomRoute(pCoords, dCoords) } catch (routeError) { console.warn('TomTom route unavailable; saving the quote route.', routeError) }
@@ -379,10 +422,9 @@ export function PassengerHome({ profile }: { profile: Profile }) {
       const finalFare = Number(quote.total_fare || quote.fare)
       setDistance(Number(quote.distance_km)); setDuration(Number(quote.duration_min)); setPrice(finalFare)
       setRoute(roadRoute || (routeGeometry ? { geometry: routeGeometry } : undefined))
-      const { data, error } = await supabase.from('rides').insert({ passenger_id: effectiveId, pickup_lat: pCoords[1], pickup_lng: pCoords[0], pickup_address: cleanAddress(pickup), dropoff_lat: dCoords[1], dropoff_lng: dCoords[0], dropoff_address: cleanAddress(dropoff), status: 'searching', fare_quote_id: quote.quote_id, fare: finalFare, fare_amount: finalFare, distance_km: Number(quote.distance_km), distance_meters: routeDistanceMeters, duration_min: Number(quote.duration_min), duration_seconds: routeDurationSeconds, route_polyline: savedRoutePolyline, payment_method: paymentMethod, ride_category: normalizedCat, ride_type: normalizedCat, } as any).select(RIDE_SELECT_COLUMNS).single()
+      const { data, error } = await supabase.from('rides').insert({ passenger_id: effectiveId, pickup_lat: pCoords[1], pickup_lng: pCoords[0], pickup_address: cleanAddress(pickup), dropoff_lat: dCoords[1], dropoff_lng: dCoords[0], dropoff_address: cleanAddress(dropoff), status: 'searching', fare_quote_id: quote.quote_id, fare: finalFare, fare_amount: finalFare, distance_km: Number(quote.distance_km), distance_meters: routeDistanceMeters, duration_min: Number(quote.duration_min), duration_seconds: routeDurationSeconds, route_polyline: savedRoutePolyline, payment_method: selectedPaymentMethod, ride_category: normalizedCat, ride_type: normalizedCat, } as any).select(RIDE_SELECT_COLUMNS).single()
       if (error) throw error
       if (!data) throw new Error('The ride request was not returned. Please try again.')
-      console.log('Inserted ride id', data.id)
       cancelledRideIdRef.current = null
       setCancelledRide(null); setCompletedRide(null); setCompletedReceipt(null); setRatingStatus('idle')
       setFareQuote(null); setRide(data as Ride); setSheetSnap(50); prevStatusRef.current = data.status
@@ -584,9 +626,12 @@ export function PassengerHome({ profile }: { profile: Profile }) {
             <div style={{ position: 'relative' }}><input value={dropoff} onFocus={() => { setPinTarget('dropoff'); setSheetSnap(50) }} onChange={e => onDropoffChange(e.target.value)} placeholder="Where to?" style={{ width: '100%', height: 44, padding: '14px', borderRadius: '14px', border: '1px solid ' + border, background: bg2, color: text, boxSizing: 'border-box', fontSize: 14, fontWeight: 600, overflow:'hidden', textOverflow:'ellipsis' }} />{showDropoffSug && <div style={sugStyle(false) as any}>{dropoffSuggestions.map((s, i) => (<div key={i} onClick={() => selectDropoffSuggestion(s)} style={sugItemStyle(false)}>📍 {s.place_name}</div>))}</div>}</div>
             <div style={{ display:'flex', gap:8, marginTop:-4 }}><button onClick={()=>saveCurrentPlace('dropoff')} style={{ fontSize:12, fontWeight:700, color:BLUE, background:'none', border:'none' }}>⭐ Save Destination as Home/Work</button></div>
             <div><h3 style={{ margin: '8px 0 8px', fontSize: 15, color: text }}>Choose a ride</h3><div style={{ display: 'flex', gap: '8px', overflowX: 'auto', paddingBottom: 4 }}>{categories.map(cat => { const isSel = selectedCat === cat.id; return <button key={cat.id} onClick={() => { setSelectedCat(cat.id); setFareQuote(null); setPrice(null); setShowEstimate(false) }} style={{ minWidth: '115px', padding: '12px 10px', borderRadius: '16px', border: isSel ? `2px solid ${BLUE}` : '1px solid ' + border, background: isSel ? BLUE : bg2, color: isSel ? 'white' : text, textAlign: 'left', transition: 'all 0.15s' }}><div style={{ fontSize: '20px' }}>{(cat as any).icon}</div><div style={{ fontWeight: '800', fontSize: '13px', marginTop: 6 }}>{(cat as any).name}</div><div style={{ fontSize: '11px', color: isSel ? 'rgba(255,255,255,0.85)' : muted }}>{(cat as any).seats || ''} • {(cat as any).desc || ''}</div>{isSel && showEstimate && displayPrice !== null && <div style={{ fontWeight: '900', color: 'white', fontSize: '13px', marginTop: 4 }}>R {displayPrice}</div>}</button> })}</div></div>
-            <div style={{ display: 'flex', gap: 8 }}><button type="button" onClick={() => setPaymentMethod('cash')} style={{ flex: 1, padding: 12, borderRadius: 12, border: paymentMethod === 'cash' ? `2px solid ${BLUE}` : `1px solid ${border}`, background: paymentMethod === 'cash' ? BLUE_LIGHT : bg2, color: paymentMethod === 'cash' ? BLUE : text, fontWeight: 800 }}>💵 Cash</button><button type="button" onClick={() => setPaymentMethod('card')} style={{ flex: 1, padding: 12, borderRadius: 12, border: paymentMethod === 'card' ? `2px solid ${BLUE}` : `1px solid ${border}`, background: paymentMethod === 'card' ? BLUE_LIGHT : bg2, color: paymentMethod === 'card' ? BLUE : text, fontWeight: 800 }}>💳 Card</button></div>
-            {showEstimate && displayPrice !== null && (<div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 16, background: bg2, borderRadius: 14, padding: 12, border: '1px solid '+border }}><div style={{ textAlign:'center' }}><div style={{ fontWeight:900, fontSize:20, color: text }}>R {displayPrice}</div><div style={{ fontSize:11, color: muted }}>Fixed Fare • {selectedCategoryLabel} • {paymentMethod === 'card' ? 'Card' : 'Cash'} • No negotiation</div></div></div>)}
-            <p style={{fontSize:12,color:muted,textAlign:'center'}}>Payment: {paymentMethod === 'card' ? 'Card - pay in app after trip' : 'Cash paid directly to your driver.'} • POPIA: Trip data kept 6 months</p>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+              <button type="button" onClick={() => setSelectedPaymentMethod('cash')} style={{ padding: 12, borderRadius: 12, border: selectedPaymentMethod === 'cash' ? `2px solid ${BLUE}` : `1px solid ${border}`, background: selectedPaymentMethod === 'cash' ? BLUE : bg2, color: selectedPaymentMethod === 'cash' ? 'white' : text, fontWeight: 800 }}>💵 Cash</button>
+              <button type="button" onClick={() => setSelectedPaymentMethod('card')} style={{ padding: 12, borderRadius: 12, border: selectedPaymentMethod === 'card' ? `2px solid ${BLUE}` : `1px solid ${border}`, background: selectedPaymentMethod === 'card' ? BLUE : bg2, color: selectedPaymentMethod === 'card' ? 'white' : text, fontWeight: 800 }}>💳 Card</button>
+            </div>
+            {showEstimate && displayPrice !== null && (<div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 16, background: bg2, borderRadius: 14, padding: 12, border: '1px solid '+border }}><div style={{ textAlign:'center' }}><div style={{ fontWeight:900, fontSize:20, color: text }}>R {displayPrice}</div><div style={{ fontSize:11, color: muted }}>Fixed Fare • {selectedCategoryLabel} • {selectedPaymentMethod === 'card' ? 'Card' : 'Cash'} • No negotiation</div></div></div>)}
+            <p style={{fontSize:12,color:muted,textAlign:'center'}}>Cash or card is paid directly to your driver. • POPIA: Trip data kept 6 months</p>
             {rideError && <p role="alert" style={{ margin: 0, color: '#b91c1c', fontSize: 13, background: '#fee', padding: 8, borderRadius: 8 }}>{rideError}</p>}
             <div style={{ position: 'sticky', bottom: 0, zIndex: 2, display: 'flex', gap: '10px', padding: '10px 0 calc(10px + env(safe-area-inset-bottom))', background: bgCard, borderTop: '1px solid ' + border }}><button onClick={calculateEstimate} style={{ flex: 1, minHeight: '50px', padding: '14px', borderRadius: '14px', border: '1px solid ' + border, background: bg2, color: text, fontWeight: 'bold' }}>Estimate</button><button onClick={() => { void requestRide() }} disabled={loading} style={{ flex: 1.5, minHeight: '50px', padding: '14px', borderRadius: '14px', border: 'none', background: loading ? '#555' : BLUE, color: 'white', fontWeight: 'bold', opacity: loading ? 0.6 : 1 }}>{loading ? 'Finding…' : displayPrice ? `Request - R${displayPrice}` : 'Request Ride'}</button></div>
             {showEstimate && distance !== null && displayPrice !== null && (<div style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 14px', borderRadius: '12px', background: bg2, border: '1px solid '+border, fontSize: 13, color: text }}><span>{distance.toFixed(1)} km • {duration} min</span><span style={{ fontWeight: 'bold' }}>R {displayPrice.toFixed(0)} • {selectedCategoryLabel}</span></div>)}
@@ -613,7 +658,7 @@ export function PassengerHome({ profile }: { profile: Profile }) {
               <div style={{ display: 'flex', gap: 12, background: bg2, padding: 12, borderRadius: 16, marginBottom: 12, alignItems: 'center', border: '1px solid ' + border }}>
                 <div style={{ width: 48, height: 48, borderRadius: 24, background: BLUE, color: 'white', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 900, fontSize: 20 }}>{driverProfile.full_name?.[0] || 'D'}</div>
                 <div style={{ flex: 1 }}>
-                  <div style={{ fontWeight: 900, color: text }}>{driverProfile.full_name} • {driverProfile.rating ? Number(driverProfile.rating).toFixed(1) : '5.0'}★</div>
+                  <div style={{ fontWeight: 900, color: text }}>{driverProfile.full_name}{driverProfile.rating != null ? ` • ${Number(driverProfile.rating).toFixed(1)}★` : ' • New driver'}</div>
                   <div style={{ fontSize: 12, color: muted }}>{driverProfile.car_color} {driverProfile.car_model || driverProfile.car_make} • {driverProfile.car_plate || driverProfile.license_plate}</div>
                 </div>
                 <button onClick={() => setShowChat(true)} style={{ width: 44, height: 44, borderRadius: 22, background: BLUE, border: 'none', fontSize: 20, color: 'white' }}>💬</button>

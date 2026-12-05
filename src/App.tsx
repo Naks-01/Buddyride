@@ -95,6 +95,7 @@ export default function App() {
   const [otpStep, setOtpStep] = useState<'details' | 'otp'>('details')
   const [otpCode, setOtpCode] = useState('')
   const [otpSent, setOtpSent] = useState(false)
+  const [passwordRecovery, setPasswordRecovery] = useState(false)
   const loadingProfileRef = useRef(false)
   const lastLoadedUserRef = useRef<string | null>(null)
   const appBg = '#f5f5f7'
@@ -216,7 +217,16 @@ export default function App() {
     })
     const { data: listener } = supabase.auth.onAuthStateChange((event: any, session: any) => {
       if (event === 'INITIAL_SESSION') return
-      if (!session?.user) { setProfile(null); setLoading(false); setShowLanding(true); setVerifiedAdminUserId(null); setCheckedAdminUserId(null); lastLoadedUserRef.current = null }
+      if (event === 'PASSWORD_RECOVERY' && session?.user) {
+        setPasswordRecovery(true)
+        setPassword('')
+        setProfile(null)
+        setShowLanding(false)
+        setLoading(false)
+        setMessage('Choose a new password for your account.')
+        return
+      }
+      if (!session?.user) { setPasswordRecovery(false); setProfile(null); setLoading(false); setShowLanding(true); setVerifiedAdminUserId(null); setCheckedAdminUserId(null); lastLoadedUserRef.current = null }
       else {
         const hasPending = localStorage.getItem('buddyride_pending_role')
         const metaRole = hasPending ? (session.user.user_metadata?.role as Role | undefined) : undefined
@@ -251,6 +261,36 @@ export default function App() {
       await sendSmsOtp(phone.trim())
       setOtpSent(true); setOtpStep('otp'); setMessage(`✅ SMS sent to ${phone}! Enter the 6-digit code.`)
     } catch (e: any) { setMessage(e?.message || 'Failed to send SMS. Check credits / phone.') } finally { setBusy(false) }
+  }
+  async function handleSendPasswordReset() {
+    if (!email.trim()) { setMessage('Enter your account email first.'); return }
+    setBusy(true); setMessage('')
+    try {
+      const { error } = await supabase.auth.resetPasswordForEmail(email.trim().toLowerCase(), {
+        redirectTo: window.location.origin,
+      })
+      if (error) throw error
+      setMessage('If an account exists for that email, a password reset link has been sent.')
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Could not send a password reset email.')
+    } finally { setBusy(false) }
+  }
+  async function handlePasswordRecoverySubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (password.length < 6) { setMessage('Password must be at least 6 characters.'); return }
+    setBusy(true); setMessage('')
+    try {
+      const { error } = await supabase.auth.updateUser({ password })
+      if (error) throw error
+      setPasswordRecovery(false)
+      setPassword('')
+      setMessage('Your password has been updated.')
+      const { data: { user }, error: userError } = await supabase.auth.getUser()
+      if (userError) throw new Error(`Your password was updated, but your account could not be reloaded: ${userError.message}`)
+      if (user) await loadProfile(user.id, user.email ?? null, undefined)
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : 'Could not update your password.')
+    } finally { setBusy(false) }
   }
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy(true); setMessage('')
@@ -315,6 +355,16 @@ export default function App() {
   if (currentPath === '/terms') return <TermsPage />
   if (currentPath === '/privacy') return <PrivacyPage />
   if (loading || splashVisible) return <main className="splash splash-intro" style={{ background: appBg, color: appText }}><div className="splash-orbit"><Brand /></div><h1 className="splash-title" style={{ color: appText }}>BuddyRide</h1><p style={{ color: appMuted }}>{loading ? 'Getting your ride ready…' : 'Your ride. Your way.'}</p><div className="loading-dots"><i /><i /><i /></div></main>
+  if (passwordRecovery) return <main className="auth-page" style={{ background: appBg, color: appText }}>
+    <section className="auth-card" style={{ background: appCard, color: appText, border: `1px solid ${appBorder}` }}>
+      <Brand /><h1 style={{ color: appText }}>Set a new password</h1>
+      <form onSubmit={handlePasswordRecoverySubmit}>
+        <label style={{ color: appText }}>New password<input type="password" value={password} onChange={event => setPassword(event.target.value)} minLength={6} required autoComplete="new-password" style={{ background: appInputBg, color: appText, border: `1px solid ${appBorder}` }} /></label>
+        <button className="primary full-width" style={{ background: BLUE }} disabled={busy} type="submit">{busy ? 'Updating…' : 'Update password'}</button>
+      </form>
+      {message && <div role="status" className="notice" style={{ borderColor: BLUE_LIGHT, background: BLUE_LIGHT, color: BLUE_DARK }}>{message}</div>}
+    </section>
+  </main>
 
   if (profile) {
     if (profile.email?.trim().toLowerCase() === ADMIN_EMAIL && profile.role === 'admin' && checkedAdminUserId !== profile.id && verifiedAdminUserId === null) {
@@ -422,6 +472,7 @@ export default function App() {
         )}
         <button className="primary full-width" style={{ background: BLUE }} disabled={busy} type="submit">{busy ? 'Wait…' : mode === 'login' ? 'Log in' : otpStep === 'details' ? 'Send SMS Code 📱' : 'Verify & Create account ✅'}</button>
       </form>
+      {mode === 'login' && <button className="text-button full-width" type="button" onClick={() => void handleSendPasswordReset()} disabled={busy} style={{ color: BLUE }}>Forgot password?</button>}
       <button className="text-button full-width" type="button" onClick={() => { setMode(mode === 'login' ? 'signup' : 'login'); setMessage(''); setOtpStep('details'); setOtpSent(false); setOtpCode('') }} style={{ color: BLUE }}>{mode === 'login' ? 'No account? Sign up' : 'Already registered? Log in'}</button>
       {message && <div className="notice" style={{ borderColor: BLUE_LIGHT, background: BLUE_LIGHT, color: BLUE_DARK }}>{message}</div>}
       <p style={{ marginTop: 12, fontSize: 11, color: appMuted, textAlign: 'center' }}>By continuing you agree to our <a href="/terms" style={{ color: BLUE, fontWeight: 700 }}>Terms</a> &amp; <a href="/privacy" style={{ color: BLUE, fontWeight: 700 }}>Privacy Policy (POPIA)</a>. Trip data kept 6 months.</p>

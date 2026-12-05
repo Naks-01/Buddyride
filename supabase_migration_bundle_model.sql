@@ -445,8 +445,8 @@ grant execute on function public.complete_ride(uuid) to authenticated;
 create or replace function public.enforce_cash_only_ride_payment()
 returns trigger language plpgsql set search_path=public as $$
 begin
-  if new.payment_method is distinct from 'cash' then
-    raise exception 'Passenger trip payments are cash-only. Paystack is reserved for driver bundle purchases.';
+  if new.payment_method not in ('cash','card') then
+    raise exception 'Passenger trip payment must be cash or card. Paystack is reserved for driver bundle purchases.';
   end if;
   return new;
 end $$;

@@ -38,6 +38,7 @@ export function AdminDashboard({ onBack, onDocs, onAdminModule }: { onBack: () =
   const [authorization, setAuthorization] = useState<'checking' | 'authorized' | 'unauthorized'>('checking')
   const [stats, setStats] = useState({ todayRides: 0, activeDrivers: 0, revenue: 0, pendingDrivers: 0 })
   const [locations, setLocations] = useState<DriverLocation[]>([])
+  const [serviceZoneCenter, setServiceZoneCenter] = useState<[number, number] | null>(null)
   const [pendingDrivers, setPendingDrivers] = useState<PendingUser[]>([])
   const [allDrivers, setAllDrivers] = useState<PendingUser[]>([])
   const [pendingPassengers, setPendingPassengers] = useState<PendingUser[]>([])
@@ -81,6 +82,23 @@ export function AdminDashboard({ onBack, onDocs, onAdminModule }: { onBack: () =
       if (active) setAuthorization('authorized')
     })()
     return () => { active = false; if (redirectTimeout !== undefined) window.clearTimeout(redirectTimeout) }
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    void supabase.from('service_zones').select('latitude,longitude,radius_km').eq('is_active', true)
+      .then(({ data, error }) => {
+        if (!active) return
+        if (error) {
+          setError(`Could not load service areas for the map: ${error.message}`)
+          return
+        }
+        const zone = (data || []).find(item => Number.isFinite(Number(item.latitude))
+          && Number.isFinite(Number(item.longitude)) && Number(item.radius_km) > 0
+          && !(Number(item.latitude) === 0 && Number(item.longitude) === 0))
+        if (zone) setServiceZoneCenter([Number(zone.longitude), Number(zone.latitude)])
+      })
+    return () => { active = false }
   }, [])
 
   async function loadBundles() {
@@ -286,7 +304,9 @@ export function AdminDashboard({ onBack, onDocs, onAdminModule }: { onBack: () =
   }
 
   const mapCars = locations.map(l => ({ id: l.driver_id, lat: l.lat, lng: l.lng }))
-  const POLOKWANE_CENTER: [number, number] = [29.4689, -23.9045]
+  const mapCenter: [number, number] | null = mapCars.length
+    ? [mapCars[0].lng, mapCars[0].lat]
+    : serviceZoneCenter
 
   return <main style={{ minHeight: '100vh', background: bg, color: text, padding: '16px' }}>
     <button onClick={onBack} style={{ marginBottom: '12px', background: bg2, color: text, border: `1px solid ${border}`, padding: '8px 14px', borderRadius: 999, fontWeight: 700, cursor: 'pointer' }}>← Admin home</button>
@@ -354,12 +374,12 @@ export function AdminDashboard({ onBack, onDocs, onAdminModule }: { onBack: () =
     <section style={{ ...card, marginTop: '14px' }}>
       <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap', alignItems: 'center' }}>
         <span style={{ padding: '6px 12px', borderRadius: 20, background: BLUE, color: 'white', fontSize: 12, fontWeight: 700 }}>Live Ride Monitoring</span>
-        <span style={{ padding: '6px 12px', borderRadius: 20, background: bg2, color: subText, fontSize: 12, border: `1px solid ${border}` }}>{locations.length} online • Polokwane center</span>
+        <span style={{ padding: '6px 12px', borderRadius: 20, background: bg2, color: subText, fontSize: 12, border: `1px solid ${border}` }}>{locations.length} online • {locations.length ? 'live driver center' : 'active service area center'}</span>
       </div>
       <div style={{ height: '420px', overflow: 'hidden', borderRadius: '10px', background: '#000', border: `1px solid ${border}` }}>
-        <PassengerTomTomMap center={POLOKWANE_CENTER} availableCars={mapCars} theme="dark" />
+        <PassengerTomTomMap center={mapCenter} availableCars={mapCars} theme="dark" />
       </div>
-      <p style={{ fontSize: '12px', color: subText }}>Showing {locations.length} online driver location(s). Auto-refreshes every 5s. Center: Polokwane [-23.9045, 29.4689] • Bundle Model: Drivers use 1 credit per ride, 2 credits for trips of 100km or longer</p>
+      <p style={{ fontSize: '12px', color: subText }}>Showing {locations.length} online driver location(s). The map centers on a live driver or a configured active service area. Driver bundle usage is determined by the active bundle model.</p>
     </section>
 
     <section style={{ ...card, marginTop: '14px', background: '#0a1a0a', border: '1px solid #14532d' }}>

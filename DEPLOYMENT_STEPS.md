@@ -7,10 +7,15 @@
 - `supabase/legacy-migrations/` is historical reference only; do not run those scripts.
 - The former `20261108000100_storage_and_admin_hardening.sql` draft was destructive. It has been replaced in this source package with a non-destructive no-op. If that old draft was already executed on a live project, this replacement cannot restore deleted tables or files; check the live database and backups.
 - Do not run `supabase/schema.sql` over a populated production database as a reset. Use a staging project first.
+- The checked-in schema and migrations do not define `public.service_zones`. Rider fare quotes and booking now require active zone rows with verified `latitude`, `longitude`, `radius_km`, and `is_active` values. Verify the live table and its RLS policies, or provision it through your approved database process, before deploying.
 
-## 1. Apply the SQL migration
+## 1. Apply pending SQL migrations
 
-In Supabase Dashboard → SQL Editor, open and run:
+In Supabase Dashboard → SQL Editor, apply all pending timestamped migrations
+in order after checking the Supabase migration history. Confirm that
+`20261205000100_remove_unrated_profile_defaults.sql` runs after the ride
+ratings migrations. Do not apply only the file below if other migrations are
+pending.
 
 `supabase/migrations/20261117000100_launch_critical_fixes.sql`
 
@@ -21,17 +26,16 @@ Run it only after the existing BuddyRide migrations have been applied in order. 
 Set these as Supabase Edge Function secrets. Do not put them in `.env.local`, Vercel browser variables, or any `VITE_` variable.
 
 - `APP_BASE_URL` – `https://buddyride.co.za`
-- `MAPBOX_ACCESS_TOKEN` – server-side Mapbox Directions token
+- `TOMTOM_API_KEY` – server-side TomTom Routing API key
 - `OTP_HASH_SECRET` – a long, randomly generated secret used to hash OTPs
-- `TWILIO_ACCOUNT_SID` – Twilio account SID
-- `TWILIO_AUTH_TOKEN` – Twilio auth token
-- `TWILIO_FROM_NUMBER` – active Twilio sender number
+- `SMSMESSENGER_USERNAME` – SMSMessenger account email/username
+- `SMSMESSENGER_API_KEY` – SMSMessenger API key/token
 - `PAYSTACK_SECRET_KEY` – Paystack secret key (test key in staging)
 
 Example (replace every placeholder locally; never paste actual secrets into chat):
 
 ```bash
-supabase secrets set APP_BASE_URL=https://buddyride.co.za MAPBOX_ACCESS_TOKEN=YOUR_MAPBOX_SERVER_TOKEN OTP_HASH_SECRET=YOUR_LONG_RANDOM_SECRET TWILIO_ACCOUNT_SID=YOUR_TWILIO_SID TWILIO_AUTH_TOKEN=YOUR_TWILIO_TOKEN TWILIO_FROM_NUMBER=YOUR_TWILIO_SENDER PAYSTACK_SECRET_KEY=YOUR_PAYSTACK_SECRET
+supabase secrets set APP_BASE_URL=https://buddyride.co.za TOMTOM_API_KEY=YOUR_TOMTOM_SERVER_KEY OTP_HASH_SECRET=YOUR_LONG_RANDOM_SECRET SMSMESSENGER_USERNAME=YOUR_SMSMESSENGER_ACCOUNT_EMAIL SMSMESSENGER_API_KEY=YOUR_SMSMESSENGER_API_KEY PAYSTACK_SECRET_KEY=YOUR_PAYSTACK_SECRET
 ```
 
 ## 3. Deploy Edge Functions
@@ -56,7 +60,7 @@ VITE_SUPABASE_ANON_KEY=YOUR_SUPABASE_ANON_KEY
 VITE_TOMTOM_API_KEY=YOUR_TOMTOM_API_KEY
 ```
 
-The Mapbox token is used only by the server fare function. The TomTom key is browser-visible and must be restricted in the TomTom console where supported.
+The server-side fare function requires `TOMTOM_API_KEY`. The browser map uses `VITE_TOMTOM_API_KEY`; restrict that key in the TomTom console where supported.
 
 ## 5. Clean install and build
 
@@ -76,7 +80,8 @@ The supplied ZIP deliberately excludes `node_modules`; do not copy the old `node
 - Confirm a profile cannot be created with an unverified phone number.
 - Submit passenger selfie + ID details; confirm passenger remains pending until admin approval.
 - Confirm pending/rejected passenger ride insert is rejected by the database.
-- Approve passenger; calculate a server quote; book cash ride; confirm assigned driver receives it.
+- Approve passenger; calculate a server quote; book a cash or card ride; confirm the assigned driver receives payment directly.
+- Confirm active service zones load for riders and drivers, and that pickup/destination coordinates outside configured zone radii are rejected by both the app and `calculate-fare`.
 - Buy a driver bundle with Paystack test mode; test success, cancellation, failure, duplicate webhook and callback refresh.
 - Close the offered driver's app; confirm the scheduled recovery function reassigns the expired offer.
 - Submit passenger and driver SOS; confirm reports appear in Admin → SOS Support and include the available coordinates.
@@ -85,7 +90,13 @@ The supplied ZIP deliberately excludes `node_modules`; do not copy the old `node
 
 ## Driver bundle payments (Paystack only)
 
-Apply `supabase/migrations/20261124000200_bundle_model_paystack.sql` in the Supabase SQL Editor after the other BuddyRide migrations. Add the actual bundle prices in `public.bundle_prices` from Admin/SQL; this project intentionally does not invent commercial prices.
+Apply `supabase/migrations/20261124000200_bundle_model_paystack.sql`, then `supabase/migrations/20261205000200_lock_exact_bundle_catalog.sql` after the other BuddyRide migrations. The second migration installs the exact locked 30-day catalog:
+
+- Buddy Lite (2 seats): 5/R25, 8/R35, 12/R50
+- Buddy (4 seats): 5/R30, 8/R45, 12/R65, 35/R130
+- Buddy XL (7 seats): 5/R40, 8/R60, 35/R180
+
+Trips under 100 km consume 1 credit; trips of 100 km or more consume 2 credits.
 
 Set the Edge Function secrets (never put the Paystack secret in VITE_ browser variables):
 
@@ -101,6 +112,6 @@ supabase functions deploy verify-bundle-payment
 supabase functions deploy bundle-paystack-webhook --no-verify-jwt
 ```
 
-Configure the Paystack webhook URL as `https://YOUR_PROJECT_REF.supabase.co/functions/v1/bundle-paystack-webhook`. The webhook validates the Paystack HMAC signature and independently verifies the transaction amount, currency, reference and metadata before activating credits. Passenger rides are cash-only; Paystack is not used for ride fares.
+Configure the Paystack webhook URL as `https://YOUR_PROJECT_REF.supabase.co/functions/v1/bundle-paystack-webhook`. The webhook validates the Paystack HMAC signature and independently verifies the transaction amount, currency, reference and metadata before activating credits. Passenger rides are paid directly to the driver in cash or card; Paystack is not used for ride fares.
 
-Legacy ride-payment functions must be removed from the hosted Supabase project if previously deployed: `supabase functions delete start-paystack-checkout`, `supabase functions delete verify-paystack-payment`, and `supabase functions delete paystack-webhook`. Passenger trips are cash-only.
+Legacy ride-payment functions must be removed from the hosted Supabase project if previously deployed: `supabase functions delete start-paystack-checkout`, `supabase functions delete verify-paystack-payment`, and `supabase functions delete paystack-webhook`. Passenger trips are paid directly to the driver in cash or card.

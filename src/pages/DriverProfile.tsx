@@ -162,7 +162,7 @@ export default function DriverProfile({ onBack }: { onBack?: () => void }) {
       )}
       <div onClick={() => { window.location.href = '/driver/bundle' }} style={{ margin: '12px 12px 0', padding: '12px 14px', borderRadius: 12, background: driver.bundleCredits > 0 ? '#ECFDF3' : '#FEF3C7', border: `1px solid ${driver.bundleCredits > 0 ? '#ABEFC6' : '#FDE68A'}`, cursor: 'pointer' }}>
         <div style={{ fontWeight: 800, fontSize: 14, color: driver.bundleCredits > 0 ? '#067647' : '#92400E' }}>🎫 Bundle: {driver.bundleCredits} trips left {driver.bundleCredits === 0 ? '• Tap to buy → Go Online' : '• Tap to buy more'}</div>
-        <div style={{ fontSize: 12, color: '#667085', marginTop: 4 }}>You keep 100% of every fare. Rider pays you directly in cash.</div>
+        <div style={{ fontSize: 12, color: '#667085', marginTop: 4 }}>You keep 100% of every fare. Rider pays you directly in cash or card.</div>
       </div>
       <div style={{ padding: '20px 16px', display: 'flex', gap: 12, alignItems: 'center', background: '#fff' }}>
         {hasAvatar ? <img src={driver.avatar} alt="Driver" style={{ width: 56, height: 56, borderRadius: '50%', objectFit: 'cover', border: `2px solid ${BLUE}` }} /> : <div style={{ width: 56, height: 56, borderRadius: '50%', background: BLUE, color: 'white', display: 'grid', placeItems: 'center', fontSize: 24, fontWeight: 900, border: `2px solid ${BLUE}` }}>{initial}</div>}

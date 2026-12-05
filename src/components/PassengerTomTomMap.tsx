@@ -32,22 +32,15 @@ function isValidLocation(location?: [number, number] | null): location is [numbe
 }
 
 function getStyle(theme: 'dark' | 'light') {
-  const hasKey = TOMTOM_KEY && TOMTOM_KEY.length > 10
-  if (hasKey) {
-    return {
-      version: 8,
-      sources: { tomtom: { type: 'raster', tiles: [`https://api.tomtom.com/map/1/tile/basic/${theme === 'dark' ? 'night' : 'main'}/{z}/{x}/{y}.png?key=${TOMTOM_KEY}`], tileSize: 256, maxzoom: 19 } },
-      layers: [{ id: 'tomtom', type: 'raster', source: 'tomtom', paint: { 'raster-fade-duration': 0 } }],
-    } as any
-  }
+  if (!TOMTOM_KEY || TOMTOM_KEY.length <= 10) throw new Error('TomTom map key is not configured.')
   return {
     version: 8,
-    sources: { osm: { type: 'raster', tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'], tileSize: 256, attribution: '© OpenStreetMap', maxzoom: 19 } },
-    layers: [{ id: 'osm', type: 'raster', source: 'osm' }],
+    sources: { tomtom: { type: 'raster', tiles: [`https://api.tomtom.com/map/1/tile/basic/${theme === 'dark' ? 'night' : 'main'}/{z}/{x}/{y}.png?key=${TOMTOM_KEY}`], tileSize: 256, maxzoom: 19 } },
+    layers: [{ id: 'tomtom', type: 'raster', source: 'tomtom', paint: { 'raster-fade-duration': 0 } }],
   } as any
 }
 
-export function PassengerTomTomMap({ center, route, driverLocation, pickupLocation, accuracy, availableCars = [], theme = 'light', routeColor = '#2A5BD7', routeDashed = false, fitRoute = true, onMapMove }: { center: [number, number]; route?: any; driverLocation?: [number, number]; pickupLocation?: [number, number]; accuracy?: number | null; availableCars?: any[]; theme?: 'dark' | 'light'; routeColor?: string; routeDashed?: boolean; fitRoute?: boolean; onMapMove?: (coords: [number, number]) => void }) {
+export function PassengerTomTomMap({ center, route, driverLocation, pickupLocation, accuracy, availableCars = [], theme = 'light', routeColor = '#2A5BD7', routeDashed = false, fitRoute = true, onMapMove }: { center: [number, number] | null; route?: any; driverLocation?: [number, number]; pickupLocation?: [number, number]; accuracy?: number | null; availableCars?: any[]; theme?: 'dark' | 'light'; routeColor?: string; routeDashed?: boolean; fitRoute?: boolean; onMapMove?: (coords: [number, number]) => void }) {
   const [mapFailed, setMapFailed] = useState(false)
   const [mapFallbackReason, setMapFallbackReason] = useState('')
   const [styleVersion, setStyleVersion] = useState(0)
@@ -89,6 +82,9 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
       })
       map.setPadding({ top: 0, bottom: 220, left: 0, right: 0 })
       map.jumpTo({ center: [safeCenter[0], safeCenter[1]] })
+      map.on('error', () => {
+        setMapFallbackReason('TomTom map tiles failed to load. Check the TomTom key and network connection.')
+      })
       map.on('movestart', (e: any) => { if (e.originalEvent) userHasDraggedRef.current = true })
       map.on('moveend', (e: any) => {
         if (userHasDraggedRef.current && onMapMoveRef.current && e.originalEvent) {
@@ -109,7 +105,7 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
       }
     } catch (e) {
       console.warn('Passenger map failed', e)
-      setMapFallbackReason('The map could not start on this device.')
+      setMapFallbackReason(e instanceof Error ? e.message : 'The TomTom map could not start on this device.')
       setMapFailed(true)
     }
   }, [Boolean(isValidLocation(center)), Boolean(isValidLocation(driverLocation)), Boolean(isValidLocation(parseRouteToLngLats(route)[0]))])

@@ -188,30 +188,16 @@ export function DriverHome({ profile }: { profile: Profile }) {
     setPassengerComment('')
     setRatingAvailability('checking')
     setRatingCheckError('')
-    const { data: ridePassenger, error: passengerError } = await supabase.from('rides')
-      .select('passenger_id, passenger_name, passenger_phone')
-      .eq('id', completedRide.id)
-      .maybeSingle()
+    const { data: passengerIdentity, error: passengerError } = await supabase.rpc(
+      'get_ride_passenger_identity',
+      { p_ride_id: completedRide.id },
+    )
     if (passengerError) notifyError(`Could not load passenger details: ${passengerError.message}`)
-    const passengerId = ridePassenger?.passenger_id || completedRide.passenger_id
-    let profileName = ''
-    let profileEmail = ''
-    if (passengerId) {
-      const { data: passengerProfile, error: profileError } = await supabase.from('profiles')
-        .select('full_name,email')
-        .eq('id', passengerId)
-        .maybeSingle()
-      if (profileError) notifyError(`Could not load passenger profile: ${profileError.message}`)
-      profileName = passengerProfile?.full_name?.trim() || ''
-      profileEmail = passengerProfile?.email || ''
-    }
-    const ridePassengerName = ridePassenger?.passenger_name?.trim() || completedRide.passenger_name?.trim() || ''
-    const displayName = profileName
+    const ridePassengerName = completedRide.passenger_name?.trim() || ''
+    setPassengerName(passengerIdentity?.[0]?.full_name?.trim()
       || (ridePassengerName.toLowerCase() !== 'passenger' ? ridePassengerName : '')
-      || profileEmail
-      || ridePassenger?.passenger_phone
-      || 'Passenger'
-    setPassengerName(displayName)
+      || passengerIdentity?.[0]?.email
+      || 'Passenger')
     try {
       const { data: { user }, error: authError } = await supabase.auth.getUser()
       if (authError) throw authError
@@ -701,7 +687,6 @@ export function DriverHome({ profile }: { profile: Profile }) {
   useEffect(() => {
     if (!isOnline || ride) return
     const ch = createRealtimeChannel(`offers-${profile.id}`).on('postgres_changes', { event: '*', schema: 'public', table: 'ride_requests', filter: `driver_id=eq.${profile.id}` }, async (payload: any) => {
-      console.log('New trip payload', payload)
       if (payload.new?.status === 'pending') {
         if (incomingSoundLoop.current === null) incomingSoundLoop.current = startIncomingLoop()
         const { data } = await supabase.from('rides').select(RIDE_SELECT_COLUMNS).eq('id', payload.new.ride_id).eq('status', 'searching').single()
@@ -1005,7 +990,8 @@ export function DriverHome({ profile }: { profile: Profile }) {
             <div style={{ display: 'flex', justifyContent: 'space-between' }}><h3 style={{ margin: 0, fontWeight: 800 }}>Complete to Go Online</h3><button onClick={() => setShowFix(false)} style={{ border: 0, background: isDark ? '#1e293b' : '#F2F4F7', borderRadius: 999, padding: '6px 12px', fontWeight: 800, color: THEME_TEXT }}>✕</button></div>
             <div style={{ fontWeight: 800, margin: '12px 0 6px', fontSize: 13 }}>📍 Service Area</div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-              {(allZones.length ? allZones : [{id:'polokwane',name:'Polokwane'},{id:'seshego',name:'Seshego'},{id:'mankweng',name:'Mankweng'}]).map(z => { const on = selectedZones.includes(z.id); return <button key={z.id} onClick={() => setSelectedZones(s => on ? s.filter(x => x!==z.id) : [...s, z.id])} style={{ padding: '10px 14px', borderRadius: 999, border: on ? `2px solid ${BLUE}` : `1px solid ${THEME_BORDER}`, background: on ? (isDark ? '#1e293b' : '#EFF6FF') : THEME_BG, color: on ? BLUE : THEME_TEXT, fontWeight: 800 }}>{on ? '✓ ' : ''}{z.name}</button> })}
+              {allZones.map(z => { const on = selectedZones.includes(z.id); return <button key={z.id} onClick={() => setSelectedZones(s => on ? s.filter(x => x!==z.id) : [...s, z.id])} style={{ padding: '10px 14px', borderRadius: 999, border: on ? `2px solid ${BLUE}` : `1px solid ${THEME_BORDER}`, background: on ? (isDark ? '#1e293b' : '#EFF6FF') : THEME_BG, color: on ? BLUE : THEME_TEXT, fontWeight: 800 }}>{on ? '✓ ' : ''}{z.name}</button> })}
+              {!allZones.length && <p style={{ color: THEME_SUB }}>No active service areas are configured. Contact BuddyRide support.</p>}
             </div>
             <div style={{ fontWeight: 800, margin: '16px 0 6px', fontSize: 13 }}>🚙 Ride Type</div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>

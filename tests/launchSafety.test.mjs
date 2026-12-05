@@ -17,6 +17,14 @@ test('browser login never promotes an account role', async () => {
   assert.match(app, /Never change passenger\/driver/)
 })
 
+test('password recovery requires the Supabase recovery session and updates the password', async () => {
+  const app = await read('../src/App.tsx')
+  assert.match(app, /resetPasswordForEmail/)
+  assert.match(app, /event === 'PASSWORD_RECOVERY' && session\?\.user/)
+  assert.match(app, /auth\.updateUser\(\{ password \}\)/)
+  assert.match(app, /Enter your account email first/)
+})
+
 test('the historical storage migration cannot drop user data', async () => {
   const sql = await read('../supabase/migrations/20261108000100_storage_and_admin_hardening.sql')
   assert.doesNotMatch(sql, /DROP\s+TABLE|TRUNCATE|DELETE\s+FROM\s+storage\.objects/i)
@@ -164,6 +172,53 @@ test('browser configuration contains no payment or service-role secrets', async 
   assert.match(payments, /Deno\.env\.get\('SUPABASE_SERVICE_ROLE_KEY'\)/)
 })
 
+test('bundle catalog and 100km credit rule are locked to the exact approved model', async () => {
+  const migration = await read('../supabase/migrations/20261205000200_lock_exact_bundle_catalog.sql')
+  const checkout = await read('../supabase/functions/start-bundle-checkout/index.ts')
+  const lifecycle = await read('../supabase/migrations/20261203000100_bolt_ride_lifecycle.sql')
+  const admin = await read('../src/pages/AdminSettings.tsx')
+  const passenger = await read('../src/pages/PassengerHome.tsx')
+  assert.match(migration, /\('buddy_lite', 5, 25, 30, true\)/)
+  assert.match(migration, /\('buddy_lite', 8, 35, 30, true\)/)
+  assert.match(migration, /\('buddy_lite', 12, 50, 30, true\)/)
+  assert.match(migration, /\('buddy_plus', 5, 30, 30, true\)/)
+  assert.match(migration, /\('buddy_plus', 8, 45, 30, true\)/)
+  assert.match(migration, /\('buddy_plus', 12, 65, 30, true\)/)
+  assert.match(migration, /\('buddy_plus', 35, 130, 30, true\)/)
+  assert.match(migration, /\('buddy_max', 5, 40, 30, true\)/)
+  assert.match(migration, /\('buddy_max', 8, 60, 30, true\)/)
+  assert.match(migration, /\('buddy_max', 35, 180, 30, true\)/)
+  assert.match(migration, /bundle_prices_lock_exact_catalog/)
+  assert.match(checkout, /validDays !== 30/)
+  assert.match(checkout, /locked BuddyRide catalog/)
+  assert.match(lifecycle, /distance_km, 0\) >= 100/)
+  assert.match(admin, /Locked 30-Day Bundle Prices/)
+  assert.doesNotMatch(admin, /updateBundle/)
+  assert.match(passenger, /setSelectedPaymentMethod/)
+  assert.match(passenger, /💵 Cash/)
+  assert.match(passenger, /💳 Card/)
+  assert.match(migration, /new\.payment_method not in \('cash', 'card'\)/)
+})
+
+test('OTP SMS uses only the configured SMSMessenger provider', async () => {
+  const send = await read('../supabase/functions/send-sms-otp/index.ts')
+  const env = await read('../.env.example')
+  const docs = [
+    await read('../README.md'),
+    await read('../DEPLOYMENT_STEPS.md'),
+    await read('../LAUNCH_REPORT.md'),
+    await read('../launch-checklist.json'),
+  ].join('\n')
+  assert.match(send, /sms1\.smsmessenger\.co\.za\/app\/api\/rest\/v1\/sms\/send\.json/)
+  assert.match(send, /SMSMESSENGER_USERNAME/)
+  assert.match(send, /SMSMESSENGER_API_KEY/)
+  assert.match(send, /recipientNumber: phone\.replace\('\+', ''\)/)
+  assert.match(send, /Your BuddyRide code is \$\{newCode\}\. Do not share it\./)
+  assert.match(send, /attempts/)
+  assert.match(env, /SMSMESSENGER_USERNAME/)
+  assert.match(env, /SMSMESSENGER_API_KEY/)
+})
+
 test('driver online eligibility is enforced by the database', async () => {
   const migration = await read('../supabase/migrations/20261201000100_online_bundle_eligibility.sql')
   assert.match(migration, /verification_status <> 'approved'/)
@@ -245,4 +300,52 @@ test('PWA shell has an offline fallback and a manifest', async () => {
   assert.match(worker, /caches\.match\(SHELL_URL\)/)
   assert.match(worker, /BuddyRide is offline/)
   assert.match(manifest, /"display": "standalone"/)
+})
+
+test('passenger pickup and fares never use fabricated fallback data', async () => {
+  const passenger = await read('../src/pages/PassengerHome.tsx')
+  const fareFunction = await read('../supabase/functions/calculate-fare/index.ts')
+  const schema = await read('../supabase/schema.sql')
+  const migration = await read('../supabase/migrations/20261205000100_remove_unrated_profile_defaults.sql')
+
+  assert.match(passenger, /useState<\[number, number\] \| null>\(null\)/)
+  assert.doesNotMatch(passenger, /setPickup\('Polokwane Central'\)|setPickup\('My Location - Polokwane'\)/)
+  assert.doesNotMatch(passenger, /setPaymentMethod\('card'\)|Card - pay in app after trip/)
+  assert.match(passenger, /Number\(quote\.total_fare\) <= 0/)
+  assert.match(fareFunction, /calculateRoute/)
+  assert.match(fareFunction, /passenger_id: user\.id/)
+  assert.match(fareFunction, /if \(quoteError\) throw quoteError/)
+  assert.doesNotMatch(fareFunction, /straight \* 1\.35|if \(!Number\.isFinite\(km\)\) km = 5/)
+  assert.match(schema, /new\.rating := null;/)
+  assert.match(migration, /alter column rating drop default/)
+  assert.match(migration, /set rating = null/)
+})
+
+test('service-area, profile-city, and saved-place location data have no fabricated fallback', async () => {
+  const [passenger, onboarding, driver, zones, profile, savedPlaces, fareFunction, tomtom, map, adminMap] = await Promise.all([
+    read('../src/pages/PassengerHome.tsx'),
+    read('../src/pages/DriverOnboarding.tsx'),
+    read('../src/pages/DriverHome.tsx'),
+    read('../src/pages/AdminZones.tsx'),
+    read('../src/pages/PassengerProfile.tsx'),
+    read('../src/lib/savedPlaces.ts'),
+    read('../supabase/functions/calculate-fare/index.ts'),
+    read('../src/lib/tomtom.ts'),
+    read('../src/components/PassengerTomTomMap.tsx'),
+    read('../src/pages/AdminDashboard.tsx'),
+  ])
+  assert.doesNotMatch(passenger, /FALLBACK_ZONES|POLOKWANE_CENTER|lat=-23\.9045|lon=29\.4589/)
+  assert.match(passenger, /service_zones.*eq\('is_active', true\)/)
+  assert.doesNotMatch(onboarding, /FALLBACK_ZONES/)
+  assert.doesNotMatch(driver, /\?\s*\[\{id:'polokwane'/)
+  assert.doesNotMatch(zones, /DEFAULT_ZONES|-23\.9045/)
+  assert.doesNotMatch(profile, /city:\s*'Polokwane'|\|\|\s*'Polokwane'/)
+  assert.doesNotMatch(savedPlaces, /return \[29\.4589,\s*-23\.9045\]/)
+  assert.match(savedPlaces, /invalid coordinates/)
+  assert.match(fareFunction, /service_zones/)
+  assert.match(fareFunction, /Pickup and destination must be inside active service areas/)
+  assert.doesNotMatch(tomtom, /photon\.komoot|lat=-23\.9045|lon=29\.4589/)
+  assert.doesNotMatch(map, /tile\.openstreetmap\.org/)
+  assert.match(map, /TomTom map key is not configured/)
+  assert.doesNotMatch(adminMap, /POLOKWANE_CENTER|Center: Polokwane/)
 })

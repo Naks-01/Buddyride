@@ -24,7 +24,7 @@
 - Confirm the existing admin account is actually provisioned with `profiles.role = 'admin'`; the client no longer grants admin role based on email alone.
 - Verify passenger selfie and ID gallery uploads, signed previews, and admin review using real files. The selfie bucket is now private; verify any UI that renders the passenger's own selfie uses an authenticated fetch/signed URL rather than assuming a public URL works.
 - Verify all required driver documents, expiry checks, vehicle photos, approval, and online eligibility against the live database.
-- Verify SMS OTP delivery and abuse limits with the configured Twilio account.
+- Verify SMS OTP delivery and abuse limits with the configured SMSMessenger account.
 - Verify Paystack test checkout, signature validation, duplicate webhook handling, refunds/cancellations, and callback refresh before enabling live payments.
 - Verify real TomTom API key restrictions, geocoding coverage, route calculation, GPS permissions, and poor-network behavior.
 - Confirm scheduled expired-offer recovery is actually installed and running in Supabase.

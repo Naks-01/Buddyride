@@ -17,19 +17,6 @@ function isKeyOk(){return !(!KEY||KEY==='undefined'||KEY.length<10)}
 const reverseCache=new Map<string,string>()
 const searchCache=new Map<string,any[]>()
 
-async function reversePhoton(coords:[number,number]):Promise<string|null>{
-  try{
-    const res=await fetch(`https://photon.komoot.io/reverse?lon=${coords[0]}&lat=${coords[1]}&lang=en`)
-    if(!res.ok) return null
-    const p=(await res.json()).features?.[0]?.properties
-    if(!p) return null
-    const num=p.housenumber||''
-    const street=p.street||p.name||''
-    if(!street) return null
-    return num?`${num} ${street}`:street
-  }catch{return null}
-}
-
 async function getNearestNumber(coords:[number,number],street:string):Promise<string|null>{
   try{
     if(!street||!isKeyOk()) return null
@@ -72,29 +59,11 @@ export async function reverseTomTom(coords:[number,number]):Promise<string>{
       }
     }catch{}
   }
-  const photon=await reversePhoton(coords)
-  if(photon){reverseCache.set(key,photon);return photon}
   reverseCache.set(key,plus)
   return plus
 }
 
-async function searchPhoton(q:string){
-  try{
-    const r=await fetch(`https://photon.komoot.io/api/?q=${encodeURIComponent(q)}&lat=-23.9045&lon=29.4589&limit=8&lang=en`)
-    if(!r.ok) return []
-    const d=await r.json()
-    return(d.features||[]).map((f:any)=>{
-      const[lon,lat]=f.geometry.coordinates
-      const p=f.properties||{}
-      const num=p.housenumber?`${p.housenumber} `:'' 
-      const name=p.name||`${num}${p.street||q}`
-      const place=[p.name,p.street?`${num}${p.street}`:'',p.district,p.city].filter(Boolean).join(', ')
-      return{id:`photon_${lon}_${lat}`,center:[lon,lat] as any,text:name,place_name:place||name,geometry:{coordinates:[lon,lat]}}
-    })
-  }catch{return[]}
-}
-
-export async function geocodeTomTom(q:string){
+export async function geocodeTomTom(q:string,bias?:[number,number]){
   if(!q||q.trim().length<2) return[]
   const qq=q.trim()
   const ck=qq.toLowerCase()
@@ -107,11 +76,11 @@ export async function geocodeTomTom(q:string){
   let res:any[]=[]
   if(isKeyOk()){
     try{
-      const r=await fetch(`https://api.tomtom.com/search/2/fuzzySearch/${encodeURIComponent(qq)}.json?key=${KEY}&countrySet=ZA&lat=-23.9045&lon=29.4589&radius=200000&limit=10&idxSet=POI,Addr,Geo`)
+      const locationBias=bias&&bias.every(value=>Number.isFinite(value))?`&lat=${bias[1]}&lon=${bias[0]}&radius=50000`:''
+      const r=await fetch(`https://api.tomtom.com/search/2/fuzzySearch/${encodeURIComponent(qq)}.json?key=${KEY}&countrySet=ZA${locationBias}&limit=10&idxSet=POI,Addr,Geo`)
       if(r.ok){const d=await r.json();res=(d.results||[]).map((x:any)=>({id:`tomtom_${x.id}`,center:[x.position.lon,x.position.lat] as any,text:x.poi?.name||x.address.freeformAddress.split(',')[0],place_name:x.poi?.name?`${x.poi.name}, ${x.address.freeformAddress}`:x.address.freeformAddress,geometry:{coordinates:[x.position.lon,x.position.lat]}}))}
     }catch{}
   }
-  if(res.length===0){const ph=await searchPhoton(qq);if(ph.length>0){searchCache.set(ck,ph);return ph}}
   searchCache.set(ck,res.slice(0,10))
   return res.slice(0,10)
 }

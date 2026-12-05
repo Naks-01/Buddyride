@@ -6,7 +6,7 @@ Clean rebuild of the BuddyRide1 ride-hailing web app.
 
 - React + Vite + TypeScript
 - Supabase Auth + Postgres + Realtime
-- Mapbox Maps / Geocoding / Directions
+- TomTom Maps / Geocoding / Directions
 - Vercel deployment
 
 No Firebase and no Google Maps are used.
@@ -29,7 +29,7 @@ Then enter:
 
 - `VITE_SUPABASE_URL`
 - `VITE_SUPABASE_ANON_KEY`
-- `VITE_MAPBOX_TOKEN`
+- `VITE_TOMTOM_API_KEY`
 
 Never put a Supabase service-role key in Vite frontend code.
 
@@ -70,7 +70,7 @@ Passenger:
 - login/signup
 - current location
 - pickup/destination
-- Mapbox route
+- TomTom route
 - fare estimate
 - request ride
 - realtime ride status
@@ -101,27 +101,29 @@ wait for admin approval before they can request a ride. The database enforces
 this gate in both profile updates and ride-insert RLS.
 
 Passenger fare estimates and ride inserts use the authenticated
-`calculate-fare` Supabase Edge Function. It requests a route from Mapbox using
-the server-only `MAPBOX_ACCESS_TOKEN`, saves a short-lived, single-use fare
+`calculate-fare` Supabase Edge Function. It requests a real route from TomTom
+using the server-only `TOMTOM_API_KEY`, saves a short-lived, single-use fare
 quote, and returns the verified route and fare. The ride insert trigger checks
 that quote against the authenticated passenger, category, and coordinates and
 sets the stored fare and distance from the quote. Configure the Edge Function
-with `MAPBOX_ACCESS_TOKEN` and `APP_BASE_URL`; do not use the frontend
-`VITE_MAPBOX_TOKEN` as a server secret.
+with `TOMTOM_API_KEY` and `APP_BASE_URL`; keep the route key out of frontend
+variables.
 
-For an existing Supabase project, apply the migrations in order, including
-`20261107000000_remove_instant_passenger_verification.sql` and
-`20261107000100_server_verified_fare_quotes.sql`. Deploy the `calculate-fare`
-Edge Function after setting its secrets. The consolidated `schema.sql` remains
-for fresh projects; do not run it as an incremental production migration.
+For an existing Supabase project, apply all pending timestamped migrations in
+order, including `20261107000000_remove_instant_passenger_verification.sql`,
+`20261107000100_server_verified_fare_quotes.sql`, and
+`20261205000100_remove_unrated_profile_defaults.sql`. Deploy the
+`calculate-fare` Edge Function after setting its secrets. The consolidated
+`schema.sql` remains for fresh projects; do not run it as an incremental
+production migration.
 
 ## Still required before launch
 
-The app currently supports cash fares only. Before a public launch, complete
+The app supports direct rider-to-driver cash or card fare payment. BuddyRide does not process passenger fare cards. Before a public launch, complete
 and test:
 - a payment provider integration and real driver payout/settlement flow
-- independent server-side route-distance validation (the route distance is
-  still supplied by the client)
+- production validation of TomTom routing and mapping with the deployed
+  server-side `TOMTOM_API_KEY`
 - independent identity/liveness verification and operational driver KYC
 - push notifications for backgrounded/closed apps
 - a passenger/driver SOS reporting flow and staffed emergency response
@@ -137,16 +139,23 @@ The SQL file is intended for a fresh Supabase project as described above.
 
 1. Apply `supabase/migrations/20261117000100_launch_critical_fixes.sql` after the existing migrations. Do not run only the migration without first applying the project's earlier migrations.
 2. Deploy the `calculate-fare`, `start-bundle-checkout`, `verify-bundle-payment`, `bundle-paystack-webhook`, `send-sms-otp`, and `verify-sms-otp` Edge Functions.
-3. Set Edge Function secrets in Supabase (never in VITE_ variables): `APP_BASE_URL`, `MAPBOX_ACCESS_TOKEN`, `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`, `OTP_HASH_SECRET`, and `PAYSTACK_SECRET_KEY`. Configure the Paystack webhook URL to the deployed `bundle-paystack-webhook` function. Paystack is used only for driver bundle purchases; passenger rides are cash-only.
+3. Set Edge Function secrets in Supabase (never in VITE_ variables): `APP_BASE_URL`, `TOMTOM_API_KEY`, `SMSMESSENGER_USERNAME`, `SMSMESSENGER_API_KEY`, `OTP_HASH_SECRET`, and `PAYSTACK_SECRET_KEY`. Configure the Paystack webhook URL to the deployed `bundle-paystack-webhook` function. Paystack is used only for driver bundle purchases; passenger rides are paid directly to the driver in cash or card.
 4. Set frontend build variables `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, and `VITE_TOMTOM_API_KEY` in local development and the production hosting environment.
 5. Remove `.env.local`, `.git`, and `node_modules` from any project ZIP shared with other people. Rotate any credential or token that was previously included in a shared archive.
 
-Passenger ride creation now requires an approved passenger profile and a server-generated fare quote. This is intentionally stricter than the previous daytime-unverified UI path because the database already enforced full approval. SMS delivery requires a configured Twilio account; driver bundle purchases require live Paystack credentials and webhook configuration. Passenger rides are cash-only.
+Passenger ride creation now requires an approved passenger profile and a server-generated fare quote. This is intentionally stricter than the previous daytime-unverified UI path because the database already enforced full approval. SMS OTP delivery requires configured SMSMessenger account credentials; driver bundle purchases require live Paystack credentials and webhook configuration. Passenger rides are paid directly to the driver in cash or card.
+
+The locked bundle catalog is:
+- Buddy Lite (2 seats): 5 trips R25, 8 trips R35, 12 trips R50
+- Buddy (4 seats): 5 trips R30, 8 trips R45, 12 trips R65, 35 trips R130
+- Buddy XL (7 seats): 5 trips R40, 8 trips R60, 35 trips R180
+
+Every tier has 30-day validity. Trips under 100 km consume 1 credit; trips of exactly 100 km or longer consume 2 credits.
 
 
 ## Remaining launch gates (external integrations / operational verification)
 
-- Configure a valid Twilio sender and test OTP delivery to South African mobile networks.
+- Configure SMSMessenger (`SMSMESSENGER_USERNAME` and `SMSMESSENGER_API_KEY`) and test OTP delivery to South African +27 mobile numbers.
 - Configure live Paystack keys, the bundle callback URL and bundle webhook; test successful, failed, duplicate and refunded bundle purchases before enabling live bundle sales.
 - Driver payouts remain manual bank EFT and must be reconciled by an authorised finance operator. No automated bank payout API is included.
 - Browser notifications are not a complete background push-notification service. Add and test a push provider (and Android push credentials) before promising alerts when the app is closed.

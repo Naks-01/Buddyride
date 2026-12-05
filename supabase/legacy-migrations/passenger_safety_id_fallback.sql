@@ -1,4 +1,8 @@
 alter table public.profiles
+  alter column rating drop default,
+  alter column rating drop not null;
+
+alter table public.profiles
   add column if not exists id_document_url text,
   add column if not exists id_number text,
   add column if not exists id_verification_method text,
@@ -45,7 +49,7 @@ begin
     new.is_banned := false;
     new.wallet_balance := 0;
     new.trips_completed := 0;
-    new.rating := 5.00;
+    new.rating := null;
     return new;
   end if;
 

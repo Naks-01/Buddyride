@@ -28,7 +28,6 @@ function isCardComplete(card: typeof DOCUMENT_CARDS[number], documents: StoredDo
 const BANK_NAMES = ['Capitec','FNB','Standard Bank','ABSA','Nedbank','TymeBank','Discovery Bank','African Bank','Investec','Postbank','Bidvest Bank'] as const
 const FALLBACK_RIDE_TYPES = [{ category: 'buddy_lite', label: 'Buddy Lite', seats: '2 seats', icon: '🛺' }, { category: 'buddy_plus', label: 'Buddy Plus', seats: '3 seats', icon: '🚗' }, { category: 'buddy_max', label: 'Buddy Max', seats: '7 seats', icon: '🚐' }]
 function normalizeRideType(raw: string | null | undefined) { const v = String(raw || '').toLowerCase().trim(); if (v === 'go' || v === 'economy' || v === 'buddy' || v === 'buddy_lite') return 'buddy_lite'; if (v === 'comfort' || v === 'buddy_plus') return 'buddy_plus'; if (v === 'xl' || v === 'buddy_xl' || v === 'buddy_family' || v === 'family' || v === 'buddy_max') return 'buddy_max'; return v || 'buddy_plus' }
-const FALLBACK_ZONES = ['Bela-Bela','Burgersfort','Giyani','Lebowakgomo','Lephalale','Makhado','Mankweng','Mokopane','Musina','Phalaborwa','Polokwane CBD','Seshego','Thohoyandou','Tzaneen'].map((name) => ({ id: name, name }))
 
 type PlanStep = { title: string; desc: string; time?: string; status: 'complete' | 'in_progress' | 'todo' }
 // FIX: ApplicationPlan now shows error + button is NEVER disabled + onClick is direct
@@ -64,7 +63,7 @@ export function DriverOnboarding({ profile, onDashboard }: { profile: Profile; o
   const [driverIdNumber, setDriverIdNumber] = useState((profile as any).id_number || '')
   const [licenceNumber, setLicenceNumber] = useState((profile as any).licence_number || (profile as any).driver_licence_number || '')
   const [vehicleDetails, setVehicleDetails] = useState({ year: '', make_model: '', colour: '', registration: '' })
-  const [serviceZones, setServiceZones] = useState<{id: string, name: string}[]>(FALLBACK_ZONES)
+  const [serviceZones, setServiceZones] = useState<{id: string, name: string}[]>([])
   const [selectedZones, setSelectedZones] = useState<string[]>([])
   const [rideTypes, setRideTypes] = useState(FALLBACK_RIDE_TYPES)
   const [selectedRideType, setSelectedRideType] = useState('')
@@ -104,14 +103,16 @@ export function DriverOnboarding({ profile, onDashboard }: { profile: Profile; o
       if (authError) throw authError
       const effectiveId = user?.id || profile.id
       if (!effectiveId) throw new Error('Your signed-in profile could not be identified.')
-      const [documentsResult, profileResult, vehicleResult] = await Promise.all([
+      const [documentsResult, profileResult, vehicleResult, zonesResult] = await Promise.all([
         supabase.from('driver_documents').select('id,doc_type,document_type,document_url,document_date,file_url,status,rejection_reason,created_at,expiry_date,prdp_number,document_hash').order('created_at', { ascending: false }).eq('driver_id', effectiveId),
         supabase.from('profiles').select('verification_status,is_verified,id_number,licence_number,driver_licence_number,service_zones,ride_type').eq('id', effectiveId).single(),
         supabase.from('driver_vehicles').select('*').eq('driver_id', effectiveId).maybeSingle(),
+        supabase.from('service_zones').select('id,name').eq('is_active', true).order('name'),
       ])
-      const queryError = documentsResult.error || profileResult.error || vehicleResult.error
+      const queryError = documentsResult.error || profileResult.error || vehicleResult.error || zonesResult.error
       if (queryError) throw queryError
       const loadedDocuments = latestDocuments((documentsResult.data || []) as StoredDocument[])
+      setServiceZones((zonesResult.data || []).map(zone => ({ id: String(zone.id), name: zone.name })))
       const documentsWithPreviews = await Promise.all(loadedDocuments.map(async document => { try { return { ...document, preview_url: await createDriverDocumentSignedUrl(document.document_url || document.file_url) } } catch { return { ...document, preview_url: null } } }))
       const status = profileResult.data?.verification_status || 'not_started'
       setDocuments(documentsWithPreviews); setVerificationStatus(status)

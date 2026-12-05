@@ -3,40 +3,33 @@ import { supabase } from '../lib/supabase'
 
 type Zone = { id: string, name: string, latitude: number, longitude: number, radius_km: number, is_active: boolean, _isNew?: boolean }
 
-const DEFAULT_ZONES: Zone[] = [
-  { id: 'polokwane', name: 'Polokwane CBD', latitude: -23.9045, longitude: 29.4689, radius_km: 15, is_active: true, _isNew: true },
-  { id: 'seshego', name: 'Seshego', latitude: -23.8833, longitude: 29.3833, radius_km: 10, is_active: true, _isNew: true },
-  { id: 'mankweng', name: 'Mankweng', latitude: -23.8833, longitude: 29.7167, radius_km: 12, is_active: true, _isNew: true },
-  { id: 'lebowakgomo', name: 'Lebowakgomo', latitude: -24.2167, longitude: 29.5667, radius_km: 10, is_active: false, _isNew: true },
-  { id: 'tzaneen', name: 'Tzaneen', latitude: -23.8333, longitude: 30.1667, radius_km: 12, is_active: true, _isNew: true },
-  { id: 'giyani', name: 'Giyani', latitude: -23.3167, longitude: 30.6833, radius_km: 10, is_active: true, _isNew: true },
-  { id: 'thohoyandou', name: 'Thohoyandou', latitude: -22.95, longitude: 30.45, radius_km: 12, is_active: true, _isNew: true },
-  { id: 'makhado', name: 'Makhado', latitude: -23.1667, longitude: 29.9, radius_km: 12, is_active: true, _isNew: true },
-]
-
 function slugify(name: string) {
   return name.toLowerCase().trim().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || `zone_${Date.now()}`
 }
 
 export function AdminZones({ onBack }: { onBack: () => void }) {
-  const [zones, setZones] = useState<Zone[]>(DEFAULT_ZONES)
+  const [zones, setZones] = useState<Zone[]>([])
   const [message, setMessage] = useState('')
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [deletedIds, setDeletedIds] = useState<string[]>([])
   const [loadedFromDb, setLoadedFromDb] = useState(false)
+  const hasActiveCoverage = zones.some(zone => zone.is_active
+    && Number.isFinite(zone.latitude) && Number.isFinite(zone.longitude)
+    && Number.isFinite(zone.radius_km) && zone.radius_km > 0)
 
   useEffect(() => {
     async function load() {
       const { data, error } = await supabase.from('service_zones').select('*').order('name')
-      if (!error && data && data.length > 0) {
-        const mapped = data.map((z: any) => ({
+      if (error) {
+        setMessage(`Could not load service zones: ${error.message}`)
+      } else {
+        const mapped = (data || []).map((z: any) => ({
           id: String(z.id),
           name: z.name,
-          // FIX TS5076: Wrap ?? with parentheses, don't mix with ||
-          latitude: Number(z.latitude ?? -23.9045),
-          longitude: Number(z.longitude ?? 29.4689),
-          radius_km: Number((z.radius_km ?? (z as any).radius) ?? 15),
+          latitude: z.latitude == null ? Number.NaN : Number(z.latitude),
+          longitude: z.longitude == null ? Number.NaN : Number(z.longitude),
+          radius_km: (z.radius_km ?? (z as any).radius) == null ? Number.NaN : Number(z.radius_km ?? (z as any).radius),
           is_active: z.is_active !== undefined ? Boolean(z.is_active) : ((z.active ?? true) as boolean),
         }))
         setZones(mapped)
@@ -48,10 +41,10 @@ export function AdminZones({ onBack }: { onBack: () => void }) {
   }, [])
 
   function update(id: string, field: keyof Zone, value: string | boolean | number) {
-    setZones(prev => prev.map(z => z.id === id ? { ...z, [field]: field === 'name' ? String(value) : field === 'is_active' ? Boolean(value) : (value === '' ? 0 : Number(value)) } : z))
+    setZones(prev => prev.map(z => z.id === id ? { ...z, [field]: field === 'name' ? String(value) : field === 'is_active' ? Boolean(value) : (value === '' ? Number.NaN : Number(value)) } : z))
   }
   function addZone() {
-    setZones(prev => [...prev, { id: `new_${Date.now()}`, name: 'New Zone', latitude: -23.9045, longitude: 29.4689, radius_km: 10, is_active: true, _isNew: true }])
+    setZones(prev => [...prev, { id: `new_${Date.now()}`, name: '', latitude: Number.NaN, longitude: Number.NaN, radius_km: Number.NaN, is_active: false, _isNew: true }])
   }
   function removeZone(id: string) {
     if (!confirm('Delete this zone? This will remove it after you press Save Zones.')) return
@@ -90,7 +83,7 @@ export function AdminZones({ onBack }: { onBack: () => void }) {
   async function save() {
     setSaving(true)
     setMessage('')
-    const invalid = zones.find(z => !z.name.trim() || [z.latitude, z.longitude, z.radius_km].some(v => Number.isNaN(v)) || z.latitude < -90 || z.latitude > 90 || z.longitude < -180 || z.longitude > 180 || z.radius_km <= 0 || z.radius_km > 100)
+    const invalid = zones.find(z => !z.name.trim() || [z.latitude, z.longitude, z.radius_km].some(v => !Number.isFinite(v)) || (z.latitude === 0 && z.longitude === 0) || z.latitude < -90 || z.latitude > 90 || z.longitude < -180 || z.longitude > 180 || z.radius_km <= 0 || z.radius_km > 100)
     if (invalid) { setMessage(`Check ${invalid.name || 'a zone'}: Name required, lat -90 to 90, lng -180 to 180, radius 0-100km.`); setSaving(false); return }
     const names = zones.map(z => z.name.trim().toLowerCase())
     if (new Set(names).size !== names.length) { setMessage('Check: Two zones have the same name. Rename one.'); setSaving(false); return }
@@ -115,9 +108,10 @@ export function AdminZones({ onBack }: { onBack: () => void }) {
     <main style={{ minHeight: '100vh', background: '#0f172a', color: 'white', padding: '16px' }}>
       <button onClick={onBack} style={{ background: '#1e293b', color: 'white', border: '1px solid #334155', padding: '8px 14px', borderRadius: 8, cursor: 'pointer' }}>← Admin home</button>
       <h1>Service Zones ({zones.filter(z => z.is_active).length} active)</h1>
-      <p style={{ fontSize: 13, color: '#86efac', background: '#052e16', padding: 10, borderRadius: 8 }}>✅ Zone matching is now ACTIVE — Rider in Seshego only gets Seshego drivers.</p>
-      <p style={{ fontSize: 12, color: '#94a3b8' }}>Price is from fare_rules (Lite 20/6, Plus 25/8, Max 40/12) - zones only define area, not price.</p>
-      {!loadedFromDb && !loading && <p style={{ fontSize: 12, color: '#f59e0b' }}>Showing default zones - press Save Zones to save them to the database.</p>}
+      {hasActiveCoverage ? <p style={{ fontSize: 13, color: '#86efac', background: '#052e16', padding: 10, borderRadius: 8 }}>Active service areas are loaded from the database.</p> : <p style={{ fontSize: 13, color: '#f59e0b' }}>No active service areas are configured. Add verified zone coordinates before enabling bookings.</p>}
+      <p style={{ fontSize: 12, color: '#94a3b8' }}>Fare prices are managed in Fare Categories. Service zones define covered areas only.</p>
+      {loadedFromDb && zones.length === 0 && <p style={{ fontSize: 12, color: '#94a3b8' }}>No service zones exist in the database yet.</p>}
+      {!loadedFromDb && !loading && !message && <p style={{ fontSize: 12, color: '#f59e0b' }}>Service-zone data has not been loaded from the database.</p>}
       {message && <p role={message.startsWith('Could not') || message.startsWith('Check') ? 'alert' : 'status'} style={{ color: (message.startsWith('Could not') || message.startsWith('Check')) ? '#fca5a5' : '#86efac' }}>{message}</p>}
       {loading ? <p>Loading zones...</p> : zones.map(zone => (
         <section key={zone.id} style={{ background: zone.is_active ? '#1e293b' : '#0f172a', border: zone.is_active ? 'none' : '1px dashed #475569', padding: '16px', borderRadius: '12px', marginTop: '12px' }}>

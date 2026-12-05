@@ -8,10 +8,10 @@ const BLUE_DARK = '#0052CC'
 const BLUE_LIGHT = '#E6F0FF'
 
 export default function PassengerProfile({ onBack }: { onBack: () => void }) {
-  const [profile, setProfile] = useState({ name: '', lastName: '', email: '', city: 'Polokwane', phone: '', avatar: '' })
+  const [profile, setProfile] = useState({ name: '', lastName: '', email: '', city: '', phone: '', avatar: '' })
   const [originalFullName, setOriginalFullName] = useState('')
   const [originalPhone, setOriginalPhone] = useState('')
-  const [originalCity, setOriginalCity] = useState('Polokwane')
+  const [originalCity, setOriginalCity] = useState('')
   const [verificationStatus, setVerificationStatus] = useState('not_started')
   const [rejectionReason, setRejectionReason] = useState('')
   const [isVerified, setIsVerified] = useState(false)
@@ -59,7 +59,7 @@ export default function PassengerProfile({ onBack }: { onBack: () => void }) {
         const last = full.slice(1).join(' ') || ''
         const fullName = (data.full_name || '').trim()
         const phoneVal = normalizeSAPhone((data as any).phone_number || (data as any).phone || '')
-        const cityVal = (data as any).city || 'Polokwane'
+        const cityVal = String((data as any).city || '').trim()
         setOriginalFullName(fullName); setOriginalPhone(phoneVal); setOriginalCity(cityVal)
         setProfile({ name: first, lastName: last, email: user.email || '', city: cityVal, phone: phoneVal, avatar: data.avatar_url || '' })
         const selfieOk = !!((data as any).selfie_url); const idDocOk = !!((data as any).id_document_url); const idNumOk = !!((data as any).id_number)
@@ -235,7 +235,7 @@ export default function PassengerProfile({ onBack }: { onBack: () => void }) {
       const cleanPhoneRaw = profile.phone.replace(/[\s-()]/g, '')
       if (cleanPhoneRaw && !isValidSAPhone(cleanPhoneRaw)) throw new Error('Enter a valid SA number: 0XX XXX XXXX or +27 XX XXX XXXX')
       const cleanPhone = normalizeSAPhone(profile.phone)
-      const cityVal = profile.city.trim() || 'Polokwane'
+      const cityVal = profile.city.trim()
       let { error } = await supabase.from('profiles').update({ full_name: fullName, city: cityVal, phone_number: cleanPhone || null, phone: cleanPhone || null } as any).eq('id', user.id)
       if (error && /city/i.test(error.message)) { const retry = await supabase.from('profiles').update({ full_name: fullName, phone_number: cleanPhone || null, phone: cleanPhone || null } as any).eq('id', user.id); error = retry.error }
       if (error) throw error
@@ -267,7 +267,7 @@ export default function PassengerProfile({ onBack }: { onBack: () => void }) {
     && hasSubmittedVerification
   const currentFullName = (profile.name.trim() + ' ' + profile.lastName.trim()).trim()
   // FIX: Compare normalized phones - was raw vs normalized, hasChanges always true
-  const hasChanges = currentFullName !== originalFullName || normalizeSAPhone(profile.phone) !== normalizeSAPhone(originalPhone) || (profile.city.trim() || 'Polokwane') !== originalCity
+  const hasChanges = currentFullName !== originalFullName || normalizeSAPhone(profile.phone) !== normalizeSAPhone(originalPhone) || profile.city.trim() !== originalCity
 
   return (
     <div style={{ minHeight: '100dvh', background: '#F8F9FA', color: '#182230', maxWidth: 430, margin: '0 auto', fontFamily: 'Inter, system-ui' }}>

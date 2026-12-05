@@ -33,7 +33,7 @@ create table if not exists public.profiles (
   current_lng double precision,
   wallet_balance numeric(10,2) not null default 0,
   trips_completed integer not null default 0,
-  rating numeric(3,2) not null default 5.00,
+  rating numeric(3,2),
   car_model text,
   car_plate text,
   car_color text,
@@ -64,7 +64,7 @@ alter table public.profiles add column if not exists current_lat double precisio
 alter table public.profiles add column if not exists current_lng double precision;
 alter table public.profiles add column if not exists wallet_balance numeric(10,2) not null default 0;
 alter table public.profiles add column if not exists trips_completed integer not null default 0;
-alter table public.profiles add column if not exists rating numeric(3,2) not null default 5.00;
+alter table public.profiles add column if not exists rating numeric(3,2);
 alter table public.profiles add column if not exists car_model text;
 alter table public.profiles add column if not exists car_plate text;
 alter table public.profiles add column if not exists car_color text;
@@ -481,7 +481,7 @@ create table if not exists public.rides (
   offered_driver_id uuid references public.profiles(id) on delete set null,
   tried_driver_ids uuid[] not null default '{}',
   payment_method text not null default 'cash',
-  payment_status text not null default 'cash_due' check (payment_status in ('awaiting_payment','paid','cash_due','failed','refunded')),
+  payment_status text not null default 'cash_due' check (payment_status in ('awaiting_payment','paid','cash_due','card_due','failed','refunded')),
   payment_reference text unique,
   ride_category text not null default 'buddy_go',
   cancelled_by text check (cancelled_by in ('passenger', 'driver', 'admin')),
@@ -661,7 +661,7 @@ begin
     new.is_banned := false;
     new.wallet_balance := 0;
     new.trips_completed := 0;
-    new.rating := 5.00;
+    new.rating := null;
     return new;
   end if;
 
@@ -822,11 +822,11 @@ begin
       or new.driver_id is not null then
       raise exception 'Invalid ride request';
     end if;
-    if (new.payment_method = 'paystack' and new.status <> 'awaiting_payment')
-      or (new.payment_method <> 'paystack' and (new.payment_method <> 'cash' or new.status <> 'searching')) then
+    if new.status <> 'searching'
+      or new.payment_method not in ('cash', 'card') then
       raise exception 'Invalid ride payment state';
     end if;
-    new.payment_status := case when new.payment_method = 'paystack' then 'awaiting_payment' else 'cash_due' end;
+    new.payment_status := case when new.payment_method = 'card' then 'card_due' else 'cash_due' end;
     new.payment_reference := null;
     if new.distance_km <= 0 or new.distance_km > 500
       or new.duration_min < 0 or new.duration_min > 600 then

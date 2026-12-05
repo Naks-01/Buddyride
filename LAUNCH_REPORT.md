@@ -1,9 +1,9 @@
-# BuddyRide1 — second-pass source repair and control audit
-Date: 17 November 2026
+# BuddyRide1 — launch-readiness source audit
+Date: 5 December 2026
 
 ## Scope and important limitation
 
-This pass reviewed the uploaded BuddyRide1 source archive and made source-level repairs. It did not connect to or change the live Supabase project, Paystack, Twilio, Vercel, TomTom, Mapbox, or an Android device. It is not a production-launch certification.
+This pass reviewed the BuddyRide1 source and made launch-blocking repairs. It did not connect to or change the live Supabase project, Paystack, SMSMessenger, Vercel, or TomTom. Android debug compilation succeeded, but no physical device or emulator was connected. This is not a production-launch certification.
 
 ## Additional source repairs in this pass
 
@@ -22,6 +22,15 @@ This pass reviewed the uploaded BuddyRide1 source archive and made source-level 
 - Corrected Admin Home wording: service zones can be edited, but ride dispatch does not yet enforce zone boundaries.
 - Restricted Admin Settings' direct-write fallback to a genuinely missing RPC; permission and validation errors are no longer bypassed.
 - Changed fare-category deletion so the row remains visible if the database delete fails.
+- Reworked fare quotes to use authenticated server-side TomTom routes, persist the full fare-quote schema, and surface persistence/configuration failures.
+- Added server-side active service-zone coverage checks; removed hardcoded city/zone fallbacks from rider and driver location flows.
+- Removed preloaded example service zones, static fare examples, the Photon geocoding fallback, and the non-TomTom map-provider fallback.
+- Added password-reset email and recovery-session password update handling.
+- Removed unrated-profile five-star defaults and added a migration to clear fabricated unrated averages.
+- Replaced the driver rating identity lookup with the assigned-driver-only passenger identity RPC.
+- Replaced the OTP SMS sender configuration with SMSMessenger REST API credentials and the exact BuddyRide OTP message format.
+- Locked the 30-day bundle catalog to the exact approved Lite/Plus/XL prices and the 100 km credit boundary.
+- Added Cash/Card direct rider-to-driver payment selection and database validation while keeping Paystack restricted to bundle purchases.
 
 ## Static UI control inventory
 
@@ -37,21 +46,25 @@ This proves controls are wired in source syntax; it does **not** prove that ever
 ## Automated checks run
 
 - TypeScript project check (`npx tsc -b`): passed.
-- Node test suite: 11 passed, 0 failed. This includes the original four driver-routing tests plus seven regression checks for passenger verification, role security, destructive migration safety, passenger trip history, driver availability writes, payout scoping, and driver settings.
-- Vite dev server / production bundle: not verified in this environment. The uploaded `node_modules` contains Windows Rollup optional packages but is missing `@rollup/rollup-linux-x64-gnu`, so Vite cannot start/build in this Linux environment. Run a clean `npm ci` on the target Windows machine and then `npm run build`.
-- SQL migrations: not executed against live or staging Supabase.
-- Twilio OTP, Paystack checkout/webhook/refunds, map routing, GPS, realtime dispatch, Storage access, and Android: not live-tested.
+- Node test suite: 28 passed, 0 failed.
+- Vite production build: passed after the final source changes.
+- Capacitor Android sync after dependency alignment: passed with no version-mismatch warning.
+- Android debug APK build after sync: passed. Kotlin daemon compilation fell back to in-process compilation; the build completed successfully. No physical device or emulator was connected for runtime testing.
+- Production dependency audit (`npm audit --omit=dev`): 0 vulnerabilities.
+- Full dependency audit: 3 development-toolchain advisories remain (2 moderate, 1 high) under Capacitor CLI's `glob`/`minimatch`/`tar` dependencies; no force upgrade was applied.
+- SQL migrations and Edge Function deployment: not executed against live or staging Supabase.
+- SMSMessenger OTP, Paystack checkout/webhook, TomTom credentials/tiles/routes, GPS, realtime dispatch, Storage access, and device workflows: not live-tested.
 
 ## Known functionality boundaries / remaining launch gates
 
 1. **Driver payouts:** manual bank EFT tracking only. “Mark Paid” records a payment that has already been made; it does not transfer money.
 2. **Push notifications:** no verified background push provider. Browser notifications while the app is open are not equivalent.
 3. **Emergency response:** passenger/driver SOS records a report for BuddyRide support. It does not contact SAPS/ambulance and cannot guarantee a human response.
-4. **Service zones:** Admin can edit and save zone records, but dispatch does not enforce zone boundaries yet.
+4. **Service zones:** Rider and fare flows now require active database coverage. The checked-in schema/migrations do not define `service_zones`; verify or provision its schema and secure RLS policies before staging tests.
 5. **Language:** English is currently supported. Other languages are not presented as working settings.
 6. **Campaigns:** the driver Campaigns view is informational; no live campaign/bonus engine is implemented.
-7. **External providers:** SMS and Paystack require real secrets, webhook setup, and test transactions. No live transaction was made.
-8. **Supabase:** apply and verify migrations in a staging project first. Confirm RLS, private Storage access, buckets, triggers, functions, and `pg_cron` schedule. Never run legacy SQL scripts.
+7. **External providers:** SMS and Paystack require real secrets, webhook setup, and test transactions. TomTom requires a working client key and the Supabase Edge secret `TOMTOM_API_KEY`. No live provider test was made.
+8. **Supabase:** apply and verify migrations in a staging project first. Confirm the `service_zones` schema/RLS, all other RLS, private Storage access, buckets, triggers, functions, and `pg_cron` schedule. Never run legacy SQL scripts.
 9. **Full UI acceptance:** every control still needs manual end-to-end acceptance testing with separate passenger, driver, and admin accounts on real devices. The current test suite is not a full browser click-through suite.
 
 ## Verdict

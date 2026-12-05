@@ -459,13 +459,14 @@ $$;
 revoke all on function public.complete_ride(uuid) from public, anon;
 grant execute on function public.complete_ride(uuid) to authenticated;
 
--- Prevent Paystack from being used for passenger rides; it is exclusively a bundle gateway.
+-- Direct rider payment is limited to cash or card. Paystack is only a bundle gateway.
 create or replace function public.enforce_cash_only_ride_payment()
 returns trigger language plpgsql set search_path=public as $$
 begin
-  if new.payment_method is distinct from 'cash' then
-    raise exception 'Passenger trip payments are cash-only. Paystack is reserved for driver bundle purchases.';
+  if new.payment_method not in ('cash','card') then
+    raise exception 'Passenger trip payment must be cash or card. Paystack is reserved for driver bundle purchases.';
   end if;
+  new.payment_status := case when new.payment_method = 'card' then 'card_due' else 'cash_due' end;
   return new;
 end $$;
 drop trigger if exists enforce_cash_only_ride_payment on public.rides;

@@ -290,7 +290,7 @@ begin
     nullif(ride_row.ride_type, ''),
     'buddy_plus'
   );
-  trips_needed := case when coalesce(ride_row.distance_km, 0) > 100 then 2 else 1 end;
+  trips_needed := case when coalesce(ride_row.distance_km, 0) >= 100 then 2 else 1 end;
 
   select ds.driver_id into selected_driver
   from public.driver_status ds
@@ -461,7 +461,7 @@ begin
     nullif(ride_row.ride_type, ''),
     'buddy_plus'
   );
-  if coalesce(ride_row.distance_km, 0) > 100 then
+  if coalesce(ride_row.distance_km, 0) >= 100 then
     credits_needed := 2;
   end if;
   remaining_credits := credits_needed;

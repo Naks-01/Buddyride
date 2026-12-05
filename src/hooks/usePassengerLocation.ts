@@ -1,10 +1,9 @@
 import { useState, useEffect, useRef } from 'react'
 import { reverseTomTom } from '../lib/tomtom'
-const POLOKWANE_CENTER: [number, number] = [29.4589, -23.9045]
 
 export function usePassengerLocation() {
-  const [location, setLocation] = useState<[number, number]>(POLOKWANE_CENTER)
-  const [mapCenter, setMapCenter] = useState<[number, number]>(POLOKWANE_CENTER)
+  const [location, setLocation] = useState<[number, number] | null>(null)
+  const [mapCenter, setMapCenter] = useState<[number, number] | null>(null)
   const [pickup, setPickup] = useState('')
   const [pickupCoords, setPickupCoords] = useState<[number, number] | null>(null)
   const [dropoff, setDropoff] = useState('')
@@ -19,8 +18,8 @@ export function usePassengerLocation() {
     navigator.geolocation.getCurrentPosition(async pos => {
       const p: [number, number] = [pos.coords.longitude, pos.coords.latitude]
       setLocation(p); setMapCenter(p); setPickupCoords(p)
-      try { setPickup(await reverseTomTom(p)) } catch { setPickup('My Location - Polokwane') }
-    }, () => { setPickup('Polokwane Central') })
+      try { setPickup(await reverseTomTom(p)) } catch { setPickup('Current location') }
+    }, () => { setPickup('') })
   }, [])
 
   function onMapMove(coords: [number, number], setPickupFn: any, setDropoffFn: any) {

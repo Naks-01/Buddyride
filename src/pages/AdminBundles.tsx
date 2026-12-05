@@ -18,9 +18,7 @@ const LABELS: Record<Bundle['category'], string> = {
 
 export default function AdminBundles() {
   const [bundles, setBundles] = useState<Bundle[]>([])
-  const [savedBundles, setSavedBundles] = useState<Bundle[]>([])
   const [loading, setLoading] = useState(true)
-  const [savingCategory, setSavingCategory] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [message, setMessage] = useState('')
 
@@ -44,47 +42,18 @@ export default function AdminBundles() {
         is_active: Boolean(row.is_active),
       }))
       setBundles(loaded)
-      setSavedBundles(loaded)
     }
     setLoading(false)
   }
 
   useEffect(() => { void load() }, [])
 
-  async function saveBundle(id: number, field: 'trips' | 'price' | 'valid_days' | 'is_active', value: number | boolean) {
-    const saved = savedBundles.find(item => item.id === id)
-    if (saved && value === saved[field]) return
-    if (field !== 'is_active') {
-      if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || (field !== 'price' && !Number.isInteger(value))) {
-        setError(field === 'price' ? 'Enter a price greater than 0.' : 'Trips and validity must be positive whole numbers.')
-        if (saved) setBundles(current => current.map(item => item.id === id ? { ...item, [field]: saved[field] } : item))
-        return
-      }
-    }
-    setSavingCategory(String(id))
-    setError('')
-    setMessage('')
-    const { error: updateError } = await supabase
-      .from('bundle_prices')
-      .update({ [field]: value })
-      .eq('id', id)
-    setSavingCategory(null)
-    if (updateError) {
-      setError(updateError.message)
-      if (saved) setBundles(current => current.map(item => item.id === id ? { ...item, [field]: saved[field] } : item))
-      return
-    } else {
-      setMessage('Bundle saved.')
-    }
-    await load()
-  }
-
   if (loading) return <div className="p-4">Loading bundles...</div>
 
   return (
     <div className="p-4 bg-zinc-950 text-white min-h-screen">
-      <h1 className="text-2xl font-black mb-2">Bundle Prices - Edit Live</h1>
-      <p className="text-gray-400 text-sm mb-4">Prices, trips, validity, and availability come from Supabase.</p>
+      <h1 className="text-2xl font-black mb-2">Locked Bundle Catalog</h1>
+      <p className="text-gray-400 text-sm mb-4">The 30-day prices and trip tiers are locked and cannot be edited in this app.</p>
       {error && <div role="alert" className="bg-red-900/50 text-red-200 p-3 rounded-xl mb-4 text-sm">{error}</div>}
       {message && <div role="status" className="bg-green-900/50 text-green-200 p-3 rounded-xl mb-4 text-sm">{message}</div>}
 
@@ -95,57 +64,15 @@ export default function AdminBundles() {
               <div className="font-bold">{LABELS[bundle.category]}</div>
               <div className="text-xs text-gray-500">{bundle.trips} trips • {bundle.valid_days} days • R{bundle.price}</div>
             </div>
-            <div className="flex items-center gap-2 flex-wrap">
-              <label className="text-xs text-gray-500">Trips</label>
-              <input
-                type="number"
-                min={1}
-                step={1}
-                value={bundle.trips}
-                onChange={event => setBundles(current => current.map(item => item.id === bundle.id ? { ...item, trips: Number(event.target.value) } : item))}
-                onBlur={event => void saveBundle(bundle.id, 'trips', Number(event.target.value))}
-                onKeyDown={event => { if (event.key === 'Enter') (event.target as HTMLInputElement).blur() }}
-                disabled={savingCategory === String(bundle.id)}
-                className="w-16 bg-black border border-zinc-700 rounded-lg px-2 py-1 text-white"
-              />
-              <span className="text-gray-500">R</span>
-              <input
-                type="number"
-                min={0.01}
-                step="0.01"
-                value={bundle.price}
-                onChange={event => setBundles(current => current.map(item => item.id === bundle.id ? { ...item, price: Number(event.target.value) } : item))}
-                onBlur={event => void saveBundle(bundle.id, 'price', Number(event.target.value))}
-                onKeyDown={event => { if (event.key === 'Enter') (event.target as HTMLInputElement).blur() }}
-                disabled={savingCategory === String(bundle.id)}
-                className="w-20 bg-black border border-zinc-700 rounded-lg px-2 py-1 text-white"
-              />
-              <label className="text-xs text-gray-500">Valid days</label>
-              <input
-                type="number"
-                min={1}
-                step={1}
-                value={bundle.valid_days}
-                onChange={event => setBundles(current => current.map(item => item.id === bundle.id ? { ...item, valid_days: Number(event.target.value) } : item))}
-                onBlur={event => void saveBundle(bundle.id, 'valid_days', Number(event.target.value))}
-                onKeyDown={event => { if (event.key === 'Enter') (event.target as HTMLInputElement).blur() }}
-                disabled={savingCategory === String(bundle.id)}
-                className="w-16 bg-black border border-zinc-700 rounded-lg px-2 py-1 text-white"
-              />
-              <button
-                onClick={() => void saveBundle(bundle.id, 'is_active', !bundle.is_active)}
-                disabled={savingCategory === String(bundle.id)}
-                className={`px-3 py-1 rounded-full text-xs disabled:opacity-50 ${bundle.is_active ? 'bg-green-600' : 'bg-red-600'}`}
-              >
-                {savingCategory === String(bundle.id) ? 'Saving...' : bundle.is_active ? 'Active' : 'Off'}
-              </button>
-            </div>
+            <span className={bundle.is_active ? 'px-3 py-1 rounded-full text-xs bg-green-600' : 'px-3 py-1 rounded-full text-xs bg-red-600'}>
+              {bundle.is_active ? 'Locked Active' : 'Locked Off'}
+            </span>
           </div>
         ))}
       </div>
 
       {bundles.length === 0 && !error && <p className="text-gray-500 text-sm mt-4">No bundles found. Check `bundle_prices` table.</p>}
-      <div className="mt-6 text-xs text-gray-500">Edit a value and leave the field to save it to Supabase.</div>
+      <div className="mt-6 text-xs text-gray-500">Catalog updates require a new Supabase migration and are blocked by database trigger.</div>
     </div>
   )
 }

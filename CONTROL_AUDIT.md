@@ -8,7 +8,7 @@ The current source contains 216 buttons, 80 links, 2 forms, and 45 input/select/
 
 | Area | Source-level behaviour | Still needs runtime test |
 |---|---|---|
-| Registration/login | Role selection, SMS send/resend, OTP verification, signup/login handlers | Real Twilio delivery, Supabase Auth, invalid/expired OTP, duplicate account |
+| Registration/login | Role selection, SMS send/resend, OTP verification, signup/login handlers | Real SMSMessenger delivery, Supabase Auth, invalid/expired OTP, duplicate account |
 | Pickup/destination | Search suggestions, select locations, map pin selection, use current location | TomTom API key, geolocation permissions, Limpopo coverage |
 | Fare/booking | Server quote request and quote ID passed into ride insert | Edge Function, quote expiry, RLS, route/fare consistency |
 | Cash/card | Cash creates searching ride; card starts Paystack checkout and callback verification | Paystack test transactions, failed/cancelled payment, duplicate webhook |

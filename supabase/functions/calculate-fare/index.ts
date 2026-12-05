@@ -1,108 +1,167 @@
-import { serve } from "https://deno.land/std@0.224.0/http/server.ts";
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.45.4";
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { admin, anon, originAllowed, response, url } from "../_shared/bundle-payments.ts";
 
-const corsHeaders = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
-  "Access-Control-Allow-Methods": "POST, OPTIONS",
-};
-
-function normalizeCategory(raw: any): string {
-  const v = String(raw || "").toLowerCase().trim();
-  if (["buddy_lite","lite","go","economy","buddy"].includes(v)) return "buddy_lite";
-  if (["buddy_plus","plus","comfort","standard"].includes(v)) return "buddy_plus";
-  if (["buddy_max","max","xl","family","buddy_xl","buddy_family"].includes(v)) return "buddy_max";
-  return "buddy_plus";
+function normalizeCategory(raw: unknown): string {
+  const value = String(raw || "").toLowerCase().trim();
+  if (["buddy_lite", "lite", "go", "economy", "buddy"].includes(value)) return "buddy_lite";
+  if (["buddy_plus", "plus", "comfort", "standard"].includes(value)) return "buddy_plus";
+  if (["buddy_max", "max", "xl", "family", "buddy_xl", "buddy_family"].includes(value)) return "buddy_max";
+  throw new Error("Choose a valid ride category.");
 }
 
-function haversine(a: [number,number], b: [number,number]) {
-  const toRad = (d:number)=>d*Math.PI/180;
-  const dLat = toRad(b[1]-a[1]); const dLng = toRad(b[0]-a[0]);
-  const s = Math.sin(dLat/2)**2 + Math.cos(toRad(a[1]))*Math.cos(toRad(b[1]))*Math.sin(dLng/2)**2;
-  return 6371*2*Math.atan2(Math.sqrt(s),Math.sqrt(1-s));
+function validCoordinate(value: unknown, min: number, max: number): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= min && value <= max;
 }
 
-serve(async (req: Request) => {
-  if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
+function distanceKm(from: [number, number], to: [number, number]): number {
+  const toRadians = (degrees: number) => degrees * Math.PI / 180;
+  const latitudeDelta = toRadians(to[1] - from[1]);
+  const longitudeDelta = toRadians(to[0] - from[0]);
+  const a = Math.sin(latitudeDelta / 2) ** 2
+    + Math.cos(toRadians(from[1])) * Math.cos(toRadians(to[1])) * Math.sin(longitudeDelta / 2) ** 2;
+  return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+Deno.serve(async (req: Request) => {
+  const origin = originAllowed(req);
+  if (req.method === "OPTIONS") return response({}, 200, origin || "null");
+  if (!origin) return response({ error: "Origin not allowed" }, 403, "null");
+  if (req.method !== "POST") return response({ error: "Method not allowed" }, 405, origin);
+
   try {
+    const authorization = req.headers.get("Authorization");
+    const token = authorization?.replace(/^\s*Bearer\s+/i, "");
+    if (!token) return response({ error: "Authentication required" }, 401, origin);
+
+    const userClient = createClient(url, anon, {
+      global: { headers: { Authorization: `Bearer ${token}` } },
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    const { data: { user }, error: authError } = await userClient.auth.getUser(token);
+    if (authError || !user) return response({ error: "Authentication required" }, 401, origin);
+
     const body = await req.json();
-    const { category, pickup, dropoff, distance_km, duration_min } = body;
-
-    const supabase = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
-    const finalCategory = normalizeCategory(category);
-
-    // 1. Calculate distance - from coords if provided, else from body
-    let km = Number(distance_km);
-    let mins = Number(duration_min);
-    let geometry = null;
-
-    if (pickup && dropoff) {
-      const p: [number,number] = [Number(pickup.lng), Number(pickup.lat)];
-      const d: [number,number] = [Number(dropoff.lng), Number(dropoff.lat)];
-      const straight = haversine(p, d);
-      // Road distance is ~1.35x straight line in Polokwane
-      km = Math.max(1, straight * 1.35);
-      mins = Math.max(3, Math.round(km / 0.55)); // avg 33km/h city
-      // Build simple geometry for map line
-      geometry = { type: "LineString", coordinates: [p, d] };
+    const pickup = body?.pickup;
+    const dropoff = body?.dropoff;
+    if (
+      !validCoordinate(pickup?.lng, -180, 180) ||
+      !validCoordinate(pickup?.lat, -90, 90) ||
+      !validCoordinate(dropoff?.lng, -180, 180) ||
+      !validCoordinate(dropoff?.lat, -90, 90) ||
+      (pickup.lng === 0 && pickup.lat === 0) ||
+      (dropoff.lng === 0 && dropoff.lat === 0)
+    ) {
+      return response({ error: "Choose valid pickup and destination coordinates." }, 400, origin);
     }
-    if (!Number.isFinite(km)) km = 5;
-    if (!Number.isFinite(mins)) mins = 12;
-    km = Math.round(km * 10) / 10;
 
-    // 2. Get rule from fare_rules
-    const { data: rule, error } = await supabase
+    const { data: zones, error: zonesError } = await admin
+      .from("service_zones")
+      .select("latitude,longitude,radius_km")
+      .eq("is_active", true);
+    if (zonesError) return response({ error: "Service-area coverage is unavailable." }, 503, origin);
+    if (!zones?.length) return response({ error: "No active service areas are configured." }, 503, origin);
+    const isCovered = (point: [number, number]) => zones.some((zone) => {
+      const latitude = Number(zone.latitude);
+      const longitude = Number(zone.longitude);
+      const radiusKm = Number(zone.radius_km);
+      return Number.isFinite(latitude) && Number.isFinite(longitude) && Number.isFinite(radiusKm)
+        && radiusKm > 0 && distanceKm(point, [longitude, latitude]) <= radiusKm;
+    });
+    if (!isCovered([pickup.lng, pickup.lat]) || !isCovered([dropoff.lng, dropoff.lat])) {
+      return response({ error: "Pickup and destination must be inside active service areas." }, 400, origin);
+    }
+
+    const tomtomKey = Deno.env.get("TOMTOM_API_KEY");
+    if (!tomtomKey) throw new Error("The fare service is not configured with a TomTom API key.");
+
+    const routeUrl = new URL(
+      `https://api.tomtom.com/routing/1/calculateRoute/${pickup.lat},${pickup.lng}:${dropoff.lat},${dropoff.lng}/json`,
+    );
+    routeUrl.searchParams.set("key", tomtomKey);
+    routeUrl.searchParams.set("routeType", "fastest");
+    routeUrl.searchParams.set("traffic", "true");
+    const routeResponse = await fetch(routeUrl);
+    if (!routeResponse.ok) throw new Error("TomTom could not calculate a route for these locations.");
+
+    const routePayload = await routeResponse.json();
+    const route = routePayload.routes?.[0];
+    const summary = route?.summary;
+    const points = route?.legs?.[0]?.points;
+    if (
+      !Number.isFinite(summary?.lengthInMeters) ||
+      summary.lengthInMeters <= 0 ||
+      !Number.isFinite(summary?.travelTimeInSeconds) ||
+      !Array.isArray(points) ||
+      points.length < 2
+    ) {
+      throw new Error("TomTom returned an incomplete route.");
+    }
+
+    const category = normalizeCategory(body?.category);
+    const { data: rule, error: ruleError } = await admin
       .from("fare_rules")
-      .select("*")
-      .eq("category", finalCategory)
+      .select("base_fare,per_km,per_minute,min_fare")
+      .eq("category", category)
       .eq("active", true)
       .single();
-    if (error || !rule) throw new Error(`No fare_rule for ${finalCategory}`);
+    if (ruleError) throw ruleError;
+    if (!rule) throw new Error(`No active fare rule exists for ${category}.`);
 
-    // 3. Calculate fare
-    let fare = Number(rule.base_fare) + (Number(rule.per_km) * km) + (Number(rule.per_minute) * mins);
-    fare = Math.max(fare, Number(rule.min_fare));
-    fare = Math.round(fare);
+    const distanceKm = summary.lengthInMeters / 1000;
+    const durationMin = summary.travelTimeInSeconds / 60;
+    const fare = Math.round(Math.max(
+      Number(rule.base_fare) + Number(rule.per_km) * distanceKm + Number(rule.per_minute) * durationMin,
+      Number(rule.min_fare),
+    ));
+    if (!Number.isFinite(fare) || fare <= 0) throw new Error("The fare rule produced an invalid fare.");
 
-    // 4. Save quote to DB if table exists (for verification in rides.fare_quote_id)
-    const quote_id = crypto.randomUUID();
-    const expires_at = new Date(Date.now() + 10 * 60 * 1000).toISOString();
-    // Try to insert into fare_quotes, ignore if table doesn't exist
-    try {
-      await supabase.from("fare_quotes").insert({
-        id: quote_id,
-        category: finalCategory,
-        distance_km: km,
-        duration_min: mins,
-        total_fare: fare,
-        expires_at,
-        pickup_lat: pickup?.lat, pickup_lng: pickup?.lng,
-        dropoff_lat: dropoff?.lat, dropoff_lng: dropoff?.lng,
-      });
-    } catch {}
-
-    // 5. RETURN EXACT SHAPE PassengerHome EXPECTS
-    return new Response(JSON.stringify({
-      success: true,
-      quote_id,
-      category: finalCategory,
-      distance_km: km,
-      duration_min: mins,
+    const quoteId = crypto.randomUUID();
+    const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+    const { error: quoteError } = await admin.from("fare_quotes").insert({
+      id: quoteId,
+      passenger_id: user.id,
+      ride_category: category,
+      pickup_lng: pickup.lng,
+      pickup_lat: pickup.lat,
+      dropoff_lng: dropoff.lng,
+      dropoff_lat: dropoff.lat,
+      distance_km: distanceKm,
+      duration_min: durationMin,
+      fare,
+      booking_fee: 0,
       total_fare: fare,
-      fare: fare, // for backward compat
-      geometry,
-      expires_at,
+      commission_rate: 0,
+      buddyride_commission: 0,
+      driver_earnings: fare,
+      expires_at: expiresAt,
+    });
+    if (quoteError) throw quoteError;
+
+    return response({
+      success: true,
+      quote_id: quoteId,
+      category,
+      distance_km: distanceKm,
+      duration_min: durationMin,
+      total_fare: fare,
+      fare,
+      geometry: {
+        type: "LineString",
+        coordinates: points.map((point: { longitude: number; latitude: number }) => [
+          point.longitude,
+          point.latitude,
+        ]),
+      },
+      expires_at: expiresAt,
       breakdown: {
         base: Number(rule.base_fare),
         per_km: Number(rule.per_km),
         per_minute: Number(rule.per_minute),
         min_fare: Number(rule.min_fare),
-      }
-    }), { headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 200 });
-
-  } catch (e: any) {
-    return new Response(JSON.stringify({ success: false, error: e.message }), {
-      headers: { ...corsHeaders, "Content-Type": "application/json" }, status: 400,
-    });
+      },
+    }, 200, origin);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Fare calculation failed.";
+    return response({ error: message }, 400, origin);
   }
 });
