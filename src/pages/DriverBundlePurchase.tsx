@@ -17,6 +17,13 @@ const CATEGORY_SEATS: Record<string, number> = {
   buddy_max: 7,
 }
 
+// FIX: Order = Lite -> Buddy -> XL for every trips group
+const CATEGORY_ORDER: Record<string, number> = {
+  buddy_lite: 0,
+  buddy_plus: 1,
+  buddy_max: 2,
+}
+
 function PaystackLogo() {
   return (
     <span role="img" aria-label="Paystack" style={{ display: 'inline-flex', alignItems: 'center', gap: 7, color: '#011b33', fontWeight: 800, letterSpacing: '-.03em' }}>
@@ -86,6 +93,11 @@ export function DriverBundlePurchase({ profile, onBack }: { profile: Profile; on
           validDays: Number(row.valid_days),
         }))
         .filter(bundle => Number.isSafeInteger(bundle.id) && bundle.id > 0 && bundle.trips > 0 && bundle.price > 0 && bundle.validDays > 0)
+        // FIX: Sort by trips first, then Lite -> Buddy -> XL
+        .sort((a, b) => {
+          if (a.trips !== b.trips) return a.trips - b.trips
+          return CATEGORY_ORDER[a.category] - CATEGORY_ORDER[b.category]
+        })
       setBundles(mapped)
     } catch (error) {
       setBundles([])
