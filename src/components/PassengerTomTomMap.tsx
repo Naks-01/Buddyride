@@ -85,8 +85,23 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
       })
       lastTheme.current = theme
       map.setPadding({ top: 0, bottom: 220, left: 0, right: 0 })
-      map.on('error', () => {
-        setMapFallbackReason('TomTom map tiles failed to load. Check the TomTom key and network connection.')
+      // FIXED: Don't show banner on 1-off tile error. Only if 5+ errors in 3s, and clear on load.
+      let errorCount = 0
+      let errorTimer: any = null
+      map.on('error', (e: any) => {
+        if (e?.error?.status === 404) return
+        errorCount++
+        clearTimeout(errorTimer)
+        errorTimer = setTimeout(() => {
+          if (errorCount >= 5) {
+            setMapFallbackReason('TomTom map tiles failed to load. Check the TomTom key and network connection.')
+          }
+          errorCount = 0
+        }, 3000)
+      })
+      map.on('load', () => {
+        errorCount = 0
+        setMapFallbackReason('')
       })
       map.on('movestart', (e: any) => { if (e.originalEvent) userHasDraggedRef.current = true })
       map.on('moveend', (e: any) => {
@@ -98,6 +113,7 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
       })
       mapRef.current = map
       return () => {
+        clearTimeout(errorTimer)
         routeMarkersRef.current.forEach(m => m.remove()); routeMarkersRef.current = []
         carMarkersRef.current.forEach(m => m.remove()); carMarkersRef.current = []
         driverMarkerRef.current?.remove(); driverMarkerRef.current = null
