@@ -76,7 +76,6 @@ function makeStraightRoute(from: [number, number], to: [number, number]) {
   }
 }
 
-// FIX: Turn-by-turn helpers for DriverHome
 function getTurnArrow(step: any): string {
   const t = `${step?.maneuver?.maneuver || ''} ${step?.maneuver?.instruction || ''} ${step?.instruction || ''}`.toLowerCase()
   if (t.includes('u-turn') || t.includes('uturn') || t.includes('make a u')) return '↩'
@@ -127,6 +126,10 @@ export function DriverHome({ profile }: { profile: Profile }) {
   const [pickupDistance, setPickupDistance] = useState(MIN_KM)
   const [savingDistance, setSavingDistance] = useState(false)
   const [toast, setToast] = useState('')
+  // UPGRADED: Today earnings + goal
+  const [todayEarnings, setTodayEarnings] = useState(0)
+  const [todayTrips, setTodayTrips] = useState(0)
+  const DAILY_GOAL = 500
   const toastTimer = useRef<number | null>(null)
   const [uploadingPhoto, setUploadingPhoto] = useState(false)
   const [docsList, setDocsList] = useState<any[]>([])
@@ -161,7 +164,6 @@ export function DriverHome({ profile }: { profile: Profile }) {
   const hasGpsFix = Boolean(location && Number.isFinite(location[0]) && Number.isFinite(location[1])
     && location[0] !== 0 && location[1] !== 0 && (gpsAccuracy === null || gpsAccuracy <= 100))
 
-  // FIX: Turn-by-turn state
   const [activeStepIndex, setActiveStepIndex] = useState(0)
   const [voiceOn, setVoiceOn] = useState(true)
   const lastSpokenRef = useRef('')
@@ -596,14 +598,25 @@ export function DriverHome({ profile }: { profile: Profile }) {
     }).subscribe(); return () => { supabase.removeChannel(ch); stopIncomingSoundLoop() }
   }, [isOnline, ride])
 
+  // UPGRADED: fetch today earnings
+  useEffect(() => {
+    let active = true
+    void (async () => {
+      const start = new Date(); start.setHours(0,0,0,0)
+      const { data } = await supabase.from('rides').select('fare').eq('driver_id', profile.id).eq('status', 'completed').gte('completed_at', start.toISOString())
+      if (!active || !data) return
+      setTodayTrips(data.length)
+      setTodayEarnings(data.reduce((s, r: any) => s + Number(r.fare || 0), 0))
+    })()
+    return () => { active = false }
+  }, [profile.id, ride])
+
   const pct = ((pickupDistance - MIN_KM) / (MAX_KM - MIN_KM)) * 100
   const navigationMetrics = ride && route && location ? getRemainingRouteMetrics(route, location, Number((route as any).durationMin)) : null
   const routeRemaining = ride?.status === 'in_progress' ? navigationMetrics : null
   const initials = (profile.full_name || 'N').split(' ').map(w=>w[0]).join('').slice(0,2).toUpperCase()
   const showAvatar = avatarUrl && !avatarError
   const arrivalDistanceMeters = ride && location ? getDistanceKm(location[1], location[0], Number(ride.pickup_lat), Number(ride.pickup_lng)) * 1000 : null
-
-  // FIX: Turn-by-turn derived values
   const steps = (route?.steps || []) as any[]
   const currentStep = steps[Math.min(activeStepIndex, Math.max(steps.length - 1, 0))]
   const instruction = currentStep?.maneuver?.instruction || currentStep?.instruction || 'Continue to destination'
@@ -612,7 +625,6 @@ export function DriverHome({ profile }: { profile: Profile }) {
   const distanceToTurn = location && turnLoc ? getDistanceKm(location[1], location[0], turnLoc[1], turnLoc[0]) * 1000 : null
   const distanceLabel = distanceToTurn != null ? formatTurnDistance(distanceToTurn) : ''
 
-  // FIX: Advance to next turn when within 40m
   useEffect(() => {
     if (!location || !steps.length) return
     let best = activeStepIndex
@@ -624,10 +636,8 @@ export function DriverHome({ profile }: { profile: Profile }) {
       else break
     }
     if (best !== activeStepIndex) setActiveStepIndex(best)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [location, route])
 
-  // FIX: Voice - "In 250m, Turn left..."
   useEffect(() => {
     if (!voiceOn || !ride || !steps.length) return
     const spoken = `${instruction}|${distanceLabel}`
@@ -638,7 +648,6 @@ export function DriverHome({ profile }: { profile: Profile }) {
       const u = new SpeechSynthesisUtterance(distanceLabel ? `${distanceLabel}, ${instruction}` : instruction)
       u.rate = 1.05; window.speechSynthesis?.speak(u)
     } catch {}
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [instruction, distanceLabel, voiceOn, ride])
 
   const PickupDistanceCard = (
@@ -674,9 +683,13 @@ export function DriverHome({ profile }: { profile: Profile }) {
         </div>}
       </div>
 
+      {/* UPGRADED HEADER */}
       <header style={{ position: 'relative', zIndex: 300, display: 'flex', gap: 10, padding: 12, background: THEME_BG, borderBottom: `1px solid ${THEME_BORDER}`, alignItems: 'center' }}>
         <button onClick={() => setShowMenu(true)} style={{ width: 44, height: 44, borderRadius: '50%', border: `1px solid ${THEME_BORDER}`, background: isDark ? '#1e293b' : '#fff', display: 'grid', placeItems: 'center', fontSize: 20, fontWeight: 800, color: THEME_TEXT, cursor: 'pointer', flexShrink: 0 }}>☰</button>
-        <button onClick={() => go('/driver/bundle')} style={{ flex: 1, borderRadius: 999, padding: '10px 14px', border: `1px solid ${isDark ? '#334155' : '#DBEAFE'}`, background: isDark ? '#1e293b' : '#EFF6FF', color: BLUE, fontWeight: 800, fontSize: 13, cursor: 'pointer' }}>{bundleCredits ?? 0} trips • {bundleCount} bundles</button>
+        <button onClick={() => go('/driver/bundle')} style={{ flex: 1, borderRadius: 16, padding: '10px 12px', border: `1px solid ${isDark ? '#334155' : '#DBEAFE'}`, background: isDark ? '#1e293b' : '#EFF6FF', cursor: 'pointer', textAlign: 'left' }}>
+          <div style={{ fontSize: 12, fontWeight: 800, color: THEME_TEXT }}>📍 {selectedZones.length ? allZones.find(z => z.id === selectedZones[0])?.name || 'Evaton' : 'Evaton, Sebokeng'}</div>
+          <div style={{ fontSize: 11, fontWeight: 700, color: BLUE, marginTop: 2 }}>{bundleCredits ?? 0} trips left • {bundleCount} bundles • {CATEGORIES.find(c => c.id === selectedRideType)?.name || 'Buddy Plus'}</div>
+        </button>
         <button onClick={() => setTheme(isDark ? 'light' : 'dark')} style={{ width: 44, height: 44, borderRadius: '50%', border: `1px solid ${THEME_BORDER}`, background: isDark ? '#1e293b' : '#fff', display: 'grid', placeItems: 'center', fontSize: 18, cursor: 'pointer', flexShrink: 0 }}>{isDark ? '☀️' : '🌙'}</button>
       </header>
 
@@ -690,13 +703,29 @@ export function DriverHome({ profile }: { profile: Profile }) {
         <BottomSheet snapPoint={sheetSnap} onSnapChange={setSheetSnap} theme={theme}>
           {!ride ? (
             <div style={{ padding: '0 4px 12px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
-                <div style={{ width: 8, height: 8, borderRadius: '50%', background: isOnline ? '#12B76A' : '#98A2B3' }} />
-                <span style={{ fontSize: 14, fontWeight: 700, color: THEME_TEXT }}>{isOnline ? 'You are online' : 'You are offline'}</span>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <div style={{ width: 10, height: 10, borderRadius: '50%', background: isOnline ? '#12B76A' : '#98A2B3', boxShadow: isOnline ? '0 0 0 4px #12B76A33' : 'none' }} />
+                  <span style={{ fontSize: 14, fontWeight: 800, color: THEME_TEXT }}>{isOnline ? 'You are ONLINE • Searching...' : 'You are offline'}</span>
+                </div>
+                <span style={{ fontSize: 11, fontWeight: 800, color: THEME_SUB }}>{todayTrips} trips today</span>
               </div>
-              <button onClick={() => { if (!isOnline && bundleCredits === 0 && driverApproved) go('/driver/bundle'); else void toggleOnline() }} disabled={!isOnline && (Boolean(ratingRide) || bundleLoading || !driverApproved || bundleCredits === null || (bundleCredits > 0 && !hasGpsFix))} style={{ width: '100%', minHeight: 52, padding: 18, borderRadius: 100, background: isOnline ? (isDark ? '#334155' : '#1D2939') : BLUE, color: 'white', border: 0, fontWeight: 800, fontSize: 16, cursor: 'pointer', boxShadow: '0 4px 12px rgba(0,102,255,.25)' }}>
+              <div style={{ background: isDark ? '#111a2a' : '#F8FAFC', border: `1px solid ${THEME_BORDER}`, borderRadius: 16, padding: 12, marginBottom: 12 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <div><div style={{ fontSize: 11, color: THEME_SUB, fontWeight: 700 }}>Today earnings</div><div style={{ fontSize: 22, fontWeight: 800, color: THEME_TEXT }}>R{todayEarnings.toFixed(0)}</div></div>
+                  <div style={{ textAlign: 'right' }}><div style={{ fontSize: 11, color: THEME_SUB, fontWeight: 700 }}>Goal: R{DAILY_GOAL}</div><div style={{ fontSize: 13, fontWeight: 800, color: BLUE }}>{Math.min(100, Math.round(todayEarnings / DAILY_GOAL * 100))}%</div></div>
+                </div>
+                <div style={{ height: 6, background: isDark ? '#29364a' : '#E4E7EC', borderRadius: 999, marginTop: 8, overflow: 'hidden' }}><div style={{ width: `${Math.min(100, todayEarnings / DAILY_GOAL * 100)}%`, height: 6, background: BLUE, borderRadius: 999 }} /></div>
+                <div style={{ fontSize: 11, color: THEME_SUB, marginTop: 6 }}>{todayEarnings >= DAILY_GOAL ? '🎉 Goal reached! Keep going!' : `R${Math.max(0, DAILY_GOAL - todayEarnings).toFixed(0)} left to reach your goal`}</div>
+              </div>
+              <button onClick={() => { if (!isOnline && bundleCredits === 0 && driverApproved) go('/driver/bundle'); else void toggleOnline() }} disabled={!isOnline && (Boolean(ratingRide) || bundleLoading || !driverApproved || bundleCredits === null || (bundleCredits > 0 && !hasGpsFix))} style={{ width: '100%', minHeight: 56, padding: 16, borderRadius: 100, background: isOnline ? '#EF4444' : BLUE, color: 'white', border: 0, fontWeight: 800, fontSize: 16, cursor: 'pointer', boxShadow: isOnline ? '0 4px 12px rgba(239,68,68,.3)' : '0 4px 12px rgba(0,102,255,.3)' }}>
                 {isOnline ? 'GO OFFLINE' : 'GO ONLINE'}
               </button>
+              <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
+                <button onClick={() => go('/driver/bundle')} style={{ flex: 1, padding: 12, borderRadius: 14, border: `1px solid ${THEME_BORDER}`, background: isDark ? '#1e293b' : '#fff', color: THEME_TEXT, fontWeight: 800, fontSize: 12, cursor: 'pointer' }}>📦 Buy Trips</button>
+                <button onClick={() => go('/driver/earnings')} style={{ flex: 1, padding: 12, borderRadius: 14, border: `1px solid ${THEME_BORDER}`, background: isDark ? '#1e293b' : '#fff', color: THEME_TEXT, fontWeight: 800, fontSize: 12, cursor: 'pointer' }}>💰 Earnings</button>
+                <button onClick={() => go('/driver/trips')} style={{ flex: 1, padding: 12, borderRadius: 14, border: `1px solid ${THEME_BORDER}`, background: isDark ? '#1e293b' : '#fff', color: THEME_TEXT, fontWeight: 800, fontSize: 12, cursor: 'pointer' }}>🚕 My Trips</button>
+              </div>
               {!hasGpsFix && (
                 <div role="status" style={{ marginTop: 10, textAlign: 'center', color: THEME_SUB, fontSize: 12 }}>
                   {gpsError || (!window.isSecureContext ? 'Location requires a secure (HTTPS) connection.' : '')}
