@@ -43,7 +43,6 @@ function getStyle(theme: 'dark' | 'light') {
 export function PassengerTomTomMap({ center, route, driverLocation, pickupLocation, accuracy, availableCars = [], theme = 'light', routeColor = '#2A5BD7', routeDashed = false, fitRoute = true, onMapMove }: { center: [number, number] | null; route?: any; driverLocation?: [number, number]; pickupLocation?: [number, number]; accuracy?: number | null; availableCars?: any[]; theme?: 'dark' | 'light'; routeColor?: string; routeDashed?: boolean; fitRoute?: boolean; onMapMove?: (coords: [number, number]) => void }) {
   const [mapFailed, setMapFailed] = useState(false)
   const [mapFallbackReason, setMapFallbackReason] = useState('')
-  const [styleVersion, setStyleVersion] = useState(0)
   const mapRef = useRef<maplibregl.Map | null>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const routeMarkersRef = useRef<maplibregl.Marker[]>([])
@@ -56,22 +55,26 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
   const onMapMoveRef = useRef(onMapMove)
   const lastDraggedCenterRef = useRef<[number, number] | null>(null)
   const routeRef = useRef(route)
+  const lastRouteKey = useRef('')
+  const lastTheme = useRef(theme)
+  const lastCenter = useRef<[number, number] | null>(null)
+  const lastGPSAt = useRef(0)
+  const lastCarsKey = useRef('')
 
   useEffect(() => { onMapMoveRef.current = onMapMove }, [onMapMove])
   useEffect(() => { routeRef.current = route }, [route])
 
+  // FIX 1: CREATE MAP ONCE - start at Polokwane if no GPS yet, never delete on GPS flip
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return
     try {
       const routeCenter = parseRouteToLngLats(routeRef.current)[0]
       const safeCenter = isValidLocation(center) ? center
         : isValidLocation(lastDraggedCenterRef.current) ? lastDraggedCenterRef.current
-          : isValidLocation(driverLocation) ? driverLocation
-            : isValidLocation(routeCenter) ? routeCenter : null
-      if (!safeCenter) {
-        setMapFallbackReason('Waiting for a valid location. The map will appear when a pickup location is available.')
-        return
-      }
+        : isValidLocation(driverLocation) ? driverLocation
+        : isValidLocation(routeCenter) ? routeCenter
+        : [29.4689, -23.9045] as [number, number] // Polokwane fallback [lng, lat]
+      lastCenter.current = safeCenter
       setMapFailed(false)
       setMapFallbackReason('')
       const map = new maplibregl.Map({
@@ -80,8 +83,8 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
         center: [safeCenter[0], safeCenter[1]], zoom: 15,
         attributionControl: false,
       })
+      lastTheme.current = theme
       map.setPadding({ top: 0, bottom: 220, left: 0, right: 0 })
-      map.jumpTo({ center: [safeCenter[0], safeCenter[1]] })
       map.on('error', () => {
         setMapFallbackReason('TomTom map tiles failed to load. Check the TomTom key and network connection.')
       })
@@ -108,32 +111,29 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
       setMapFallbackReason(e instanceof Error ? e.message : 'The TomTom map could not start on this device.')
       setMapFailed(true)
     }
-  }, [Boolean(isValidLocation(center)), Boolean(isValidLocation(driverLocation)), Boolean(isValidLocation(parseRouteToLngLats(route)[0]))])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []) // EMPTY = once only
 
-  useEffect(() => {
-    if (!mapFailed) return
-    routeMarkersRef.current.forEach(marker => marker.remove())
-    routeMarkersRef.current = []
-    carMarkersRef.current.forEach(marker => marker.remove())
-    carMarkersRef.current = []
-    driverMarkerRef.current?.remove()
-    driverMarkerRef.current = null
-    pickupMarkerRef.current?.remove()
-    pickupMarkerRef.current = null
-    if (driverAnimationRef.current !== null) cancelAnimationFrame(driverAnimationRef.current)
-    try { mapRef.current?.remove() } catch {}
-    mapRef.current = null
-  }, [mapFailed])
-
+  // FIX 2: CENTER - only jump if moved > 30m and user did NOT drag
   useEffect(() => {
     const map = mapRef.current
     if (!map || !isValidLocation(center)) return
+    if (userHasDraggedRef.current) return // user dragged = don't snap back
+    if (lastCenter.current) {
+      const dLat = (center[1] - lastCenter.current[1]) * 111000
+      const dLng = (center[0] - lastCenter.current[0]) * 98000
+      if (Math.hypot(dLat, dLng) < 30) return // <30m jitter = ignore
+    }
+    lastCenter.current = center
     map.jumpTo({ center })
   }, [center])
 
+  // FIX 3: THEME - only reload if really changed
   useEffect(() => {
     const map = mapRef.current
     if (!map) return
+    if (lastTheme.current === theme) return
+    lastTheme.current = theme
     try {
       const c = map.getCenter(); const z = map.getZoom()
       map.setStyle(getStyle(theme))
@@ -142,11 +142,12 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
         map.jumpTo({ center: [c.lng, c.lat], zoom: z })
         if (driverMarkerRef.current) driverMarkerRef.current.addTo(map)
         carMarkersRef.current.forEach(m => m.addTo(map))
-        setStyleVersion(version => version + 1)
+        lastRouteKey.current = '' // force route redraw after style reload
       })
     } catch {}
   }, [theme])
 
+  // FIX 4: DRIVER GPS - throttle 1s + ignore <5m
   useEffect(() => {
     const map = mapRef.current
     if (!map) return
@@ -157,6 +158,14 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
       if (driverAnimationRef.current !== null) cancelAnimationFrame(driverAnimationRef.current)
       return
     }
+    const now = Date.now()
+    if (now - lastGPSAt.current < 1000 && driverMarkerRef.current) return
+    if (driverPositionRef.current) {
+      const dLat = (driverLocation[1] - driverPositionRef.current[1]) * 111000
+      const dLng = (driverLocation[0] - driverPositionRef.current[0]) * 98000
+      if (Math.hypot(dLat, dLng) < 5) return
+    }
+    lastGPSAt.current = now
     try {
       const target: [number, number] = [driverLocation[0], driverLocation[1]]
       if (!driverMarkerRef.current) {
@@ -168,8 +177,8 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
       if (driverAnimationRef.current !== null) cancelAnimationFrame(driverAnimationRef.current)
       const start = driverPositionRef.current || target
       const startTime = performance.now()
-      const animate = (now: number) => {
-        const progress = Math.min((now - startTime) / 2800, 1)
+      const animate = (now2: number) => {
+        const progress = Math.min((now2 - startTime) / 1000, 1)
         const eased = 1 - Math.pow(1 - progress, 3)
         const position: [number, number] = [
           start[0] + (target[0] - start[0]) * eased,
@@ -201,8 +210,12 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
     }
   }, [pickupLocation])
 
+  // FIX 5: CARS - only rebuild if cars actually changed
   useEffect(() => {
     const map = mapRef.current; if (!map) return
+    const key = JSON.stringify((availableCars || []).map((c: any) => `${c.id || ''}:${c.lng || c.current_lng}:${c.lat || c.current_lat}`).sort())
+    if (key === lastCarsKey.current) return
+    lastCarsKey.current = key
     try {
       carMarkersRef.current.forEach(m => m.remove()); carMarkersRef.current = []
       availableCars.forEach((car: any) => {
@@ -214,9 +227,23 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
     } catch {}
   }, [availableCars])
 
+  // FIX 6: ROUTE - only redraw + fitBounds when route actually changes, fit only once per new route
   useEffect(() => {
     const map = mapRef.current; if (!map) return
     const routeId = 'passenger-route'; const outlineId = 'passenger-route-outline'
+    const coordsKey = route ? JSON.stringify(parseRouteToLngLats(route).slice(0, 2)) + '|' + JSON.stringify(parseRouteToLngLats(route).slice(-2)) : 'none'
+    const isNewRoute = coordsKey !== lastRouteKey.current
+    if (!isNewRoute && route) {
+      // Same route, just update color if needed - don't fitBounds again
+      try {
+        if (map.getLayer(routeId)) {
+          map.setPaintProperty(routeId, 'line-color', routeColor)
+          map.setPaintProperty(routeId, 'line-dasharray', routeDashed ? [2, 1.5] : null)
+        }
+      } catch {}
+      return
+    }
+    lastRouteKey.current = coordsKey
     const draw = () => {
       try {
         if (!route) {
@@ -242,7 +269,6 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
           map.addLayer({ id: outlineId, type: 'line', source: outlineId, layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': 'white', 'line-width': 10 } })
           map.addLayer({ id: routeId, type: 'line', source: routeId, layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': routeColor, 'line-width': 6, ...(routeDashed ? { 'line-dasharray': [2, 1.5] } : {}) } })
         }
-
         if (routeDashed) {
           routeMarkersRef.current.forEach(marker => marker.remove())
           routeMarkersRef.current = []
@@ -254,8 +280,7 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
           routeMarkersRef.current[0].setLngLat(coords[0])
           routeMarkersRef.current[1].setLngLat(coords[coords.length - 1])
         }
-
-        if (fitRoute && !routeDashed) {
+        if (fitRoute && !routeDashed && isNewRoute) {
           const bounds = new maplibregl.LngLatBounds()
           coords.forEach(coordinate => bounds.extend(coordinate))
           map.fitBounds(bounds, { padding: { top: 80, bottom: 280, left: 40, right: 40 } })
@@ -263,7 +288,7 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
       } catch {}
     }
     try { if (map.isStyleLoaded()) draw(); else map.once('load', draw) } catch {}
-  }, [route, routeColor, routeDashed, styleVersion])
+  }, [route, routeColor, routeDashed, fitRoute])
 
   const isDark = theme === 'dark'
 

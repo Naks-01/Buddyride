@@ -27,6 +27,49 @@ function isWebGLAvailable() {
   } catch { return false }
 }
 
+// FIX 1: Real turn arrow from instruction / maneuver, not always ↑
+function getTurnArrow(step: any): string {
+  const t = `${step?.maneuver?.maneuver || ''} ${step?.maneuver?.instruction || ''} ${step?.instruction || ''}`.toLowerCase()
+  if (t.includes('u-turn') || t.includes('uturn') || t.includes('make a u')) return '↩'
+  if (t.includes('sharp left') || t.includes('turn sharp left')) return '↰'
+  if (t.includes('sharp right') || t.includes('turn sharp right')) return '↱'
+  if (t.includes('slight left') || t.includes('keep left') || t.includes('bear left')) return '↖'
+  if (t.includes('slight right') || t.includes('keep right') || t.includes('bear right')) return '↗'
+  if (t.includes('left')) return '←'
+  if (t.includes('right')) return '→'
+  if (t.includes('roundabout') || t.includes('circle')) return '↻'
+  if (t.includes('arrive') || t.includes('destination') || t.includes('finish')) return '🏁'
+  return '↑'
+}
+
+// FIX 2: Snap car onto blue line + road heading
+function snapToRoute(pos: [number, number], coords: [number, number][]): { snapped: [number, number], heading: number } {
+  if (!coords || coords.length < 2) return { snapped: pos, heading: 0 }
+  let best: [number, number] = coords[0]
+  let bestDist = Infinity
+  let bestIdx = 0
+  for (let i = 0; i < coords.length - 1; i++) {
+    const a = coords[i]; const b = coords[i + 1]
+    const dx = b[0] - a[0]; const dy = b[1] - a[1]
+    const len2 = dx * dx + dy * dy || 1
+    let t = ((pos[0] - a[0]) * dx + (pos[1] - a[1]) * dy) / len2
+    t = Math.max(0, Math.min(1, t))
+    const p: [number, number] = [a[0] + dx * t, a[1] + dy * t]
+    const d = Math.hypot(p[0] - pos[0], p[1] - pos[1])
+    if (d < bestDist) { bestDist = d; best = p; bestIdx = i }
+  }
+  const a = coords[bestIdx]; const b = coords[Math.min(bestIdx + 1, coords.length - 1)]
+  const heading = (Math.atan2(b[0] - a[0], b[1] - a[1]) * 180 / Math.PI + 360) % 360
+  return { snapped: best, heading }
+}
+
+function formatTurnDistance(m: number): string {
+  if (!Number.isFinite(m) || m <= 0) return ''
+  if (m < 100) return `In ${Math.round(m / 10) * 10}m`
+  if (m < 1000) return `In ${Math.round(m / 50) * 50}m`
+  return `In ${(m / 1000).toFixed(1)}km`
+}
+
 export function DriverNavigationView({ rideId, profile, onBack }: { rideId: string; profile: Profile; onBack: () => void }) {
   const mapContainerRef = useRef<HTMLDivElement>(null)
   const mapRef = useRef<any>(null)
@@ -39,6 +82,7 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
   const userHasInteractedRef = useRef(false)
   const routeDataRef = useRef<RouteData | null>(null)
   const lastSpokenRef = useRef('')
+  const lastVoiceAtRef = useRef(0)
 
   const [effectiveId, setEffectiveId] = useState(profile.id)
   useEffect(() => { supabase.auth.getUser().then(({ data }) => { if (data.user?.id) setEffectiveId(data.user.id) }) }, [profile.id])
@@ -134,14 +178,13 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
     void refresh(true)
     const interval = window.setInterval(() => void refresh(), 15000)
     const offRouteCheck = window.setInterval(() => {
-      // FIX: Use ref, not stale closure - was checking old route
       const current = routeDataRef.current
       if (!current?.geometry?.coordinates || !latestLocationRef.current) return
       const coords = current.geometry.coordinates as [number, number][]
       const [lng, lat] = latestLocationRef.current
       let minDist = Infinity
-      for (const [rlng, rlat] of coords.slice(0, 30)) { const d = Math.hypot(rlng - lng, rlat - lat); if (d < minDist) minDist = d }
-      if (minDist > 0.0008) void refresh(true)
+      for (const [rlng, rlat] of coords.slice(0, 200)) { const d = distanceMeters([lng, lat], [rlng, rlat]); if (d < minDist) minDist = d }
+      if (minDist > 50) void refresh(true)
     }, 5000)
     return () => { active = false; window.clearInterval(interval); window.clearInterval(offRouteCheck) }
   }, [ride?.id, ride?.status, targetLng, targetLat, hasLocation])
@@ -166,36 +209,66 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
     if (map.getSource('driver-route')) (map.getSource('driver-route') as any).setData({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: coords } })
     else { map.addSource('driver-route', { type: 'geojson', data: { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: coords } } }); map.addLayer({ id: 'driver-route-shadow', type: 'line', source: 'driver-route', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': '#000', 'line-width': 12, 'line-opacity': 0.25 } }); map.addLayer({ id: 'driver-route-line', type: 'line', source: 'driver-route', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': BLUE, 'line-width': 7, 'line-opacity': 0.95 } }) }
   }, [mapReady, routeData])
+
+  // FIX 3: Car snapped to blue line, heading from road
   useEffect(() => {
     const map = mapRef.current; if (!mapReady || !map || !location) return
-    if (!markerRef.current) { const el = document.createElement('div'); el.innerHTML = `<div style="width:48px;height:48px;background:white;border-radius:50%;box-shadow:0 6px 20px rgba(0,0,0,0.35);display:grid;place-items:center;transform:rotate(${bearing}deg)"><div style="width:32px;height:32px;background:#111;border-radius:9px;display:grid;place-items:center;color:white;font-size:18px">🚗</div></div>`; markerRef.current = new tt.Marker({ element: el }).setLngLat(location).addTo(map) }
-    markerRef.current.setLngLat(location)
-    try { const inner = markerRef.current.getElement()?.firstChild as HTMLElement | null; if (inner) inner.style.transform = `rotate(${bearing}deg)` } catch {}
-    if (followDriver && !userHasInteractedRef.current) { try { map.easeTo({ center: location, bearing: bearing, pitch: threeDimensional ? 60 : 0, duration: 600, easing: (t: number) => t }) } catch { map.setCenter(location) } }
-  }, [bearing, followDriver, location, mapReady, threeDimensional])
+    const coords = (routeData?.geometry?.coordinates || []) as [number, number][]
+    const { snapped, heading } = snapToRoute(location, coords)
+    const offRoute = coords.length > 1 ? distanceMeters(location, snapped) > 40 : true
+    const displayPos = offRoute ? location : snapped
+    const displayBearing = offRoute ? bearing : heading
+    if (!markerRef.current) { const el = document.createElement('div'); el.innerHTML = `<div style="width:48px;height:48px;background:white;border-radius:50%;box-shadow:0 6px 20px rgba(0,0,0,0.35);display:grid;place-items:center;transform:rotate(${displayBearing}deg)"><div style="width:32px;height:32px;background:#111;border-radius:9px;display:grid;place-items:center;color:white;font-size:18px">🚗</div></div>`; markerRef.current = new tt.Marker({ element: el }).setLngLat(displayPos).addTo(map) }
+    markerRef.current.setLngLat(displayPos)
+    try { const inner = markerRef.current.getElement()?.firstChild as HTMLElement | null; if (inner) inner.style.transform = `rotate(${displayBearing}deg)` } catch {}
+    if (followDriver && !userHasInteractedRef.current) { try { map.easeTo({ center: displayPos, bearing: displayBearing, pitch: threeDimensional ? 60 : 0, duration: 600, easing: (t: number) => t }) } catch { map.setCenter(displayPos) } }
+  }, [bearing, followDriver, location, mapReady, threeDimensional, routeData])
+
   useEffect(() => {
     const map = mapRef.current; if (!mapReady || !map || !target) return
     const bg = isOnPickupLeg ? BLUE : '#dc2626'; const emoji = isOnPickupLeg ? '📍' : '🏁'
     if (!destMarkerRef.current) { const el = document.createElement('div'); el.innerHTML = `<div style="width:40px;height:40px;border-radius:50% 50% 50% 0;transform:rotate(-45deg);background:${bg};border:3px solid #fff;display:grid;place-items:center;box-shadow:0 4px 16px rgba(0,0,0,0.35)"><span style="transform:rotate(45deg);font-size:20px">${emoji}</span></div>`; destMarkerRef.current = new tt.Marker({ element: el }).setLngLat(target).addTo(map) }
     else { destMarkerRef.current.setLngLat(target); try { destMarkerRef.current.getElement().innerHTML = `<div style="width:40px;height:40px;border-radius:50% 50% 50% 0;transform:rotate(-45deg);background:${bg};border:3px solid #fff;display:grid;place-items:center;box-shadow:0 4px 16px rgba(0,0,0,0.35)"><span style="transform:rotate(45deg);font-size:20px">${emoji}</span></div>` } catch {} }
   }, [mapReady, targetLng, targetLat, isOnPickupLeg])
+
+  // FIX 4: Advance step with real metres, not degree math. Also handle passed turn.
   useEffect(() => {
     if (!location || !routeData?.steps?.length) return
-    const steps = routeData.steps as any[]; let best = activeStepIndex
-    for (let i = activeStepIndex; i < steps.length; i++) { const loc = steps[i]?.maneuver?.location as [number, number] | undefined; if (!loc) continue; const dist = Math.hypot(loc[0] - location[0], loc[1] - location[1]); if (dist < 0.0009) best = Math.min(i + 1, steps.length - 1) }
+    const steps = routeData.steps as any[]
+    let best = activeStepIndex
+    for (let i = activeStepIndex; i < steps.length; i++) {
+      const loc = steps[i]?.maneuver?.location as [number, number] | undefined
+      if (!loc) continue
+      const dist = distanceMeters(location, loc)
+      if (dist < 40) best = Math.min(i + 1, steps.length - 1)
+      else break
+    }
     if (best !== activeStepIndex) setActiveStepIndex(best)
   }, [location, routeData])
 
   const steps = (routeData?.steps || []) as any[]
   const currentStep = steps[Math.min(activeStepIndex, Math.max(steps.length - 1, 0))]
-  const instruction = currentStep?.maneuver?.instruction || 'Continue to destination'
+  const instruction = currentStep?.maneuver?.instruction || currentStep?.instruction || 'Continue to destination'
+  const turnArrow = getTurnArrow(currentStep)
+  // FIX 5: Distance TO THIS TURN, not just total distance
+  const turnLoc = currentStep?.maneuver?.location as [number, number] | undefined
+  const distanceToTurn = location && turnLoc ? distanceMeters(location, turnLoc) : null
+  const distanceLabel = distanceToTurn != null ? formatTurnDistance(distanceToTurn) : ''
+
+  // FIX 6: Voice says "In 250 metres, turn left" + repeats at 100m, not just once
   useEffect(() => {
     if (!voiceOn || !instruction || !mapReady) return
-    // FIX: Don't repeat same instruction - was speaking on every render
-    if (lastSpokenRef.current === instruction) return
-    lastSpokenRef.current = instruction
-    try { window.speechSynthesis?.cancel(); const u = new SpeechSynthesisUtterance(instruction); u.rate = 1.05; u.volume = 0.9; window.speechSynthesis?.speak(u) } catch {}
-  }, [instruction, activeStepIndex, voiceOn, mapReady])
+    const now = Date.now()
+    const spoken = `${instruction}|${distanceLabel}`
+    const shouldRepeat = distanceToTurn != null && distanceToTurn < 120 && now - lastVoiceAtRef.current > 15000
+    if (lastSpokenRef.current === spoken && !shouldRepeat) return
+    lastSpokenRef.current = spoken; lastVoiceAtRef.current = now
+    try {
+      window.speechSynthesis?.cancel()
+      const text = distanceLabel ? `${distanceLabel}, ${instruction}` : instruction
+      const u = new SpeechSynthesisUtterance(text); u.rate = 1.05; u.volume = 0.9; window.speechSynthesis?.speak(u)
+    } catch {}
+  }, [instruction, distanceLabel, activeStepIndex, voiceOn, mapReady])
 
   async function updateRideStatus(status: 'arrived' | 'in_progress') {
     if (!ride) return
@@ -204,7 +277,6 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
       const current = String(ride.status).toLowerCase()
       if (status === 'arrived' && !['accepted', 'driver_assigned', 'driver_arriving', 'arrived', 'driver_arrived'].includes(current)) throw new Error(`Cannot mark arrived from ${current}`)
       if (status === 'in_progress' && !isArrivedStatus(current)) throw new Error(`Cannot start trip from ${current}`)
-      // FIX: Check GPS distance - was allowing arrived from anywhere
       if (status === 'arrived') {
         if (!location || !target) throw new Error('Waiting for your GPS location before confirming arrival.')
         const distance = distanceMeters(location, target)
@@ -227,17 +299,9 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
       if (authError) throw authError
       if (!user) throw new Error('Your session has expired. Please log in again.')
       const { data, error } = await supabase.from('rides')
-        .update({
-          status: 'cancelled',
-          cancelled_by: 'driver',
-          cancelled_at: new Date().toISOString(),
-          cancelled_reason: reason,
-          cancellation_fee: 0,
-        })
-        .eq('id', ride.id)
-        .eq('driver_id', user.id)
-        .select('id,status,cancelled_by,cancelled_at,cancelled_reason,cancellation_fee')
-        .maybeSingle()
+        .update({ status: 'cancelled', cancelled_by: 'driver', cancelled_at: new Date().toISOString(), cancelled_reason: reason, cancellation_fee: 0 })
+        .eq('id', ride.id).eq('driver_id', user.id)
+        .select('id,status,cancelled_by,cancelled_at,cancelled_reason,cancellation_fee').maybeSingle()
       if (error) throw error
       if (!data || data.status !== 'cancelled') throw new Error('Ride could not be cancelled. It may already be finished or you may not have permission.')
       setShowCancelReasonSheet(false)
@@ -267,8 +331,11 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
       <button onClick={onBack} style={{ position: 'absolute', top: 'calc(env(safe-area-inset-top) + 14px)', left: 14, zIndex: 5, minWidth: 46, minHeight: 46, border: 0, borderRadius: 14, background: '#111827', color: 'white', fontSize: 18, fontWeight: 700 }}>←</button>
       <button onClick={() => void sendSos()} style={{ position: 'absolute', top: 'calc(env(safe-area-inset-top) + 14px)', right: 14, zIndex: 5, minWidth: 46, minHeight: 46, border: 0, borderRadius: 14, background: '#dc2626', color: 'white', fontSize: 18, fontWeight: 800 }}>SOS</button>
       <section style={{ position: 'absolute', top: 'calc(env(safe-area-inset-top) + 12px)', left: 68, right: 68, zIndex: 4, minHeight: 78, borderRadius: 16, background: BLUE, color: 'white', display: 'flex', alignItems: 'center', gap: 14, padding: '12px 16px', boxShadow: '0 8px 24px #0005' }}>
-        <div style={{ width: 42, height: 42, flex: 'none', borderRadius: 12, background: 'rgba(255,255,255,0.2)', display: 'grid', placeItems: 'center', color: 'white', fontSize: 26 }}>↑</div>
-        <div style={{ minWidth: 0 }}><div style={{ fontSize: 16, fontWeight: 800, lineHeight: 1.25 }}>{instruction}</div><div style={{ color: '#DCE9FF', fontSize: 13, marginTop: 5 }}>{etaSeconds !== null ? `${Math.floor(etaSeconds / 60)}:${String(etaSeconds % 60).padStart(2, '0')} to ${isOnPickupLeg ? 'pickup' : 'dropoff'}` : 'Finding route'} • {routeData ? `${routeData.distanceKm.toFixed(1)}km` : ''}</div></div>
+        <div style={{ width: 42, height: 42, flex: 'none', borderRadius: 12, background: 'rgba(255,255,255,0.2)', display: 'grid', placeItems: 'center', color: 'white', fontSize: 26 }}>{turnArrow}</div>
+        <div style={{ minWidth: 0 }}>
+          <div style={{ fontSize: 16, fontWeight: 800, lineHeight: 1.25 }}>{distanceLabel ? `${distanceLabel} — ` : ''}{instruction}</div>
+          <div style={{ color: '#DCE9FF', fontSize: 13, marginTop: 5 }}>{etaSeconds !== null ? `${Math.floor(etaSeconds / 60)}:${String(etaSeconds % 60).padStart(2, '0')} to ${isOnPickupLeg ? 'pickup' : 'dropoff'}` : 'Finding route'} • {routeData ? `${routeData.distanceKm.toFixed(1)}km` : ''}</div>
+        </div>
       </section>
       <div style={{ position: 'absolute', right: 14, bottom: 'calc(42dvh + 24px)', zIndex: 4, display: 'grid', gap: 10 }}>
         <button onClick={() => { userHasInteractedRef.current = false; setFollowDriver(true); if (location && mapRef.current) { try { mapRef.current.easeTo({ center: location, bearing, pitch: threeDimensional ? 60 : 0, duration: 400 }) } catch { mapRef.current.setCenter(location) } } }} style={{ width: 48, height: 48, border: 0, borderRadius: 16, background: followDriver ? BLUE : 'white', boxShadow: '0 3px 14px #0003', fontWeight: 800, color: followDriver ? 'white' : BLUE }}>◎</button>
@@ -294,12 +361,7 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
         {rideStatus === 'in_progress' && <div style={{ marginTop: 16, textAlign: 'center', color: '#6b7280' }}>Drive to destination - Complete in DriverHome</div>}
       </section>
       {(rideError || locationError || routeError || mapError) && <div style={{ position: 'absolute', zIndex: 6, left: 12, right: 12, top: 'calc(env(safe-area-inset-top) + 102px)', padding: '10px 12px', borderRadius: 12, background: '#fee2e2', color: '#991b1b', fontSize: 13 }}>{[rideError, locationError, routeError, mapError].filter(Boolean).join(' · ')}</div>}
-      <DriverCancelReasonSheet
-        open={showCancelReasonSheet}
-        busy={actionBusy}
-        onClose={() => setShowCancelReasonSheet(false)}
-        onSelect={reason => void cancelTrip(reason)}
-      />
+      <DriverCancelReasonSheet open={showCancelReasonSheet} busy={actionBusy} onClose={() => setShowCancelReasonSheet(false)} onSelect={reason => void cancelTrip(reason)} />
     </main>
   )
 }

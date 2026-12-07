@@ -1,4 +1,4 @@
-// src/lib/tomtom.ts - FINAL - GPS 9 Marmer Street - No Ward 20 - No Municipality
+// src/lib/tomtom.ts - FINAL - ANTI-SPIKE - GPS 9 Marmer Street - No Ward 20 - No Municipality
 import { OpenLocationCode } from 'open-location-code'
 const KEY = import.meta.env.VITE_TOMTOM_API_KEY as string
 const olc = new OpenLocationCode()
@@ -16,55 +16,125 @@ export function decodePlusCode(code:string){
 function isKeyOk(){return !(!KEY||KEY==='undefined'||KEY.length<10)}
 const reverseCache=new Map<string,string>()
 const searchCache=new Map<string,any[]>()
+const routeCache=new Map<string,any>()
+const nearestCache=new Map<string,string|null>()
 
+// ===== ANTI-SPIKE PROTECTION =====
+// 1 trip = ~5 search + 1 reverse + 1 route. This stops a bug / loop from burning quota like Google.
+const DAILY_LIMITS = { search: 800, reverse: 300, route: 300 }
+
+// FIX: counts survive reload - old code reset to 0 on every refresh, so limit never worked
+function loadCounts(){
+  try{
+    const raw = localStorage.getItem('tomtom_counts')
+    if(!raw) return { search: 0, reverse: 0, route: 0, day: new Date().toDateString() }
+    const p = JSON.parse(raw)
+    if(p.day !== new Date().toDateString()) return { search: 0, reverse: 0, route: 0, day: new Date().toDateString() }
+    return p
+  }catch{ return { search: 0, reverse: 0, route: 0, day: new Date().toDateString() } }
+}
+const counts = loadCounts()
+function saveCounts(){ try{ localStorage.setItem('tomtom_counts', JSON.stringify(counts)) }catch{} }
+function canCall(kind: 'search'|'reverse'|'route'): boolean {
+  const today = new Date().toDateString()
+  if (counts.day !== today) { counts.day = today; counts.search = 0; counts.reverse = 0; counts.route = 0 }
+  if (counts[kind] >= DAILY_LIMITS[kind]) return false
+  counts[kind]++
+  saveCounts()
+  return true
+}
+// Throttle: max 1 TomTom call per 600ms per kind - was 300ms, typing still spammed
+let lastSearchAt = 0
+let lastReverseAt = 0
+let lastRouteAt = 0
+async function throttle(kind: 'search'|'reverse'|'route') {
+  const now = Date.now()
+  const last = kind === 'search' ? lastSearchAt : kind === 'reverse' ? lastReverseAt : lastRouteAt
+  const wait = 600 - (now - last)
+  if (wait > 0) await new Promise(r => setTimeout(r, wait))
+  if (kind === 'search') lastSearchAt = Date.now()
+  else if (kind === 'reverse') lastReverseAt = Date.now()
+  else lastRouteAt = Date.now()
+}
+// Prevent duplicate in-flight calls for same query
+const inflight = new Map<string, Promise<any>>()
+
+// FIX 1: getNearestNumber was a HIDDEN 2nd bill - now cached + counted + throttled
 async function getNearestNumber(coords:[number,number],street:string):Promise<string|null>{
   try{
     if(!street||!isKeyOk()) return null
-    const r=await fetch(`https://api.tomtom.com/search/2/fuzzySearch/${encodeURIComponent(street)}.json?key=${KEY}&countrySet=ZA&lat=${coords[1]}&lon=${coords[0]}&radius=300&limit=15&idxSet=Addr`)
-    if(!r.ok) return null
+    const lng = coords[0]
+    const lat = coords[1]
+    if(!Number.isFinite(lat) || !Number.isFinite(lng)) return null
+    const ck = `${street.toLowerCase()}|${lng.toFixed(4)},${lat.toFixed(4)}`
+    if(nearestCache.has(ck)) return nearestCache.get(ck)!
+    if(!canCall('search')) return null
+    await throttle('search')
+    const r=await fetch(`https://api.tomtom.com/search/2/fuzzySearch/${encodeURIComponent(street)}.json?key=${KEY}&countrySet=ZA&lat=${lat}&lon=${lng}&radius=300&limit=15&idxSet=Addr`)
+    if(!r.ok){ nearestCache.set(ck,null); return null }
     const data=await r.json()
     let best=null,bd=Infinity
     for(const x of data.results||[]){
       const n=x.address?.streetNumber
       if(!n) continue
-      const d=Math.hypot(x.position.lat-coords[1],x.position.lon-coords[0])
+      const d=Math.hypot(x.position.lat-lat,x.position.lon-lng)
       if(d<bd){bd=d;best=n}
     }
-    return bd<0.0015?best:null
+    const out = bd<0.0015?best:null
+    nearestCache.set(ck,out)
+    // Keep cache small
+    if(nearestCache.size>200){ const k=nearestCache.keys().next().value; if(k) nearestCache.delete(k) }
+    return out
   }catch{return null}
 }
 
 export async function reverseTomTom(coords:[number,number]):Promise<string>{
-  const plus=getPlusCodeFromCoords(coords[1],coords[0])
-  const key=`${coords[0].toFixed(5)},${coords[1].toFixed(5)}`
+  const lng = coords?.[0]
+  const lat = coords?.[1]
+
+  if(!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) {
+    const safeLat = Number.isFinite(lat) && lat !== 0 ? lat : -23.9045
+    const safeLng = Number.isFinite(lng) && lng !== 0 ? lng : 29.4689
+    return getPlusCodeFromCoords(safeLat, safeLng)
+  }
+  if(lat < -35 || lat > -22 || lng < 16 || lng > 33) {
+    return getPlusCodeFromCoords(lat, lng)
+  }
+
+  const plus=getPlusCodeFromCoords(lat,lng)
+  const key=`${lng.toFixed(5)},${lat.toFixed(5)}`
   if(reverseCache.has(key)) return reverseCache.get(key)!
-  if(isKeyOk()){
-    try{
-      const res=await fetch(`https://api.tomtom.com/search/2/reverseGeocode/${coords[1]},${coords[0]}.json?key=${KEY}&entityType=Address`)
-      if(res.ok){
-        const a=(await res.json()).addresses?.[0]?.address
-        if(a){
-          const street=a.streetName||a.street||''
-          let num=a.streetNumber||''
-          if(street&&!num){
-            const near=await getNearestNumber(coords,street)
-            if(near) num=near
-          }
-          if(street){
-            const out=num?`${num} ${street}`:street
-            reverseCache.set(key,out)
-            return out
-          }
+  if(!isKeyOk()) { reverseCache.set(key,plus); return plus }
+  if(!canCall('reverse')) { reverseCache.set(key,plus); return plus }
+
+  try{
+    await throttle('reverse')
+    const res=await fetch(`https://api.tomtom.com/search/2/reverseGeocode/${lat},${lng}.json?key=${KEY}&entityType=Address`)
+    if(res.ok){
+      const a=(await res.json()).addresses?.[0]?.address
+      if(a){
+        const street=a.streetName||a.street||''
+        let num=a.streetNumber||''
+        if(street&&!num){
+          const near=await getNearestNumber(coords,street)
+          if(near) num=near
+        }
+        if(street){
+          const out=num?`${num} ${street}`:street
+          reverseCache.set(key,out)
+          return out
         }
       }
-    }catch{}
-  }
+    }
+  }catch{}
   reverseCache.set(key,plus)
   return plus
 }
 
+// FIX 2: Abort old search when user keeps typing - old code let every keystroke finish
+let lastSearchController: AbortController | null = null
 export async function geocodeTomTom(q:string,bias?:[number,number]){
-  if(!q||q.trim().length<2) return[]
+  if(!q||q.trim().length<3) return[]
   const qq=q.trim()
   const ck=qq.toLowerCase()
   if(searchCache.has(ck)) return searchCache.get(ck)!
@@ -73,25 +143,63 @@ export async function geocodeTomTom(q:string,bias?:[number,number]){
     const o=[{id:`plus_${plus.code}`,center:[plus.lng,plus.lat] as any,text:`📍 ${plus.code}`,place_name:`${plus.code}`,geometry:{coordinates:[plus.lng,plus.lat]}}]
     searchCache.set(ck,o);return o
   }
-  let res:any[]=[]
-  if(isKeyOk()){
+  if(!isKeyOk()) return[]
+  if(!canCall('search')) return[]
+
+  if(inflight.has(ck)) return inflight.get(ck)!
+
+  // Cancel previous in-flight search - typing "Seshego" now = 1 call, not 7
+  try{ lastSearchController?.abort() }catch{}
+  const controller = new AbortController()
+  lastSearchController = controller
+
+  const p = (async () => {
     try{
+      await throttle('search')
+      if(controller.signal.aborted) return []
       const locationBias=bias&&bias.every(value=>Number.isFinite(value))?`&lat=${bias[1]}&lon=${bias[0]}&radius=50000`:''
-      const r=await fetch(`https://api.tomtom.com/search/2/fuzzySearch/${encodeURIComponent(qq)}.json?key=${KEY}&countrySet=ZA${locationBias}&limit=10&idxSet=POI,Addr,Geo`)
-      if(r.ok){const d=await r.json();res=(d.results||[]).map((x:any)=>({id:`tomtom_${x.id}`,center:[x.position.lon,x.position.lat] as any,text:x.poi?.name||x.address.freeformAddress.split(',')[0],place_name:x.poi?.name?`${x.poi.name}, ${x.address.freeformAddress}`:x.address.freeformAddress,geometry:{coordinates:[x.position.lon,x.position.lat]}}))}
-    }catch{}
-  }
-  searchCache.set(ck,res.slice(0,10))
-  return res.slice(0,10)
+      const r=await fetch(`https://api.tomtom.com/search/2/fuzzySearch/${encodeURIComponent(qq)}.json?key=${KEY}&countrySet=ZA${locationBias}&limit=10&idxSet=POI,Addr,Geo`, { signal: controller.signal })
+      if(r.ok){
+        const d=await r.json()
+        const res=(d.results||[]).map((x:any)=>({id:`tomtom_${x.id}`,center:[x.position.lon,x.position.lat] as any,text:x.poi?.name||x.address.freeformAddress.split(',')[0],place_name:x.poi?.name?`${x.poi.name}, ${x.address.freeformAddress}`:x.address.freeformAddress,geometry:{coordinates:[x.position.lon,x.position.lat]}}))
+        searchCache.set(ck,res.slice(0,10))
+        if(searchCache.size>200){ const k=searchCache.keys().next().value; if(k) searchCache.delete(k) }
+        return res.slice(0,10)
+      }
+    }catch(e:any){
+      if(e?.name==='AbortError') return []
+    }
+    searchCache.set(ck,[])
+    return []
+  })()
+
+  inflight.set(ck, p)
+  p.finally(() => inflight.delete(ck))
+  return p
 }
 
+// FIX 3: Route cache - same pickup->dropoff = 0 extra calls, was billed every re-render
 export async function getTomTomRoute(from:[number,number],to:[number,number]){
   if(!isKeyOk()) throw new Error('TomTom key missing')
-  const url=`https://api.tomtom.com/routing/1/calculateRoute/${from[1]},${from[0]}:${to[1]},${to[0]}/json?key=${KEY}&routeType=fastest&traffic=true`
-  const r=await fetch(url);if(!r.ok) throw new Error('route failed')
-  const data=await r.json();const route=data.routes?.[0];if(!route) throw new Error('no route')
-  const pts=route.legs?.[0]?.points?.map((p:any)=>[p.longitude,p.latitude])||[]
-  return{geometry:{type:'LineString',coordinates:pts},distance:route.summary.lengthInMeters,distanceKm:route.summary.lengthInMeters/1000,duration:route.summary.travelTimeInSeconds,durationMin:route.summary.travelTimeInSeconds/60,legs:[],steps:[],route}
+  const routeKey = `${from[0].toFixed(4)},${from[1].toFixed(4)}>${to[0].toFixed(4)},${to[1].toFixed(4)}`
+  if(routeCache.has(routeKey)) return routeCache.get(routeKey)!
+  if(inflight.has('route_'+routeKey)) return inflight.get('route_'+routeKey)!
+  if(!canCall('route')) throw new Error('Daily route limit reached')
+
+  const p = (async () => {
+    await throttle('route')
+    const url=`https://api.tomtom.com/routing/1/calculateRoute/${from[1]},${from[0]}:${to[1]},${to[0]}/json?key=${KEY}&routeType=fastest&traffic=true`
+    const r=await fetch(url);if(!r.ok) throw new Error('route failed')
+    const data=await r.json();const route=data.routes?.[0];if(!route) throw new Error('no route')
+    const pts=route.legs?.[0]?.points?.map((p:any)=>[p.longitude,p.latitude])||[]
+    const out={geometry:{type:'LineString',coordinates:pts},distance:route.summary.lengthInMeters,distanceKm:route.summary.lengthInMeters/1000,duration:route.summary.travelTimeInSeconds,durationMin:route.summary.travelTimeInSeconds/60,legs:[],steps:[],route}
+    routeCache.set(routeKey,out)
+    if(routeCache.size>100){ const k=routeCache.keys().next().value; if(k) routeCache.delete(k) }
+    return out
+  })()
+  inflight.set('route_'+routeKey, p)
+  p.finally(()=> inflight.delete('route_'+routeKey))
+  return p
 }
 export const reverseGeocode=reverseTomTom
 export const searchTomTom=geocodeTomTom
