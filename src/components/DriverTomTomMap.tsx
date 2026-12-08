@@ -32,9 +32,21 @@ function isValidLocation(location?: [number, number] | null): location is [numbe
     && location[0] !== 0 && location[1] !== 0)
 }
 
+// FIX: parseRouteCoordinates only understands encoded polyline strings.
+// DriverHome passes a Feature { type:'Feature', geometry:{ coordinates } }.
+// Old code returned [] for Features -> "no coords" -> no line, silently.
+// This handles Feature, geometry object, plain array, AND encoded string.
+function extractCoords(route: any): [number, number][] {
+  if (!route) return []
+  if (route.type === 'Feature' && route.geometry?.coordinates?.length) return route.geometry.coordinates as [number, number][]
+  if (route.geometry?.coordinates?.length) return route.geometry.coordinates as [number, number][]
+  if (Array.isArray(route) && Array.isArray(route[0])) return route as [number, number][]
+  try { return parseRouteCoordinates(route) } catch { return [] }
+}
+
 function getRouteKey(route: any): string {
   if (!route) return 'none'
-  const coords = parseRouteCoordinates(route)
+  const coords = extractCoords(route)
   if (!coords.length) return 'empty'
   const first = coords[0]
   const last = coords[coords.length - 1]
@@ -112,7 +124,7 @@ function drawRoute(map: maplibregl.Map, route: any, isDark: boolean, routeColor:
     } catch (e) { console.warn('[DriverMap] remove route failed', e) }
   }
   if (!route) { remove(); return true }
-  const coords = parseRouteCoordinates(route)
+  const coords = extractCoords(route)
   if (coords.length < 2) {
     console.warn('[DriverMap] drawRoute: no coords', { routeKey: getRouteKey(route), route })
     remove(); return true
@@ -160,7 +172,6 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
   const lastGPSAt = useRef(0)
   const isDark = theme === 'dark'
   const bottomOffsetRef = useRef(bottomOffset)
-  // FIX: pending draw - if map not ready, retry when it is
   const pendingDrawRef = useRef(false)
 
   useEffect(() => { followRef.current = followDriver }, [followDriver])
@@ -169,7 +180,7 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
 
   useEffect(() => {
     routeRef.current = route
-    routeCoordsRef.current = parseRouteCoordinates(route)
+    routeCoordsRef.current = extractCoords(route)
   }, [route])
 
   function getPadding() {
@@ -204,7 +215,6 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
       lastTheme.current = theme
       map.setPadding(getPadding())
       map.on('movestart', (e: any) => { if (e.originalEvent) onMapMoveRef.current?.() })
-      // FIX: draw on load AND on style.load (style reload wipes layers) AND retry pending
       const onLoad = () => {
         console.log('[DriverMap] map loaded, drawing pending route')
         tryDraw(false)
@@ -242,7 +252,6 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
     } catch (e) { console.error('[DriverMap] theme switch failed', e) }
   }, [theme])
 
-  // FIX: always try draw when route changes, even if map was not ready - pending flag retries on load
   useEffect(() => {
     const key = getRouteKey(route)
     if (key === lastRouteKey.current) return
@@ -252,7 +261,6 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
     tryDraw(true)
   }, [route, isDark, routeColor, routeDashed])
 
-  // FIX: if pending draw exists, retry every 500ms until style loads (max 5s)
   useEffect(() => {
     if (!pendingDrawRef.current) return
     let tries = 0
