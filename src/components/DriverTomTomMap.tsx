@@ -32,7 +32,6 @@ function isValidLocation(location?: [number, number] | null): location is [numbe
     && location[0] !== 0 && location[1] !== 0)
 }
 
-// FIX: cheap hash for full route - first + last + length + middle, not just first 2
 function getRouteKey(route: any): string {
   if (!route) return 'none'
   const coords = parseRouteCoordinates(route)
@@ -48,7 +47,6 @@ function snapToRoute(pos: [number, number], coords: [number, number][]): { snapp
   let best: [number, number] = coords[0]
   let bestDist = Infinity
   let bestIdx = 0
-  // FIX: search only near last index window would be faster, but full scan is OK if throttled to 1s and coords < 1000
   for (let i = 0; i < coords.length - 1; i++) {
     const a = coords[i]
     const b = coords[i + 1]
@@ -101,7 +99,8 @@ function getMapStyle(theme: string | undefined) {
   } as any
 }
 
-function drawRoute(map: maplibregl.Map, route: any, isDark: boolean, routeColor: string, routeDashed: boolean, shouldFit: boolean) {
+// FIX: no more silent catch - logs why draw failed, retries after style loads
+function drawRoute(map: maplibregl.Map, route: any, isDark: boolean, routeColor: string, routeDashed: boolean, shouldFit: boolean): boolean {
   const routeId = 'route'
   const outlineId = 'route-outline'
   const remove = () => {
@@ -110,24 +109,36 @@ function drawRoute(map: maplibregl.Map, route: any, isDark: boolean, routeColor:
       if (map.getLayer(outlineId)) map.removeLayer(outlineId)
       if (map.getSource(routeId)) map.removeSource(routeId)
       if (map.getSource(outlineId)) map.removeSource(outlineId)
-    } catch {}
+    } catch (e) { console.warn('[DriverMap] remove route failed', e) }
   }
-  if (!route) { remove(); return }
+  if (!route) { remove(); return true }
   const coords = parseRouteCoordinates(route)
-  if (coords.length < 2) { remove(); return }
-  const geo = { type: 'Feature', geometry: { type: 'LineString', coordinates: coords } } as any
+  if (coords.length < 2) {
+    console.warn('[DriverMap] drawRoute: no coords', { routeKey: getRouteKey(route), route })
+    remove(); return true
+  }
+  if (!map.isStyleLoaded()) {
+    console.log('[DriverMap] style not loaded yet, will retry on load')
+    return false
+  }
+  const geo = { type: 'Feature', geometry: { type: 'LineString', coordinates: coords }, properties: {} } as any
   remove()
   try {
     map.addSource(outlineId, { type: 'geojson', data: geo })
     map.addSource(routeId, { type: 'geojson', data: geo })
     map.addLayer({ id: outlineId, type: 'line', source: outlineId, layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': isDark ? '#0e0e10' : 'white', 'line-width': 10 } })
     map.addLayer({ id: routeId, type: 'line', source: routeId, layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': routeColor, 'line-width': 6, ...(routeDashed ? { 'line-dasharray': [2, 1.5] } : {}) } })
+    console.log('[DriverMap] drew route', coords.length, 'points')
     if (shouldFit) {
       const bounds = new maplibregl.LngLatBounds()
       coords.forEach(c => bounds.extend(c))
       map.fitBounds(bounds, { padding: { top: 72, bottom: 240, left: 36, right: 36 }, duration: 0, maxZoom: 16.5 })
     }
-  } catch {}
+    return true
+  } catch (e) {
+    console.error('[DriverMap] addSource/addLayer failed', e)
+    return false
+  }
 }
 
 export function DriverTomTomMap({ center, driverLocation, accuracy, route, bearing = 0, followDriver = true, onMapMove, theme = 'light', routeColor = '#2563eb', routeDashed = false, bottomOffset = 0 }: Props) {
@@ -149,12 +160,13 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
   const lastGPSAt = useRef(0)
   const isDark = theme === 'dark'
   const bottomOffsetRef = useRef(bottomOffset)
+  // FIX: pending draw - if map not ready, retry when it is
+  const pendingDrawRef = useRef(false)
 
   useEffect(() => { followRef.current = followDriver }, [followDriver])
   useEffect(() => { onMapMoveRef.current = onMapMove }, [onMapMove])
   useEffect(() => { bottomOffsetRef.current = bottomOffset }, [bottomOffset])
 
-  // FIX: sync route + parsed coords together, so draw + snap use same data, no stale ref
   useEffect(() => {
     routeRef.current = route
     routeCoordsRef.current = parseRouteCoordinates(route)
@@ -162,6 +174,14 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
 
   function getPadding() {
     return { top: 56, bottom: bottomOffsetRef.current, left: 0, right: 0 }
+  }
+
+  function tryDraw(shouldFit: boolean) {
+    const map = mapRef.current
+    if (!map) { pendingDrawRef.current = true; return }
+    const ok = drawRoute(map, routeRef.current, theme === 'dark', routeColor, routeDashed, shouldFit)
+    if (!ok) pendingDrawRef.current = true
+    else pendingDrawRef.current = false
   }
 
   useEffect(() => {
@@ -184,7 +204,16 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
       lastTheme.current = theme
       map.setPadding(getPadding())
       map.on('movestart', (e: any) => { if (e.originalEvent) onMapMoveRef.current?.() })
-      map.on('load', () => { drawRoute(map, routeRef.current, theme === 'dark', routeColor, routeDashed, false) })
+      // FIX: draw on load AND on style.load (style reload wipes layers) AND retry pending
+      const onLoad = () => {
+        console.log('[DriverMap] map loaded, drawing pending route')
+        tryDraw(false)
+      }
+      map.on('load', onLoad)
+      map.on('style.load', () => {
+        console.log('[DriverMap] style.load, re-drawing')
+        tryDraw(false)
+      })
       return () => { if (animRef.current) cancelAnimationFrame(animRef.current); try { map.remove() } catch {}; mapRef.current = null }
     } catch (e) {
       console.warn('Map initialization failed', e)
@@ -207,23 +236,34 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
       map.once('style.load', () => {
         map.setPadding(getPadding())
         map.jumpTo({ center: [centerNow.lng, centerNow.lat], zoom: zoomNow, bearing: bearingNow, padding: getPadding() })
-        drawRoute(map, routeRef.current, theme === 'dark', routeColor, routeDashed, false)
+        tryDraw(false)
         if (markerRef.current && currentPos.current) markerRef.current.addTo(map)
       })
-    } catch {}
+    } catch (e) { console.error('[DriverMap] theme switch failed', e) }
   }, [theme])
 
+  // FIX: always try draw when route changes, even if map was not ready - pending flag retries on load
   useEffect(() => {
-    const map = mapRef.current
-    if (!map) return
-    // FIX: full route key - Pickup->Dropoff now redraws even if start is same
     const key = getRouteKey(route)
     if (key === lastRouteKey.current) return
     lastRouteKey.current = key
-    // FIX: pass route directly, not stale routeRef.current
-    const draw = () => drawRoute(map, route, isDark, routeColor, routeDashed, true)
-    try { if (map.isStyleLoaded()) draw(); else map.once('load', draw) } catch {}
+    console.log('[DriverMap] route changed', key)
+    if (!mapRef.current) { pendingDrawRef.current = true; return }
+    tryDraw(true)
   }, [route, isDark, routeColor, routeDashed])
+
+  // FIX: if pending draw exists, retry every 500ms until style loads (max 5s)
+  useEffect(() => {
+    if (!pendingDrawRef.current) return
+    let tries = 0
+    const id = setInterval(() => {
+      tries++
+      if (!pendingDrawRef.current || tries > 10) { clearInterval(id); return }
+      console.log('[DriverMap] retry pending draw', tries)
+      tryDraw(true)
+    }, 500)
+    return () => clearInterval(id)
+  }, [route])
 
   useEffect(() => {
     const map = mapRef.current
@@ -231,7 +271,6 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
     const now = Date.now()
     if (now - lastGPSAt.current < 1000) return
     const raw: [number, number] = [driverLocation[0], driverLocation[1]]
-    // FIX: use pre-parsed coords, not re-parse every tick
     const { snapped, heading } = snapToRoute(raw, routeCoordsRef.current)
     const offRoute = routeCoordsRef.current.length < 2 ? true : Math.hypot(raw[0] - snapped[0], raw[1] - snapped[1]) * 111000 > 40
     const lngLat: [number, number] = offRoute ? raw : snapped

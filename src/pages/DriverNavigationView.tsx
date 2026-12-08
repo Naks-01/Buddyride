@@ -26,8 +26,6 @@ function isWebGLAvailable() {
     return Boolean(canvas.getContext('webgl2') || canvas.getContext('webgl') || canvas.getContext('experimental-webgl'))
   } catch { return false }
 }
-
-// FIX 1: Real turn arrow from instruction / maneuver, not always ↑
 function getTurnArrow(step: any): string {
   const t = `${step?.maneuver?.maneuver || ''} ${step?.maneuver?.instruction || ''} ${step?.instruction || ''}`.toLowerCase()
   if (t.includes('u-turn') || t.includes('uturn') || t.includes('make a u')) return '↩'
@@ -41,8 +39,6 @@ function getTurnArrow(step: any): string {
   if (t.includes('arrive') || t.includes('destination') || t.includes('finish')) return '🏁'
   return '↑'
 }
-
-// FIX 2: Snap car onto blue line + road heading
 function snapToRoute(pos: [number, number], coords: [number, number][]): { snapped: [number, number], heading: number } {
   if (!coords || coords.length < 2) return { snapped: pos, heading: 0 }
   let best: [number, number] = coords[0]
@@ -62,12 +58,16 @@ function snapToRoute(pos: [number, number], coords: [number, number][]): { snapp
   const heading = (Math.atan2(b[0] - a[0], b[1] - a[1]) * 180 / Math.PI + 360) % 360
   return { snapped: best, heading }
 }
-
 function formatTurnDistance(m: number): string {
   if (!Number.isFinite(m) || m <= 0) return ''
   if (m < 100) return `In ${Math.round(m / 10) * 10}m`
   if (m < 1000) return `In ${Math.round(m / 50) * 50}m`
   return `In ${(m / 1000).toFixed(1)}km`
+}
+// FIX: straight fallback so map NEVER blank even if TomTom fails
+function makeStraightRoute(from: [number, number], to: [number, number]): any {
+  const distM = distanceMeters(from, to)
+  return { geometry: { type: 'LineString', coordinates: [from, to] }, distance: distM, distanceKm: distM / 1000, duration: distM / 8, durationMin: distM / 8 / 60, legs: [], steps: [], route: null, isFallback: true } as any
 }
 
 export function DriverNavigationView({ rideId, profile, onBack }: { rideId: string; profile: Profile; onBack: () => void }) {
@@ -83,6 +83,9 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
   const routeDataRef = useRef<RouteData | null>(null)
   const lastSpokenRef = useRef('')
   const lastVoiceAtRef = useRef(0)
+  // FIX: track if map style actually loaded, not just created
+  const mapLoadedRef = useRef(false)
+  const pendingRouteRef = useRef<any>(null)
 
   const [effectiveId, setEffectiveId] = useState(profile.id)
   useEffect(() => { supabase.auth.getUser().then(({ data }) => { if (data.user?.id) setEffectiveId(data.user.id) }) }, [profile.id])
@@ -114,7 +117,7 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
   const target: [number, number] | null = (targetLng != null && targetLat != null) ? [targetLng, targetLat] : null
 
   useEffect(() => { const interval = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(interval) }, [])
-  useEffect(() => { routeDataRef.current = routeData }, [routeData])
+  useEffect(() => { routeDataRef.current = routeData; if (routeData) pendingRouteRef.current = routeData }, [routeData])
 
   useEffect(() => {
     let active = true; setRideLoading(true)
@@ -166,6 +169,7 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
 
   const hasLocation = location !== null
 
+  // FIX: route fetch with fallback straight line - never leave routeData null
   useEffect(() => {
     if (!ride || targetLng == null || targetLat == null) return
     let active = true; let refreshing = false
@@ -173,13 +177,27 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
       if (refreshing && !force) return
       const origin = latestLocationRef.current; if (!origin) return
       refreshing = true
-      try { const nextRoute = await getRoute(origin, [targetLng, targetLat]); if (!active) return; setRouteData(nextRoute); setRouteUpdatedAt(Date.now()); setRouteError(''); if (force) setActiveStepIndex(0) } catch (e: any) { if (active) setRouteError(e.message) } finally { refreshing = false }
+      try {
+        const nextRoute = await getRoute(origin, [targetLng, targetLat])
+        if (!active) return
+        setRouteData(nextRoute); setRouteUpdatedAt(Date.now()); setRouteError(''); if (force) setActiveStepIndex(0)
+        console.log('[Nav] TomTom route OK', (nextRoute as any)?.geometry?.coordinates?.length, 'pts')
+      } catch (e: any) {
+        console.warn('[Nav] TomTom failed, using straight fallback', e.message)
+        if (!active) return
+        // FIX: still draw SOMETHING - straight line driver -> target
+        setRouteData(makeStraightRoute(origin, [targetLng, targetLat]) as any)
+        setRouteUpdatedAt(Date.now())
+        setRouteError(`TomTom: ${e.message} - showing direct line`)
+        if (force) setActiveStepIndex(0)
+      } finally { refreshing = false }
     }
     void refresh(true)
     const interval = window.setInterval(() => void refresh(), 15000)
     const offRouteCheck = window.setInterval(() => {
       const current = routeDataRef.current
       if (!current?.geometry?.coordinates || !latestLocationRef.current) return
+      if ((current as any).isFallback) return // don't re-fetch fallback every 5s
       const coords = current.geometry.coordinates as [number, number][]
       const [lng, lat] = latestLocationRef.current
       let minDist = Infinity
@@ -189,6 +207,7 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
     return () => { active = false; window.clearInterval(interval); window.clearInterval(offRouteCheck) }
   }, [ride?.id, ride?.status, targetLng, targetLat, hasLocation])
 
+  // FIX: only set mapReady AFTER map 'load' event, not after constructor
   useEffect(() => {
     if (!mapContainerRef.current || mapRef.current || !location) return
     if (!isWebGLAvailable()) { setMapError('Maps are unavailable on this device. Enable hardware acceleration or update Chrome.'); return }
@@ -197,20 +216,57 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
     try {
       const map = tt.map({ key: apiKey, container: mapContainerRef.current as any, center: location, zoom: 17, pitch: 60, bearing: 0, dragPan: true, scrollZoom: true, doubleClickZoom: true, touchZoomRotate: true })
       map.on('dragstart', () => { userHasInteractedRef.current = true; setFollowDriver(false) })
-      mapRef.current = map; setMapReady(true)
+      mapRef.current = map
+      // FIX: wait for real load
+      map.on('load', () => {
+        console.log('[Nav] map loaded')
+        mapLoadedRef.current = true
+        setMapReady(true)
+        // draw pending route if it arrived early
+        if (pendingRouteRef.current) {
+          setTimeout(() => drawRouteNow(pendingRouteRef.current), 100)
+        }
+      })
+      // FIX: style reload wipes layers - re-draw
+      map.on('style.load', () => {
+        if (pendingRouteRef.current) setTimeout(() => drawRouteNow(pendingRouteRef.current), 100)
+      })
     } catch (e: any) { setMapError(e.message || 'Map error') }
-    return () => { try { mapRef.current?.remove() } catch {} mapRef.current = null; markerRef.current = null; destMarkerRef.current = null; setMapReady(false) }
+    return () => { try { mapRef.current?.remove() } catch {} mapRef.current = null; markerRef.current = null; destMarkerRef.current = null; setMapReady(false); mapLoadedRef.current = false }
   }, [Boolean(location)])
+
+  // FIX: central draw with try/catch + retry - no silent fail
+  function drawRouteNow(data: any) {
+    const map = mapRef.current
+    if (!map || !data?.geometry?.coordinates) { console.warn('[Nav] draw skipped - no map/data'); return }
+    if (!mapLoadedRef.current) { console.log('[Nav] draw deferred - map not loaded yet'); pendingRouteRef.current = data; return }
+    const coords = data.geometry.coordinates
+    if (coords.length < 2) { console.warn('[Nav] draw skipped - <2 coords'); return }
+    const geo = { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: coords } }
+    try {
+      if (typeof map.getSource === 'function' && map.getSource('driver-route')) {
+        (map.getSource('driver-route') as any).setData(geo)
+      } else {
+        if (typeof map.addSource === 'function') map.addSource('driver-route', { type: 'geojson', data: geo })
+        if (typeof map.addLayer === 'function') {
+          map.addLayer({ id: 'driver-route-shadow', type: 'line', source: 'driver-route', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': '#000', 'line-width': 12, 'line-opacity': 0.25 } })
+          map.addLayer({ id: 'driver-route-line', type: 'line', source: 'driver-route', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': BLUE, 'line-width': 7, 'line-opacity': 0.95 } })
+        }
+      }
+      console.log('[Nav] drew route', coords.length, 'pts, fallback=', !!(data as any).isFallback)
+    } catch (e) {
+      console.error('[Nav] draw failed, will retry', e)
+      pendingRouteRef.current = data
+      setTimeout(() => { if (pendingRouteRef.current) drawRouteNow(pendingRouteRef.current) }, 500)
+    }
+  }
 
   useEffect(() => { const map = mapRef.current; if (!mapReady || !map) return; try { map.easeTo({ pitch: threeDimensional ? 60 : 0, duration: 400 }) } catch {} }, [threeDimensional, mapReady])
   useEffect(() => {
-    if (!mapReady || !mapRef.current || !routeData?.geometry?.coordinates) return
-    const map = mapRef.current; const coords = routeData.geometry.coordinates
-    if (map.getSource('driver-route')) (map.getSource('driver-route') as any).setData({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: coords } })
-    else { map.addSource('driver-route', { type: 'geojson', data: { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: coords } } }); map.addLayer({ id: 'driver-route-shadow', type: 'line', source: 'driver-route', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': '#000', 'line-width': 12, 'line-opacity': 0.25 } }); map.addLayer({ id: 'driver-route-line', type: 'line', source: 'driver-route', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': BLUE, 'line-width': 7, 'line-opacity': 0.95 } }) }
+    if (!mapReady || !routeData?.geometry?.coordinates) return
+    drawRouteNow(routeData)
   }, [mapReady, routeData])
 
-  // FIX 3: Car snapped to blue line, heading from road
   useEffect(() => {
     const map = mapRef.current; if (!mapReady || !map || !location) return
     const coords = (routeData?.geometry?.coordinates || []) as [number, number][]
@@ -231,7 +287,6 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
     else { destMarkerRef.current.setLngLat(target); try { destMarkerRef.current.getElement().innerHTML = `<div style="width:40px;height:40px;border-radius:50% 50% 50% 0;transform:rotate(-45deg);background:${bg};border:3px solid #fff;display:grid;place-items:center;box-shadow:0 4px 16px rgba(0,0,0,0.35)"><span style="transform:rotate(45deg);font-size:20px">${emoji}</span></div>` } catch {} }
   }, [mapReady, targetLng, targetLat, isOnPickupLeg])
 
-  // FIX 4: Advance step with real metres, not degree math. Also handle passed turn.
   useEffect(() => {
     if (!location || !routeData?.steps?.length) return
     const steps = routeData.steps as any[]
@@ -250,12 +305,10 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
   const currentStep = steps[Math.min(activeStepIndex, Math.max(steps.length - 1, 0))]
   const instruction = currentStep?.maneuver?.instruction || currentStep?.instruction || 'Continue to destination'
   const turnArrow = getTurnArrow(currentStep)
-  // FIX 5: Distance TO THIS TURN, not just total distance
   const turnLoc = currentStep?.maneuver?.location as [number, number] | undefined
   const distanceToTurn = location && turnLoc ? distanceMeters(location, turnLoc) : null
   const distanceLabel = distanceToTurn != null ? formatTurnDistance(distanceToTurn) : ''
 
-  // FIX 6: Voice says "In 250 metres, turn left" + repeats at 100m, not just once
   useEffect(() => {
     if (!voiceOn || !instruction || !mapReady) return
     const now = Date.now()
