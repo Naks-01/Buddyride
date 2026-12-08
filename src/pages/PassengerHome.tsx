@@ -3,7 +3,7 @@ import { BottomSheet, type BottomSheetSnapPoint } from '../components/BottomShee
 import { PassengerNavigationMenu } from '../components/PassengerNavigationMenu'
 import { PassengerSafetyModal } from '../components/PassengerSafetyModal'
 import { RideChat } from '../components/RideChat'
-import { getTomTomRoute, reverseTomTom } from '../lib/tomtom'
+import { getTomTomRoute, reverseTomTom, geocodeTomTom } from '../lib/tomtom'
 import { getSavedPlaces, addSavedPlace, deleteSavedPlace, type SavedPlace } from '../lib/savedPlaces'
 import { useDriverLiveLocation } from '../lib/useDriverLiveLocation'
 import { createRealtimeChannel } from '../lib/realtime'
@@ -73,18 +73,23 @@ function buildPlaceName(r: any) {
   if (r.poi?.name) return cleanAddress(`${r.poi.name}, ${free}`)
   return cleanAddress(free)
 }
+// FIX: ANTI-SPIKE - use geocodeTomTom() (throttle+cache+800/day) - NO direct fetch, was 2 fetches per keystroke
 async function searchPlaces(query: string, setter: any, setShow: any, bias?: [number, number] | null) {
   if (!query || query.trim().length < 2) { setter([]); setShow(false); return }
-  const q = encodeURIComponent(query.trim())
-  const locationBias = bias && bias.every(Number.isFinite) ? `&lat=${bias[1]}&lon=${bias[0]}&radius=50000` : ''
-  if (TOMTOM_KEY) {
-    try { const res = await fetch(`https://api.tomtom.com/search/2/poiSearch/${q}.json?key=${TOMTOM_KEY}&countrySet=ZA${locationBias}&limit=8`); if (res.ok) { const data = await res.json(); if (data.results?.length > 0) { const places = data.results.map((r: any) => ({ text: buildPlaceName(r), place_name: buildPlaceName(r), center: [r.position.lon, r.position.lat] as [number, number] })); setter(places); setShow(true); return } } } catch {}
-    try { const res = await fetch(`https://api.tomtom.com/search/2/search/${q}.json?key=${TOMTOM_KEY}&countrySet=ZA${locationBias}&limit=8&idxSet=POI,Addr`); if (res.ok) { const data = await res.json(); if (data.results?.length > 0) { const places = data.results.map((r: any) => ({ text: buildPlaceName(r), place_name: buildPlaceName(r), center: [r.position.lon, r.position.lat] as [number, number] })); setter(places); setShow(true); return } } } catch {}
-  }
-  setter([]); setShow(false)
+  try {
+    const results = await geocodeTomTom(query.trim(), bias || undefined)
+    const places = (results || []).slice(0, 8).map((r: any) => ({ text: cleanAddress(r.text || r.place_name || ''), place_name: cleanAddress(r.place_name || r.text || ''), center: r.center || r.geometry?.coordinates || [0, 0] as [number, number] }))
+    setter(places); setShow(places.length > 0)
+  } catch { setter([]); setShow(false) }
 }
+// FIX: ANTI-SPIKE - use geocodeTomTom(), not direct fetch
 async function geocodeAddress(text: string): Promise<[number, number] | null> {
-  if (TOMTOM_KEY) { try { const res = await fetch(`https://api.tomtom.com/search/2/search/${encodeURIComponent(text)}.json?key=${TOMTOM_KEY}&countrySet=ZA&limit=1&idxSet=POI,Addr`); if (res.ok) { const data = await res.json(); if (data.results?.[0]) return [data.results[0].position.lon, data.results[0].position.lat] } } catch {} }
+  if (!text?.trim()) return null
+  try {
+    const results = await geocodeTomTom(text.trim())
+    if (results?.[0]?.center) return results[0].center as [number, number]
+    if (results?.[0]?.geometry?.coordinates) return results[0].geometry.coordinates as [number, number]
+  } catch {}
   return null
 }
 export function PassengerHome({ profile }: { profile: Profile }) {
@@ -154,12 +159,10 @@ export function PassengerHome({ profile }: { profile: Profile }) {
     setPickupApproachRoute({ type: 'Feature', geometry: { type: 'LineString', coordinates: [from, pickupLocation] } })
     void getTomTomRoute(from, pickupLocation).then(result => { if (lastPickupRouteRequestRef.current?.requestedAt === requestedAt) setPickupApproachRoute(toRouteFeature(result)) }).catch(error => { if (lastPickupRouteRequestRef.current?.requestedAt === requestedAt) console.warn('Pickup approach route unavailable; using a direct line.', error) })
   }, [mapRideStatus, driverLng, driverLat, pickupLocation?.[0], pickupLocation?.[1]])
-  // FIX: straight-line helper - never leave map blank
   function makeStraightFeature(from: [number, number], to: [number, number]) {
     if (!from || !to || !Number.isFinite(from[0]) || !Number.isFinite(from[1]) || !Number.isFinite(to[0]) || !Number.isFinite(to[1])) return undefined
     return { type: 'Feature', geometry: { type: 'LineString', coordinates: [from, to] } }
   }
-  // POLYLINE FIX ONLY
   function toRouteFeature(r: any) {
     if (!r) return undefined
     if (typeof r === 'string') { try { const coords = parseRouteCoordinates(r); if (!coords || coords.length < 2) return undefined; return { type: 'Feature', geometry: { type: 'LineString', coordinates: coords } } } catch { return undefined } }
@@ -168,7 +171,6 @@ export function PassengerHome({ profile }: { profile: Profile }) {
     if (!coords || coords.length < 2) return undefined
     return { type: 'Feature', geometry: { type: 'LineString', coordinates: coords } }
   }
-  // FIX: passengerMapRoute with fallbacks - in-trip + driver-coming never blank
   const passengerMapRoute = toRouteFeature(!mapRide ? route : mapRideStatus === 'searching' ? undefined : acceptedStatuses.includes(mapRideStatus) ? pickupApproachRoute || undefined : mapRide.route_polyline || route)
     || (mapRide && mapRideStatus === 'in_progress' && pickupLocation && mapRide.dropoff_lng != null && mapRide.dropoff_lat != null ? makeStraightFeature(pickupLocation, [Number(mapRide.dropoff_lng), Number(mapRide.dropoff_lat)]) : undefined)
     || (mapRide && acceptedStatuses.includes(mapRideStatus) && pickupLocation && liveDriverLocation?.coordinates ? makeStraightFeature(liveDriverLocation.coordinates, pickupLocation) : undefined)
@@ -281,7 +283,6 @@ export function PassengerHome({ profile }: { profile: Profile }) {
       let roadRoute: Awaited<ReturnType<typeof getTomTomRoute>> | null = null
       try { roadRoute = await getTomTomRoute(pCoords, dCoords) } catch (routeError) { console.warn('TomTom route unavailable; showing the quote route.', routeError) }
       const quoteWithRoute = { ...quote, pickup: pCoords, dropoff: dCoords, category: normalizedCat, routeGeometry: roadRoute?.geometry || quote.geometry, routeDistanceMeters: roadRoute?.distance, routeDurationSeconds: roadRoute?.duration, }
-      // FIX: fallback straight line if TomTom + quote both fail
       setFareQuote(quoteWithRoute); setRoute(toRouteFeature(roadRoute) || toRouteFeature(quote.geometry) || makeStraightFeature(pCoords, dCoords)); setDistance(Number(quote.distance_km)); setDuration(Number(quote.duration_min)); setPrice(Number(quote.total_fare)); setShowEstimate(true); setSheetSnap(50)
     } catch (error) { setShowEstimate(false); setFareQuote(null); setRideError('Could not calculate fare: ' + errMsg(error)) } finally { setLoading(false) }
   }
@@ -322,7 +323,6 @@ export function PassengerHome({ profile }: { profile: Profile }) {
       const routeDurationSeconds = Number(quote.routeDurationSeconds || roadRoute?.duration || Number(quote.duration_min) * 60)
       const finalFare = Number(quote.total_fare || quote.fare)
       setDistance(Number(quote.distance_km)); setDuration(Number(quote.duration_min)); setPrice(finalFare)
-      // FIX: fallback straight line
       setRoute(toRouteFeature(roadRoute) || toRouteFeature(routeGeometry) || makeStraightFeature(pCoords, dCoords))
       const { data, error } = await supabase.from('rides').insert({ passenger_id: effectiveId, pickup_lat: pCoords[1], pickup_lng: pCoords[0], pickup_address: cleanAddress(pickup), dropoff_lat: dCoords[1], dropoff_lng: dCoords[0], dropoff_address: cleanAddress(dropoff), status: 'searching', fare_quote_id: quote.quote_id, fare: finalFare, fare_amount: finalFare, distance_km: Number(quote.distance_km), distance_meters: routeDistanceMeters, duration_min: Number(quote.duration_min), duration_seconds: routeDurationSeconds, route_polyline: savedRoutePolyline, payment_method: selectedPaymentMethod, ride_category: normalizedCat, ride_type: normalizedCat, } as any).select(RIDE_SELECT_COLUMNS).single()
       if (error) throw error
