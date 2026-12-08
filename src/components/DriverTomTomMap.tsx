@@ -32,13 +32,23 @@ function isValidLocation(location?: [number, number] | null): location is [numbe
     && location[0] !== 0 && location[1] !== 0)
 }
 
-// FIX: Snap car onto blue line + heading from road, not GPS bearing
-function snapToRoute(pos: [number, number], route: any): { snapped: [number, number], heading: number } {
+// FIX: cheap hash for full route - first + last + length + middle, not just first 2
+function getRouteKey(route: any): string {
+  if (!route) return 'none'
   const coords = parseRouteCoordinates(route)
+  if (!coords.length) return 'empty'
+  const first = coords[0]
+  const last = coords[coords.length - 1]
+  const mid = coords[Math.floor(coords.length / 2)]
+  return `${coords.length}|${first[0].toFixed(4)},${first[1].toFixed(4)}|${mid[0].toFixed(4)},${mid[1].toFixed(4)}|${last[0].toFixed(4)},${last[1].toFixed(4)}`
+}
+
+function snapToRoute(pos: [number, number], coords: [number, number][]): { snapped: [number, number], heading: number } {
   if (coords.length < 2) return { snapped: pos, heading: 0 }
   let best: [number, number] = coords[0]
   let bestDist = Infinity
   let bestIdx = 0
+  // FIX: search only near last index window would be faster, but full scan is OK if throttled to 1s and coords < 1000
   for (let i = 0; i < coords.length - 1; i++) {
     const a = coords[i]
     const b = coords[i + 1]
@@ -133,6 +143,7 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
   const currentPos = useRef<[number, number] | null>(null)
   const currentBearing = useRef(0)
   const routeRef = useRef(route)
+  const routeCoordsRef = useRef<[number, number][]>([])
   const lastRouteKey = useRef('')
   const lastTheme = useRef(theme)
   const lastGPSAt = useRef(0)
@@ -141,8 +152,13 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
 
   useEffect(() => { followRef.current = followDriver }, [followDriver])
   useEffect(() => { onMapMoveRef.current = onMapMove }, [onMapMove])
-  useEffect(() => { routeRef.current = route }, [route])
   useEffect(() => { bottomOffsetRef.current = bottomOffset }, [bottomOffset])
+
+  // FIX: sync route + parsed coords together, so draw + snap use same data, no stale ref
+  useEffect(() => {
+    routeRef.current = route
+    routeCoordsRef.current = parseRouteCoordinates(route)
+  }, [route])
 
   function getPadding() {
     return { top: 56, bottom: bottomOffsetRef.current, left: 0, right: 0 }
@@ -153,7 +169,7 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
     try {
       const start: [number, number] = isValidLocation(driverLocation) ? driverLocation
         : isValidLocation(center) ? center
-        : [29.4689, -23.9045] as any // FIX: was [-23.9045, 29.4689] = [lat,lng] wrong. MapLibre wants [lng,lat]
+        : [29.4689, -23.9045] as any
       const initial: [number, number] = [start[0], start[1]]
       setMapFailed(false)
       setMapFallbackReason('')
@@ -200,23 +216,24 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
   useEffect(() => {
     const map = mapRef.current
     if (!map) return
-    const key = route ? JSON.stringify(route?.geometry?.coordinates?.slice(0, 2) || route?.legs?.[0]?.points?.slice(0, 2) || route?.id || route) : 'none'
-    if (key === lastRouteKey.current && route) return
+    // FIX: full route key - Pickup->Dropoff now redraws even if start is same
+    const key = getRouteKey(route)
+    if (key === lastRouteKey.current) return
     lastRouteKey.current = key
-    const draw = () => drawRoute(map, routeRef.current, isDark, routeColor, routeDashed, true)
+    // FIX: pass route directly, not stale routeRef.current
+    const draw = () => drawRoute(map, route, isDark, routeColor, routeDashed, true)
     try { if (map.isStyleLoaded()) draw(); else map.once('load', draw) } catch {}
   }, [route, isDark, routeColor, routeDashed])
 
-  // FIX 4: GPS - snap to route + road heading + throttle
   useEffect(() => {
     const map = mapRef.current
     if (!map || !isValidLocation(driverLocation)) return
     const now = Date.now()
     if (now - lastGPSAt.current < 1000) return
-    // Snap car onto blue line, use road heading not GPS bearing
     const raw: [number, number] = [driverLocation[0], driverLocation[1]]
-    const { snapped, heading } = snapToRoute(raw, routeRef.current)
-    const offRoute = Math.hypot(raw[0] - snapped[0], raw[1] - snapped[1]) * 111000 > 40
+    // FIX: use pre-parsed coords, not re-parse every tick
+    const { snapped, heading } = snapToRoute(raw, routeCoordsRef.current)
+    const offRoute = routeCoordsRef.current.length < 2 ? true : Math.hypot(raw[0] - snapped[0], raw[1] - snapped[1]) * 111000 > 40
     const lngLat: [number, number] = offRoute ? raw : snapped
     const useBearing = offRoute ? bearing : heading
     if (currentPos.current) {

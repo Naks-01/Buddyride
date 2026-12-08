@@ -1,4 +1,4 @@
-import { useRef, useState, type PointerEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type PointerEvent, type ReactNode } from 'react'
 
 export type BottomSheetSnapPoint = 25 | 50 | 80 | 90
 
@@ -22,8 +22,23 @@ export function BottomSheet({ children, snapPoint, onSnapChange, theme = 'light'
   const border = isDark ? '#1e293b' : '#E4E7EC'
   const handle = isDark ? '#B2CCFF' : '#D0D5DD'
 
+  // FIX: height is drag height while dragging, else snapPoint from parent
+  const isDragging = dragHeight !== null
   const height = dragHeight ?? snapPoint
-  liveHeightRef.current = height
+
+  // FIX: sync ref in effect, NOT during render (was causing flicker / stale drag start)
+  useEffect(() => {
+    if (dragHeight === null) {
+      liveHeightRef.current = snapPoint
+    }
+  }, [snapPoint, dragHeight])
+
+  // FIX: also keep ref in sync when dragHeight changes, without render assignment
+  useEffect(() => {
+    if (dragHeight !== null) {
+      liveHeightRef.current = dragHeight
+    }
+  }, [dragHeight])
 
   function clampHeight(h: number) {
     return Math.max(25, Math.min(90, h))
@@ -43,23 +58,35 @@ export function BottomSheet({ children, snapPoint, onSnapChange, theme = 'light'
     setDragHeight(h)
   }
 
-  function onPointerUp(event: PointerEvent<HTMLDivElement>) {
+  function finishDrag(cancelled = false) {
     if (!dragStartRef.current) return
-    try { event.currentTarget.releasePointerCapture(event.pointerId) } catch {}
+    try { /* pointer capture released by browser / onPointerUp */ } catch {}
     const h = liveHeightRef.current
+    dragStartRef.current = null
+    setDragHeight(null)
+    if (cancelled) {
+      // FIX: on cancel, snap back to prop snapPoint, don't emit onSnapChange
+      liveHeightRef.current = snapPoint
+      return
+    }
     const nearestSnap = SNAP_POINTS.reduce((closest, point) =>
       Math.abs(point - h) < Math.abs(closest - h) ? point : closest,
     SNAP_POINTS[0])
-    dragStartRef.current = null
-    setDragHeight(null)
     liveHeightRef.current = nearestSnap
-    onSnapChange(nearestSnap)
+    // FIX: only emit if actually changed - stops DriverHome setSheetSnap loop
+    if (nearestSnap !== snapPoint) {
+      onSnapChange(nearestSnap)
+    }
+  }
+
+  function onPointerUp(event: PointerEvent<HTMLDivElement>) {
+    if (!dragStartRef.current) return
+    try { event.currentTarget.releasePointerCapture(event.pointerId) } catch {}
+    finishDrag(false)
   }
 
   function onPointerCancel() {
-    dragStartRef.current = null
-    setDragHeight(null)
-    liveHeightRef.current = snapPoint
+    finishDrag(true)
   }
 
   return (
@@ -79,12 +106,11 @@ export function BottomSheet({ children, snapPoint, onSnapChange, theme = 'light'
         borderRadius: '28px 28px 0 0',
         boxShadow: isDark ? '0 -8px 32px rgba(10,37,64,.4)' : '0 -8px 32px rgba(0,0,0,.12)',
         backdropFilter: 'blur(24px)',
-        transition: dragHeight === null ? `height 400ms cubic-bezier(.32,.72,0,1)` : 'none',
+        transition: !isDragging ? `height 400ms cubic-bezier(.32,.72,0,1)` : 'none',
         touchAction: 'pan-y',
         pointerEvents: 'auto',
       }}
     >
-      {/* FIX: Removed .uber-bottom-sheet button { border-radius: 14px } - it was killing Bolt pill 100px */}
       <style>{`
         .uber-bottom-sheet--dark .ride-card,
         .uber-bottom-sheet--dark .ride-status,
@@ -114,11 +140,19 @@ export function BottomSheet({ children, snapPoint, onSnapChange, theme = 'light'
         onPointerCancel={onPointerCancel}
         onLostPointerCapture={onPointerCancel}
         onKeyDown={event => {
-          const index = SNAP_POINTS.indexOf(snapPoint)
-          if (event.key === 'ArrowUp') { event.preventDefault(); onSnapChange(SNAP_POINTS[Math.min(index + 1, SNAP_POINTS.length - 1)]) }
-          if (event.key === 'ArrowDown') { event.preventDefault(); onSnapChange(SNAP_POINTS[Math.max(index - 1, 0)]) }
-          if (event.key === 'Home') { event.preventDefault(); onSnapChange(25) }
-          if (event.key === 'End') { event.preventDefault(); onSnapChange(90) }
+          // FIX: use live height, not stale snapPoint prop, so ArrowUp works mid-drag / after drag
+          const current = Math.round(liveHeightRef.current)
+          // Find nearest snap index to current height
+          let index = 0
+          let bestDist = Infinity
+          SNAP_POINTS.forEach((p, i) => {
+            const d = Math.abs(p - current)
+            if (d < bestDist) { bestDist = d; index = i }
+          })
+          if (event.key === 'ArrowUp') { event.preventDefault(); const next = SNAP_POINTS[Math.min(index + 1, SNAP_POINTS.length - 1)]; if (next !== snapPoint) onSnapChange(next) }
+          if (event.key === 'ArrowDown') { event.preventDefault(); const next = SNAP_POINTS[Math.max(index - 1, 0)]; if (next !== snapPoint) onSnapChange(next) }
+          if (event.key === 'Home') { event.preventDefault(); if (snapPoint !== 25) onSnapChange(25) }
+          if (event.key === 'End') { event.preventDefault(); if (snapPoint !== 90) onSnapChange(90) }
         }}
         style={{
           position: 'sticky',

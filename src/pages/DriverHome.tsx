@@ -46,6 +46,8 @@ const normalizeStatus = (raw: string) => {
   if (['rejected', 'declined', 'invalid'].includes(s)) return 'rejected'
   return 'missing'
 }
+// FIX: single ride-status normaliser used everywhere
+function normalizeRideStatus(raw: any) { return String(raw || '').toLowerCase().trim().replace(/[\s-]+/g, '_') }
 
 function getDocIcon(id: string) {
   if (id.includes('photo') || id === 'profile_photo') return '👤'
@@ -66,14 +68,31 @@ function getDistanceKm(lat1: number, lon1: number, lat2: number, lon2: number) {
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
 }
 
+// FIX: TomTom bill cache - same route within 10 mins = 0 extra calls
+const driverRouteCache = new Map<string, { at: number, data: any }>()
+async function getCachedRoute(from: [number, number], to: [number, number]) {
+  const key = `${from[0].toFixed(4)},${from[1].toFixed(4)}->${to[0].toFixed(4)},${to[1].toFixed(4)}`
+  const hit = driverRouteCache.get(key)
+  if (hit && Date.now() - hit.at < 10 * 60 * 1000) return hit.data
+  const data = await getRoute(from, to)
+  driverRouteCache.set(key, { at: Date.now(), data })
+  if (driverRouteCache.size > 100) driverRouteCache.delete(driverRouteCache.keys().next().value as string)
+  return data
+}
+
+// FIX: normalise any route shape -> Feature for map, keep steps/distance for navigation
+function toDriverRouteFeature(r: any) {
+  if (!r) return undefined
+  const coords = r.geometry?.coordinates || r.coordinates || (Array.isArray(r) ? r : null)
+  if (!coords || coords.length < 2) return undefined
+  const distanceKm = r.distanceKm ?? (typeof r.distance === 'number' ? r.distance / 1000 : undefined)
+  const durationMin = r.durationMin ?? (typeof r.duration === 'number' ? r.duration / 60 : undefined)
+  return { type: 'Feature', geometry: { type: 'LineString', coordinates: coords }, distanceKm, durationMin, distance: r.distance ?? (distanceKm ? distanceKm * 1000 : undefined), duration: r.duration ?? (durationMin ? durationMin * 60 : undefined), steps: r.steps || [] }
+}
+
 function makeStraightRoute(from: [number, number], to: [number, number]) {
   const distanceKm = getDistanceKm(from[1], from[0], to[1], to[0])
-  return {
-    geometry: { type: 'LineString', coordinates: [from, to] },
-    distanceKm,
-    durationMin: distanceKm / 30 * 60,
-    steps: [],
-  }
+  return toDriverRouteFeature({ geometry: { type: 'LineString', coordinates: [from, to] }, distanceKm, durationMin: distanceKm / 30 * 60, steps: [] })
 }
 
 function getTurnArrow(step: any): string {
@@ -126,7 +145,6 @@ export function DriverHome({ profile }: { profile: Profile }) {
   const [pickupDistance, setPickupDistance] = useState(MIN_KM)
   const [savingDistance, setSavingDistance] = useState(false)
   const [toast, setToast] = useState('')
-  // UPGRADED: Today earnings + goal
   const [todayEarnings, setTodayEarnings] = useState(0)
   const [todayTrips, setTodayTrips] = useState(0)
   const DAILY_GOAL = 500
@@ -158,27 +176,24 @@ export function DriverHome({ profile }: { profile: Profile }) {
   const { docsOk: docsOkHook, verified: verifiedHook } = useDocsCheck(profile.id) as any
   const { location: gpsLoc, lastLoc, accuracy: gpsAccuracy, gpsError, requestLocation } = useDriverLocation(profile.id, isOnline, !!ride)
   const location = gpsLoc && gpsLoc[0] !== 0 && gpsLoc[1] !== 0 ? gpsLoc : lastLoc.current
-  const locationRef = useRef<[number, number] | null>(location)
-  locationRef.current = location
+  const locationRef = useRef<[number, number] | null>(null)
+  // FIX: update ref in effect, not during render
+  useEffect(() => { locationRef.current = location }, [location?.[0], location?.[1]])
   const driverApproved = profile.role === 'driver' && profile.is_verified === true && profile.verification_status === 'approved' && profile.is_banned !== true
-  const hasGpsFix = Boolean(location && Number.isFinite(location[0]) && Number.isFinite(location[1])
-    && location[0] !== 0 && location[1] !== 0 && (gpsAccuracy === null || gpsAccuracy <= 100))
-
+  const hasGpsFix = Boolean(location && Number.isFinite(location[0]) && Number.isFinite(location[1]) && location[0] !== 0 && location[1] !== 0 && (gpsAccuracy === null || gpsAccuracy <= 100))
   const [activeStepIndex, setActiveStepIndex] = useState(0)
   const [voiceOn, setVoiceOn] = useState(true)
   const lastSpokenRef = useRef('')
+  const ratingOpenedRef = useRef<string | null>(null) // FIX: prevent double rating popup
+  const routeRequestRef = useRef(0) // FIX: race guard
 
   function notifyError(message: string) {
     setToast(message)
     if (toastTimer.current !== null) window.clearTimeout(toastTimer.current)
     toastTimer.current = window.setTimeout(() => setToast(''), 4500)
   }
-
   function stopIncomingSoundLoop() {
-    if (incomingSoundLoop.current !== null) {
-      window.clearInterval(incomingSoundLoop.current)
-      incomingSoundLoop.current = null
-    }
+    if (incomingSoundLoop.current !== null) { window.clearInterval(incomingSoundLoop.current); incomingSoundLoop.current = null }
   }
   async function cancelActiveRide(reason: DriverCancellationReason) {
     if (!ride || cancellingRide) return
@@ -187,29 +202,18 @@ export function DriverHome({ profile }: { profile: Profile }) {
       const { data: { user }, error: authError } = await supabase.auth.getUser()
       if (authError) throw authError
       if (!user) throw new Error('Your session has expired. Please log in again.')
-      const { data, error } = await supabase.from('rides')
-        .update({ status: 'cancelled', cancelled_by: 'driver', cancelled_at: new Date().toISOString(), cancelled_reason: reason, cancellation_fee: 0 })
-        .eq('id', ride.id).eq('driver_id', user.id)
-        .select('id,status,cancelled_by,cancelled_at,cancelled_reason,cancellation_fee').maybeSingle()
+      const { data, error } = await supabase.from('rides').update({ status: 'cancelled', cancelled_by: 'driver', cancelled_at: new Date().toISOString(), cancelled_reason: reason, cancellation_fee: 0 }).eq('id', ride.id).eq('driver_id', user.id).select('id,status,cancelled_by,cancelled_at,cancelled_reason,cancellation_fee').maybeSingle()
       if (error) throw error
       if (!data || data.status !== 'cancelled') throw new Error('Ride could not be cancelled. It may already be finished or you may not have permission.')
-      setShowCancelReasonSheet(false)
-      setRide(null)
-      setRoute(undefined)
-      setShowChat(false)
-      setActiveStepIndex(0)
-    } catch (error) {
-      notifyError(`Could not cancel this trip: ${error instanceof Error ? error.message : String(error)}`)
-    } finally { setCancellingRide(false) }
+      setShowCancelReasonSheet(false); setRide(null); setRoute(undefined); setShowChat(false); setActiveStepIndex(0)
+    } catch (error) { notifyError(`Could not cancel this trip: ${error instanceof Error ? error.message : String(error)}`) } finally { setCancellingRide(false) }
   }
-
   async function openDriverRating(completedRide: Ride) {
-    if (!['completed', 'rated'].includes(completedRide.status) || completedRide.rated) return
-    setRatingRide(completedRide)
-    setPassengerRating(0)
-    setPassengerComment('')
-    setRatingAvailability('checking')
-    setRatingCheckError('')
+    if (!['completed', 'rated'].includes(normalizeRideStatus(completedRide.status)) || (completedRide as any).rated) return
+    // FIX: don't open twice for same ride
+    if (ratingOpenedRef.current === completedRide.id) return
+    ratingOpenedRef.current = completedRide.id
+    setRatingRide(completedRide); setPassengerRating(0); setPassengerComment(''); setRatingAvailability('checking'); setRatingCheckError('')
     const { data: passengerIdentity, error: passengerError } = await supabase.rpc('get_ride_passenger_identity', { p_ride_id: completedRide.id })
     if (passengerError) notifyError(`Could not load passenger details: ${passengerError.message}`)
     const ridePassengerName = completedRide.passenger_name?.trim() || ''
@@ -225,15 +229,10 @@ export function DriverHome({ profile }: { profile: Profile }) {
       if (ratingError) throw ratingError
       if (legacyError) throw legacyError
       setRatingAvailability(rating || legacyRating?.driver_rating != null ? 'already_rated' : 'available')
-    } catch (error) {
-      setRatingCheckError(error instanceof Error ? error.message : String(error))
-      setRatingAvailability('error')
-    }
+    } catch (error) { setRatingCheckError(error instanceof Error ? error.message : String(error)); setRatingAvailability('error') }
   }
-
   useEffect(() => () => { if (toastTimer.current !== null) window.clearTimeout(toastTimer.current) }, [])
   const go = (path: string) => { setShowMenu(false); setTimeout(() => { window.location.assign(path) }, 80) }
-
   async function handlePhoto(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]; if (!file) return
     setUploadingPhoto(true)
@@ -246,11 +245,9 @@ export function DriverHome({ profile }: { profile: Profile }) {
       const finalUrl = `${data.publicUrl}?t=${Date.now()}`
       const { error: profileError } = await supabase.from('profiles').update({ avatar_url: finalUrl } as any).eq('id', profile.id)
       if (profileError) throw profileError
-      setAvatarError(false)
-      setAvatarUrl(finalUrl)
+      setAvatarError(false); setAvatarUrl(finalUrl)
     } catch (err: any) { alert('Photo failed: ' + (err.message || '')) } finally { setUploadingPhoto(false); if (e.target) e.target.value = '' }
   }
-
   async function uploadDoc(type: string, file: File) {
     setUploadingDoc(type)
     try {
@@ -271,7 +268,6 @@ export function DriverHome({ profile }: { profile: Profile }) {
       if (fresh) setDocsList(fresh)
     } catch (e: any) { alert('Upload failed: ' + e.message) } finally { setUploadingDoc(null) }
   }
-
   async function savePickupDistance(newDist: number) {
     const clamped = Math.min(MAX_KM, Math.max(MIN_KM, newDist))
     setSavingDistance(true)
@@ -279,11 +275,8 @@ export function DriverHome({ profile }: { profile: Profile }) {
       const { error } = await supabase.from('profiles').update({ search_radius_km: clamped } as any).eq('id', profile.id)
       if (error) throw error
       setPickupDistance(clamped)
-    } catch (error) {
-      notifyError(`Could not save pickup settings: ${error instanceof Error ? error.message : String(error)}`)
-    } finally { setSavingDistance(false) }
+    } catch (error) { notifyError(`Could not save pickup settings: ${error instanceof Error ? error.message : String(error)}`) } finally { setSavingDistance(false) }
   }
-
   useEffect(() => {
     let active = true
     void (async () => {
@@ -297,10 +290,7 @@ export function DriverHome({ profile }: { profile: Profile }) {
       const failedQuery = [vehicleResult, zonesResult, profileResult, documentsResult].find(result => result.error)
       if (failedQuery?.error) throw failedQuery.error
       if (!active) return
-      const v = vehicleResult.data
-      const zones = zonesResult.data
-      const p = profileResult.data
-      const docs = documentsResult.data
+      const v = vehicleResult.data; const zones = zonesResult.data; const p = profileResult.data; const docs = documentsResult.data
       if (zones) setAllZones(zones as any)
       if (docs) setDocsList(docs)
       if (p) {
@@ -312,17 +302,11 @@ export function DriverHome({ profile }: { profile: Profile }) {
       const zonesFromP = Array.isArray((p as any)?.service_zones) ? (p as any).service_zones : typeof (p as any)?.service_zones === 'string' ? [(p as any).service_zones] : []
       const rawZones = zonesFromV.length ? zonesFromV : zonesFromP
       if (rawZones.length && zones) {
-        const normalized = rawZones.map((z: string) => {
-          const match = (zones as any).find((zz: any) => zz.id === z || zz.name === z || zz.name?.toLowerCase() === String(z).toLowerCase())
-          return match ? match.id : z
-        })
+        const normalized = rawZones.map((z: string) => { const match = (zones as any).find((zz: any) => zz.id === z || zz.name === z || zz.name?.toLowerCase() === String(z).toLowerCase()); return match ? match.id : z })
         setSelectedZones(normalized)
       } else if (rawZones.length) setSelectedZones(rawZones)
       const rt = (v as any)?.ride_type || (p as any)?.ride_type
-      if (rt) {
-        const found = CATEGORIES.find(c => c.id === rt || c.name === rt || String(rt).toLowerCase() === c.name.toLowerCase())
-        if (found) setSelectedRideType(found.id)
-      }
+      if (rt) { const found = CATEGORIES.find(c => c.id === rt || c.name === rt || String(rt).toLowerCase() === c.name.toLowerCase()); if (found) setSelectedRideType(found.id) }
       const mergedV: any = { ...(p || {}), ...(v || {}), ...(vehicle || {}) }
       if (mergedV.vehicle_make || mergedV.make_model) setVMake(mergedV.vehicle_make || String(mergedV.make_model || '').split(' ')[0] || '')
       if (mergedV.vehicle_model) setVModel(mergedV.vehicle_model)
@@ -330,21 +314,14 @@ export function DriverHome({ profile }: { profile: Profile }) {
       if (mergedV.vehicle_color || mergedV.vehicle_colour || mergedV.colour || mergedV.color) setVColour(mergedV.vehicle_color || mergedV.vehicle_colour || mergedV.colour || mergedV.color)
       if (mergedV.vehicle_registration || mergedV.registration) setVReg(mergedV.vehicle_registration || mergedV.registration)
       if (mergedV.vehicle_year || mergedV.year) setVYear(String(mergedV.vehicle_year || mergedV.year))
-      } catch (error) {
-        if (active) notifyError(`Could not load driver details: ${error instanceof Error ? error.message : String(error)}`)
-      }
+      } catch (error) { if (active) notifyError(`Could not load driver details: ${error instanceof Error ? error.message : String(error)}`) }
     })()
     return () => { active = false }
   }, [profile.id, vehicle])
-
   const hasZones = selectedZones.length > 0
   const hasRideType = Boolean(selectedRideType)
   const needsFix = (missingFields || []).length > 0
-  const getDocStatus = (docId: string) => {
-    const found = docsList.find((d: any) => normalizeDocType(d.doc_type || d.document_type) === docId)
-    if (!found) return 'missing'
-    return normalizeStatus(found.status)
-  }
+  const getDocStatus = (docId: string) => { const found = docsList.find((d: any) => normalizeDocType(d.doc_type || d.document_type) === docId); if (!found) return 'missing'; return normalizeStatus(found.status) }
   const identityDoneCount = IDENTITY_DOCS.filter(d => getDocStatus(d.id) !== 'missing').length
   const identityVerifiedCount = IDENTITY_DOCS.filter(d => getDocStatus(d.id) === 'verified').length
   const restDoneCount = REST_DOCS.filter(d => getDocStatus(d.id) !== 'missing').length
@@ -355,24 +332,15 @@ export function DriverHome({ profile }: { profile: Profile }) {
   const docsOk = totalDone === totalCount
   const verified = totalVerified === totalCount
   const canGoOnline = docsOk && verified && vehicleOk && hasZones && hasRideType
-
   async function saveFix() {
     if (!hasZones) { alert('Pick at least 1 Service Area'); return }
     if (!hasRideType) { alert('Pick a Ride Type'); return }
     if (!vMake || !vModel || !vReg) { alert('Fill Vehicle Make, Model, Registration'); return }
     setSavingFix(true)
     try {
-      const payloadVehicles = {
-        driver_id: profile.id, service_zones: selectedZones, ride_type: selectedRideType,
-        vehicle_make: vMake, vehicle_model: vModel, vehicle_color: vColour, vehicle_colour: vColour,
-        vehicle_registration: vReg, vehicle_year: vYear ? Number(vYear) : null,
-        make_model: `${vMake} ${vModel}`.trim(), vehicle_make_model: `${vMake} ${vModel}`.trim(),
-        colour: vColour, registration: vReg, year: vYear ? Number(vYear) : null, updated_at: new Date().toISOString()
-      }
+      const payloadVehicles = { driver_id: profile.id, service_zones: selectedZones, ride_type: selectedRideType, vehicle_make: vMake, vehicle_model: vModel, vehicle_color: vColour, vehicle_colour: vColour, vehicle_registration: vReg, vehicle_year: vYear ? Number(vYear) : null, make_model: `${vMake} ${vModel}`.trim(), vehicle_make_model: `${vMake} ${vModel}`.trim(), colour: vColour, registration: vReg, year: vYear ? Number(vYear) : null, updated_at: new Date().toISOString() }
       const { data: existing } = await supabase.from('driver_vehicles').select('driver_id').eq('driver_id', profile.id).maybeSingle()
-      const { error: vErr } = existing
-        ? await supabase.from('driver_vehicles').update(payloadVehicles).eq('driver_id', profile.id)
-        : await supabase.from('driver_vehicles').insert(payloadVehicles)
+      const { error: vErr } = existing ? await supabase.from('driver_vehicles').update(payloadVehicles).eq('driver_id', profile.id) : await supabase.from('driver_vehicles').insert(payloadVehicles)
       if (vErr) throw vErr
       await supabase.from('profiles').update({ service_zones: selectedZones, ride_type: selectedRideType, vehicle_make: vMake, vehicle_model: vModel, vehicle_color: vColour, vehicle_colour: vColour, vehicle_registration: vReg, vehicle_year: vYear ? Number(vYear) : null } as any).eq('id', profile.id)
       if (reloadVehicle) await reloadVehicle()
@@ -380,7 +348,6 @@ export function DriverHome({ profile }: { profile: Profile }) {
       if ((bundleCredits ?? 0) <= 0) { go('/driver/bundle'); return }
     } catch (e: any) { alert(e.message || 'Could not save') } finally { setSavingFix(false) }
   }
-
   async function toggleOnline() {
     try {
       if (!isOnline && ratingRide) { notifyError('Submit the passenger rating before accepting new requests.'); return }
@@ -409,42 +376,33 @@ export function DriverHome({ profile }: { profile: Profile }) {
       setIsOnline(next)
     } catch (error) { notifyError(`Could not update your availability: ${error instanceof Error ? error.message : String(error)}`) }
   }
-
   async function safeUpsertDriverStatus(payload: any): Promise<boolean> {
     try { const { error } = await supabase.from('driver_status').upsert(payload, { onConflict: 'driver_id' }); if (error) throw error; return true } catch (error) { console.error('Driver availability update failed:', error); return false }
   }
-
   async function accept(id: string) {
-    clearInterval(timer.current)
-    stopIncomingSoundLoop()
-    playSound('incoming')
+    clearInterval(timer.current); timer.current = null
+    stopIncomingSoundLoop(); playSound('incoming')
     try {
       const { error } = await supabase.rpc('accept_ride_with_bundle', { p_ride_id: id })
       if (error) { if (String(error.message || '').includes('NO_CREDITS')) { go('/driver/bundle'); return } throw error }
       const { data, error: rideError } = await supabase.from('rides').select(RIDE_SELECT_COLUMNS).eq('id', id).single()
       if (rideError) throw rideError
       if (!data) throw new Error('The accepted ride could not be loaded.')
-      setRide(data as Ride)
-      setIsOnline(false)
-      setIncoming(null)
-      setIncomingExpiresAt(null)
-      setActiveStepIndex(0)
-      await reloadBundle()
+      setRide(data as Ride); setIsOnline(false); setIncoming(null); setIncomingExpiresAt(null); setActiveStepIndex(0); setCountdown(EXPIRE); await reloadBundle()
     } catch (error) { notifyError(`Could not accept this ride: ${error instanceof Error ? error.message : String(error)}`) }
   }
   async function decline(id: string) {
-    clearInterval(timer.current)
+    clearInterval(timer.current); timer.current = null
     stopIncomingSoundLoop()
     try {
       const { error } = await supabase.rpc('decline_ride', { ride_id_param: id, driver_id_param: profile.id })
       if (error) throw error
-      setIncoming(null)
-      setIncomingExpiresAt(null)
+      setIncoming(null); setIncomingExpiresAt(null); setCountdown(EXPIRE)
     } catch (error) { notifyError(`Could not decline this ride: ${error instanceof Error ? error.message : String(error)}`) }
   }
   async function handleTripAction() {
     if (!ride) return
-    const status = String(ride.status).toLowerCase()
+    const status = normalizeRideStatus(ride.status)
     if (status === 'cancelled') { notifyError('Cannot complete a cancelled ride.'); return }
     try {
       if (status === 'accepted') {
@@ -452,68 +410,47 @@ export function DriverHome({ profile }: { profile: Profile }) {
         if (!coords) { notifyError('Waiting for a valid GPS location before confirming arrival.'); return }
         const distanceMeters = getDistanceKm(coords[1], coords[0], Number(ride.pickup_lat), Number(ride.pickup_lng)) * 1000
         if (!Number.isFinite(distanceMeters) || distanceMeters > 50) { notifyError(`Move within 50 metres of the pickup. You are about ${Math.round(distanceMeters)} metres away.`); return }
-        const arrivedRide = await updateRide(ride.id, { status: 'arrived' })
-        setRide(arrivedRide)
-        return
+        const arrivedRide = await updateRide(ride.id, { status: 'arrived' }); setRide(arrivedRide); return
       }
-      if (status === 'arrived') {
-        const startedRide = await updateRide(ride.id, { status: 'in_progress' })
-        setRide(startedRide)
-        setActiveStepIndex(0)
-        return
-      }
+      if (status === 'arrived') { const startedRide = await updateRide(ride.id, { status: 'in_progress' }); setRide(startedRide); setActiveStepIndex(0); return }
       if (status === 'in_progress') {
         const { error } = await supabase.rpc('complete_ride', { p_ride_id: ride.id })
         if (error) throw error
         const { data, error: queryError } = await supabase.from('rides').select(RIDE_SELECT_COLUMNS).eq('id', ride.id).single()
         if (queryError) throw queryError
-        if (!data || data.status !== 'completed') throw new Error('The ride was not completed.')
-        void openDriverRating(data as Ride)
-        setRide(null)
-        setRoute(undefined)
-        setShowChat(false)
-        setIsOnline(false)
-        setActiveStepIndex(0)
-        await reloadBundle()
-        return
+        if (!data || normalizeRideStatus(data.status) !== 'completed') throw new Error('The ride was not completed.')
+        void openDriverRating(data as Ride); setRide(null); setRoute(undefined); setShowChat(false); setIsOnline(false); setActiveStepIndex(0); await reloadBundle(); return
       }
       notifyError(`This ride cannot advance from "${status}".`)
     } catch (error) { notifyError(`Could not update the ride: ${error instanceof Error ? error.message : String(error)}`) }
   }
   async function submitPassengerRating() {
     if (!ratingRide) return
-    if (!['completed', 'rated'].includes(ratingRide.status) || ratingAvailability !== 'available') { notifyError('Only unrated completed rides can be rated.'); return }
+    if (!['completed', 'rated'].includes(normalizeRideStatus(ratingRide.status)) || ratingAvailability !== 'available') { notifyError('Only unrated completed rides can be rated.'); return }
     if (passengerRating === 0) { notifyError('Select a star rating before submitting.'); return }
     if (passengerRating < 4 && !passengerComment.trim()) { notifyError('Add a comment for ratings below 4 stars.'); return }
     setRatingBusy(true)
     try {
       const { error } = await supabase.rpc('submit_ride_rating', { p_ride_id: ratingRide.id, p_rating: passengerRating, p_comment: passengerComment.trim() || null })
       if (error) throw error
-      setRatingRide(null)
-      setPassengerRating(0)
-      setPassengerComment('')
+      ratingOpenedRef.current = null; setRatingRide(null); setPassengerRating(0); setPassengerComment('')
     } catch (error) { notifyError(`Could not submit passenger rating: ${error instanceof Error ? error.message : String(error)}`) } finally { setRatingBusy(false) }
   }
   async function closeDriverRating() {
     if (!ratingRide || ratingClosing) return
     setRatingClosing(true)
     try {
-      const { data, error } = await supabase.from('rides').update({ status: 'closed', rated: true }).eq('id', ratingRide.id).eq('driver_id', profile.id).select('id').maybeSingle()
+      // FIX: do NOT mark rated=true if driver didn't rate - only close the popup
+      const { data, error } = await supabase.from('rides').update({ status: 'closed' }).eq('id', ratingRide.id).eq('driver_id', profile.id).select('id').maybeSingle()
       if (error) throw error
       if (!data) throw new Error('The completed ride could not be closed.')
-      setRatingRide(null)
-      setRatingAvailability('idle')
-      setRatingCheckError('')
-      setPassengerName('Passenger')
+      ratingOpenedRef.current = null; setRatingRide(null); setRatingAvailability('idle'); setRatingCheckError(''); setPassengerName('Passenger')
     } catch (error) { notifyError(`Could not close this completed ride: ${error instanceof Error ? error.message : String(error)}`) } finally { setRatingClosing(false) }
   }
   useEffect(() => {
     let active = true
     void (async () => {
-      const staleTestRideCutoff = new Date(Date.now() - 60 * 60 * 1000).toISOString()
-      const { error: staleTestRideError } = await supabase.from('rides').update({ status: 'closed', rated: true }).eq('driver_id', profile.id).eq('fare', 2).in('status', ['completed', 'rated']).lt('created_at', staleTestRideCutoff)
-      if (!active) return
-      if (staleTestRideError) notifyError(`Could not close an expired R2 test ride: ${staleTestRideError.message}`)
+      // FIX: R2 test hack REMOVED - never auto-close real rides in production
       const { data: activeRide, error: activeRideError } = await supabase.from('rides').select(RIDE_SELECT_COLUMNS).eq('driver_id', profile.id).in('status', ['accepted', 'arrived', 'in_progress']).order('created_at', { ascending: false }).limit(1).maybeSingle()
       if (!active) return
       if (activeRideError) { notifyError(`Could not restore your active ride: ${activeRideError.message}`); return }
@@ -527,56 +464,74 @@ export function DriverHome({ profile }: { profile: Profile }) {
   }, [profile.id])
   useEffect(() => {
     if (!ride) return
-    const channel = createRealtimeChannel(`driver-ride-${ride.id}`)
-      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'rides', filter: `id=eq.${ride.id}` }, payload => {
-        const updatedRide = payload.new as Ride
-        if (updatedRide.status === 'completed') { void openDriverRating(updatedRide); setRide(null); setRoute(undefined); setShowChat(false); setIsOnline(false); void reloadBundle() }
-        else if (updatedRide.status === 'cancelled') { setRide(null); setRatingRide(null); setRatingAvailability('idle'); setRoute(undefined); setShowChat(false); notifyError('This ride was cancelled.') }
-        else { setRide(updatedRide) }
-      }).subscribe()
+    const channel = createRealtimeChannel(`driver-ride-${ride.id}`).on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'rides', filter: `id=eq.${ride.id}` }, payload => {
+      const updatedRide = payload.new as Ride
+      const st = normalizeRideStatus(updatedRide.status)
+      if (st === 'completed') { void openDriverRating(updatedRide); setRide(null); setRoute(undefined); setShowChat(false); setIsOnline(false); void reloadBundle() }
+      else if (st === 'cancelled') { setRide(null); setRatingRide(null); setRatingAvailability('idle'); setRoute(undefined); setShowChat(false); notifyError('This ride was cancelled.') }
+      else { setRide(updatedRide) }
+    }).subscribe()
     return () => { void supabase.removeChannel(channel) }
   }, [ride?.id])
+  // FIX: reset step index when route/status changes
+  useEffect(() => { setActiveStepIndex(0) }, [ride?.id, ride?.status, route?.geometry?.coordinates?.length])
   useEffect(() => {
-    if (!ride || !['accepted', 'arrived', 'in_progress'].includes(String(ride.status).toLowerCase())) { setRoute(undefined); return }
-    const navigatingToDropoff = ride.status === 'in_progress'
+    if (!ride || !['accepted', 'arrived', 'in_progress'].includes(normalizeRideStatus(ride.status))) { setRoute(undefined); return }
+    const navigatingToDropoff = normalizeRideStatus(ride.status) === 'in_progress'
     const destination: [number, number] = navigatingToDropoff ? [Number(ride.dropoff_lng), Number(ride.dropoff_lat)] : [Number(ride.pickup_lng), Number(ride.pickup_lat)]
     if (!destination.every(Number.isFinite)) { setRoute(undefined); notifyError('Could not start navigation because the destination coordinates are invalid.'); return }
     let active = true
     let refreshing = false
     let hasRoute = false
     let hasReportedFailure = false
+    let lastOrigin: [number, number] | null = null
     const refreshRoute = async () => {
       if (refreshing) return
       const origin = locationRef.current || lastLoc.current
       if (!origin || !origin.every(Number.isFinite)) return
+      // BILL FIX: skip if moved <100m and we already have a route
+      if (lastOrigin && hasRoute) {
+        const movedM = getDistanceKm(lastOrigin[1], lastOrigin[0], origin[1], origin[0]) * 1000
+        if (movedM < 100) return
+      }
       refreshing = true
+      const myRequest = ++routeRequestRef.current
       const fallbackRoute = makeStraightRoute(origin, destination)
       if (!hasRoute) setRoute(fallbackRoute)
       try {
-        const nextRoute = await getRoute(origin, destination)
-        if (!active) return
-        if (!nextRoute.geometry?.coordinates || nextRoute.geometry.coordinates.length < 2) throw new Error('TomTom returned no route geometry.')
-        setRoute(nextRoute)
-        hasRoute = true
-        hasReportedFailure = false
+        const rawRoute = await getCachedRoute(origin, destination)
+        if (!active || myRequest !== routeRequestRef.current) return
+        const nextRoute = toDriverRouteFeature(rawRoute)
+        if (!nextRoute) throw new Error('TomTom returned no route geometry.')
+        lastOrigin = origin
+        setRoute(nextRoute); hasRoute = true; hasReportedFailure = false
       } catch (error) {
-        if (!active) return
-        setRoute(fallbackRoute)
-        hasRoute = true
+        if (!active || myRequest !== routeRequestRef.current) return
+        lastOrigin = origin
+        setRoute(fallbackRoute); hasRoute = true
         if (!hasReportedFailure) { notifyError(`TomTom directions unavailable; showing a direct route instead: ${error instanceof Error ? error.message : String(error)}`); hasReportedFailure = true }
       } finally { refreshing = false }
     }
     void refreshRoute()
-    const interval = window.setInterval(() => { void refreshRoute() }, 15000)
+    // BILL FIX: 30s not 15s, + moved-only check above
+    const interval = window.setInterval(() => { void refreshRoute() }, 30000)
     return () => { active = false; window.clearInterval(interval) }
-  }, [ride?.id, ride?.status, Boolean(location)])
+    // FIX: deps only ride id/status - NOT Boolean(location) - stops restart on GPS drift
+  }, [ride?.id, ride?.status])
   useEffect(() => {
     if (!incoming) return
+    let active = true
     const expiry = Date.parse(incomingExpiresAt || '') || Date.now() + EXPIRE * 1000
     const updateCountdown = () => Math.max(0, Math.ceil((expiry - Date.now()) / 1000))
     setCountdown(updateCountdown())
-    timer.current = window.setInterval(() => { const remaining = updateCountdown(); setCountdown(remaining); if (remaining <= 0) void decline(incoming.id) }, 1000)
-    return () => clearInterval(timer.current)
+    const incomingId = incoming.id
+    timer.current = window.setInterval(() => {
+      if (!active) return
+      const remaining = updateCountdown(); setCountdown(remaining)
+      // FIX: only decline this exact incoming, if still current
+      if (remaining <= 0 && incomingRideRef.current?.id === incomingId) void decline(incomingId)
+    }, 1000)
+    return () => { active = false; clearInterval(timer.current); timer.current = null }
   }, [incoming?.id, incomingExpiresAt])
   useEffect(() => {
     if (!isOnline || ride) return
@@ -592,28 +547,23 @@ export function DriverHome({ profile }: { profile: Profile }) {
           const dist = getDistanceKm(driverCoordinates[1], driverCoordinates[0], pickupLat, pickupLng)
           if (dist > pickupRef.current) { await decline(payload.new.ride_id); return }
         }
-        setIncomingExpiresAt(payload.new.expires_at || null)
-        setIncoming(data as Ride)
+        setIncomingExpiresAt(payload.new.expires_at || null); setIncoming(data as Ride)
       } else if (payload.new?.ride_id && incomingRideRef.current?.id === payload.new.ride_id) { stopIncomingSoundLoop(); setIncomingExpiresAt(null); setIncoming(null) }
     }).subscribe(); return () => { supabase.removeChannel(ch); stopIncomingSoundLoop() }
   }, [isOnline, ride])
-
-  // UPGRADED: fetch today earnings
   useEffect(() => {
     let active = true
     void (async () => {
       const start = new Date(); start.setHours(0,0,0,0)
       const { data } = await supabase.from('rides').select('fare').eq('driver_id', profile.id).eq('status', 'completed').gte('completed_at', start.toISOString())
       if (!active || !data) return
-      setTodayTrips(data.length)
-      setTodayEarnings(data.reduce((s, r: any) => s + Number(r.fare || 0), 0))
+      setTodayTrips(data.length); setTodayEarnings(data.reduce((s, r: any) => s + Number(r.fare || 0), 0))
     })()
     return () => { active = false }
   }, [profile.id, ride])
-
   const pct = ((pickupDistance - MIN_KM) / (MAX_KM - MIN_KM)) * 100
-  const navigationMetrics = ride && route && location ? getRemainingRouteMetrics(route, location, Number((route as any).durationMin)) : null
-  const routeRemaining = ride?.status === 'in_progress' ? navigationMetrics : null
+  const navigationMetrics = ride && route && location ? getRemainingRouteMetrics(route, location, Number((route as any).durationMin ?? (route as any).duration / 60)) : null
+  const routeRemaining = normalizeRideStatus(ride?.status) === 'in_progress' ? navigationMetrics : null
   const initials = (profile.full_name || 'N').split(' ').map(w=>w[0]).join('').slice(0,2).toUpperCase()
   const showAvatar = avatarUrl && !avatarError
   const arrivalDistanceMeters = ride && location ? getDistanceKm(location[1], location[0], Number(ride.pickup_lat), Number(ride.pickup_lng)) * 1000 : null
@@ -624,7 +574,6 @@ export function DriverHome({ profile }: { profile: Profile }) {
   const turnLoc = currentStep?.maneuver?.location as [number, number] | undefined
   const distanceToTurn = location && turnLoc ? getDistanceKm(location[1], location[0], turnLoc[1], turnLoc[0]) * 1000 : null
   const distanceLabel = distanceToTurn != null ? formatTurnDistance(distanceToTurn) : ''
-
   useEffect(() => {
     if (!location || !steps.length) return
     let best = activeStepIndex
@@ -637,19 +586,13 @@ export function DriverHome({ profile }: { profile: Profile }) {
     }
     if (best !== activeStepIndex) setActiveStepIndex(best)
   }, [location, route])
-
   useEffect(() => {
     if (!voiceOn || !ride || !steps.length) return
     const spoken = `${instruction}|${distanceLabel}`
     if (lastSpokenRef.current === spoken) return
     lastSpokenRef.current = spoken
-    try {
-      window.speechSynthesis?.cancel()
-      const u = new SpeechSynthesisUtterance(distanceLabel ? `${distanceLabel}, ${instruction}` : instruction)
-      u.rate = 1.05; window.speechSynthesis?.speak(u)
-    } catch {}
+    try { window.speechSynthesis?.cancel(); const u = new SpeechSynthesisUtterance(distanceLabel ? `${distanceLabel}, ${instruction}` : instruction); u.rate = 1.05; window.speechSynthesis?.speak(u) } catch {}
   }, [instruction, distanceLabel, voiceOn, ride])
-
   const PickupDistanceCard = (
     <div style={{ background: isDark ? '#111a2a' : '#ffffff', borderRadius: 20, padding: 18, color: THEME_TEXT, border: `1px solid ${THEME_BORDER}` }}>
       <div style={{ fontWeight: 700, fontSize: 15 }}>Maximum pickup distance</div>
@@ -667,23 +610,20 @@ export function DriverHome({ profile }: { profile: Profile }) {
       {savingDistance && <div style={{ fontSize: 11, color: BLUE, marginTop: 6, textAlign: 'center' }}>Saving...</div>}
     </div>
   )
-
   return (
     <div style={{ height: '100dvh', position: 'relative', overflow: 'hidden', background: THEME_BG }}>
       <input ref={fileRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={handlePhoto} />
       <div style={{ position: 'absolute', top: 56, left: 0, right: 0, bottom: 0 }}>
-        <DriverTomTomMap center={location} driverLocation={location || undefined} accuracy={gpsAccuracy} route={route} followDriver={Boolean(ride)} routeColor="#2563eb" routeDashed={ride?.status === 'accepted'} theme={theme} />
+        <DriverTomTomMap center={location} driverLocation={location || undefined} accuracy={gpsAccuracy} route={route} followDriver={Boolean(ride)} routeColor="#2563eb" routeDashed={normalizeRideStatus(ride?.status) === 'accepted'} theme={theme} />
         {ride && <div role="status" style={{ position: 'absolute', top: 12, left: 12, right: 68, zIndex: 4, padding: '12px 14px', borderRadius: 16, background: '#2563eb', color: 'white', boxShadow: '0 4px 16px #0004', display: 'flex', gap: 12, alignItems: 'center' }}>
           <div style={{ width: 42, height: 42, flex: 'none', borderRadius: 12, background: 'rgba(255,255,255,0.2)', display: 'grid', placeItems: 'center', fontSize: 26 }}>{turnArrow}</div>
           <div style={{ minWidth: 0 }}>
             <div style={{ fontWeight: 800, fontSize: 15, lineHeight: 1.25 }}>{distanceLabel ? `${distanceLabel} — ` : ''}{instruction}</div>
-            <div style={{ color: '#DCE9FF', fontSize: 12, marginTop: 4 }}>Navigating to {ride.status === 'in_progress' ? 'Drop-off' : 'Pickup'}{navigationMetrics ? ` • ${navigationMetrics.distanceKm.toFixed(1)}km • ${Math.max(1, Math.ceil(navigationMetrics.durationMin))} mins` : ''}</div>
+            <div style={{ color: '#DCE9FF', fontSize: 12, marginTop: 4 }}>Navigating to {normalizeRideStatus(ride.status) === 'in_progress' ? 'Drop-off' : 'Pickup'}{navigationMetrics ? ` • ${navigationMetrics.distanceKm.toFixed(1)}km • ${Math.max(1, Math.ceil(navigationMetrics.durationMin))} mins` : ''}</div>
           </div>
           <button onClick={() => setVoiceOn(v => !v)} style={{ marginLeft: 'auto', width: 36, height: 36, flex: 'none', border: 0, borderRadius: 10, background: 'rgba(255,255,255,0.2)', color: 'white', fontSize: 16 }}>{voiceOn ? '🔊' : '🔇'}</button>
         </div>}
       </div>
-
-      {/* UPGRADED HEADER */}
       <header style={{ position: 'relative', zIndex: 300, display: 'flex', gap: 10, padding: 12, background: THEME_BG, borderBottom: `1px solid ${THEME_BORDER}`, alignItems: 'center' }}>
         <button onClick={() => setShowMenu(true)} style={{ width: 44, height: 44, borderRadius: '50%', border: `1px solid ${THEME_BORDER}`, background: isDark ? '#1e293b' : '#fff', display: 'grid', placeItems: 'center', fontSize: 20, fontWeight: 800, color: THEME_TEXT, cursor: 'pointer', flexShrink: 0 }}>☰</button>
         <button onClick={() => go('/driver/bundle')} style={{ flex: 1, borderRadius: 16, padding: '10px 12px', border: `1px solid ${isDark ? '#334155' : '#DBEAFE'}`, background: isDark ? '#1e293b' : '#EFF6FF', cursor: 'pointer', textAlign: 'left' }}>
@@ -692,7 +632,6 @@ export function DriverHome({ profile }: { profile: Profile }) {
         </button>
         <button onClick={() => setTheme(isDark ? 'light' : 'dark')} style={{ width: 44, height: 44, borderRadius: '50%', border: `1px solid ${THEME_BORDER}`, background: isDark ? '#1e293b' : '#fff', display: 'grid', placeItems: 'center', fontSize: 18, cursor: 'pointer', flexShrink: 0 }}>{isDark ? '☀️' : '🌙'}</button>
       </header>
-
       {needsFix && (
         <div onClick={() => setShowFix(true)} style={{ position: 'relative', zIndex: 250, margin: '8px 12px 0', padding: '10px 14px', borderRadius: 999, background: isDark ? '#7F1D1D' : '#FEF3F2', color: isDark ? '#FECACA' : '#B42318', fontSize: 12, fontWeight: 700, border: `1px solid ${isDark ? '#991B1B' : '#FECACA'}`, display: 'flex', justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer' }}>
           <span>⚠️ Fix: {missingLabels.join(', ')}</span>
@@ -729,9 +668,7 @@ export function DriverHome({ profile }: { profile: Profile }) {
               {!hasGpsFix && (
                 <div role="status" style={{ marginTop: 10, textAlign: 'center', color: THEME_SUB, fontSize: 12 }}>
                   {gpsError || (!window.isSecureContext ? 'Location requires a secure (HTTPS) connection.' : '')}
-                  {window.isSecureContext && 'geolocation' in navigator && (
-                    <button onClick={requestLocation} style={{ display: 'block', margin: '8px auto 0', padding: '9px 16px', border: 0, borderRadius: 999, background: BLUE, color: 'white', fontWeight: 800, cursor: 'pointer' }}>Enable Location</button>
-                  )}
+                  {window.isSecureContext && 'geolocation' in navigator && (<button onClick={requestLocation} style={{ display: 'block', margin: '8px auto 0', padding: '9px 16px', border: 0, borderRadius: 999, background: BLUE, color: 'white', fontWeight: 800, cursor: 'pointer' }}>Enable Location</button>)}
                 </div>
               )}
             </div>
@@ -740,18 +677,18 @@ export function DriverHome({ profile }: { profile: Profile }) {
               <div style={{ display: 'flex', justifyContent: 'space-between' }}><h3 style={{ margin: 0, fontSize: 20, fontWeight: 800, color: THEME_TEXT }}>R{ride.fare}</h3><span style={{ background: isDark ? '#fff' : '#101828', color: isDark ? '#000' : '#fff', padding: '4px 10px', borderRadius: 99, fontSize: 11, fontWeight: 700 }}>CASH • CARD</span></div>
               <p style={{ fontSize: 13, color: THEME_SUB, margin: '8px 0' }}>{ride.pickup_address} → {ride.dropoff_address}</p>
               {routeRemaining && <p style={{ fontSize: 13, color: BLUE, fontWeight: 800, margin: '0 0 8px' }}>About {routeRemaining.distanceKm.toFixed(1)} km • {Math.max(1, Math.ceil(routeRemaining.durationMin))} min remaining</p>}
-              {ride.status === 'accepted' && (
+              {normalizeRideStatus(ride.status) === 'accepted' && (
                 <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
                   <button type="button" disabled={cancellingRide} onClick={() => setShowCancelReasonSheet(true)} style={{ padding: '12px 14px', border: '1px solid #FECACA', borderRadius: 12, background: isDark ? '#451a1a' : '#FEF2F2', color: '#B42318', fontWeight: 800, opacity: cancellingRide ? 0.6 : 1 }}>Cancel Trip</button>
                 </div>
               )}
               <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
                 <button onClick={() => setShowChat(true)} aria-label="Chat with passenger" style={{ padding: 12, borderRadius: 100, background: isDark ? '#1e293b' : '#F2F4F7', border: `1px solid ${THEME_BORDER}`, width: 48, height: 48 }}>💬</button>
-                <button onClick={() => void handleTripAction()} disabled={ride.status === 'accepted' && (arrivalDistanceMeters === null || arrivalDistanceMeters > 50)} style={{ flex: 1, minHeight: 48, padding: 14, borderRadius: 100, background: ride.status === 'accepted' && (arrivalDistanceMeters === null || arrivalDistanceMeters > 50) ? '#98A2B3' : BLUE, color: 'white', border: 0, fontWeight: 800, fontSize: 15 }}>
-                  {ride.status === 'accepted' ? 'Arrived' : ride.status === 'arrived' ? 'Start ride' : ride.status === 'in_progress' ? 'Complete ride' : 'Ride update unavailable'}
+                <button onClick={() => void handleTripAction()} disabled={normalizeRideStatus(ride.status) === 'accepted' && (arrivalDistanceMeters === null || arrivalDistanceMeters > 50)} style={{ flex: 1, minHeight: 48, padding: 14, borderRadius: 100, background: normalizeRideStatus(ride.status) === 'accepted' && (arrivalDistanceMeters === null || arrivalDistanceMeters > 50) ? '#98A2B3' : BLUE, color: 'white', border: 0, fontWeight: 800, fontSize: 15 }}>
+                  {normalizeRideStatus(ride.status) === 'accepted' ? 'Arrived' : normalizeRideStatus(ride.status) === 'arrived' ? 'Start ride' : normalizeRideStatus(ride.status) === 'in_progress' ? 'Complete ride' : 'Ride update unavailable'}
                 </button>
               </div>
-              {ride.status === 'arrived' && <button type="button" onClick={() => setShowCancelReasonSheet(true)} disabled={cancellingRide} style={{ width: '100%', minHeight: 44, marginTop: 10, border: '1px solid #FECACA', borderRadius: 12, background: isDark ? '#451a1a' : '#FEF2F2', color: '#B42318', fontWeight: 800, opacity: cancellingRide ? 0.6 : 1 }}>{cancellingRide ? 'Cancelling…' : 'Cancel Trip'}</button>}
+              {normalizeRideStatus(ride.status) === 'arrived' && <button type="button" onClick={() => setShowCancelReasonSheet(true)} disabled={cancellingRide} style={{ width: '100%', minHeight: 44, marginTop: 10, border: '1px solid #FECACA', borderRadius: 12, background: isDark ? '#451a1a' : '#FEF2F2', color: '#B42318', fontWeight: 800, opacity: cancellingRide ? 0.6 : 1 }}>{cancellingRide ? 'Cancelling…' : 'Cancel Trip'}</button>}
             </div>
           )}
         </BottomSheet>
@@ -770,9 +707,7 @@ export function DriverHome({ profile }: { profile: Profile }) {
             {ratingAvailability === 'already_rated' && <p role="status" style={{ color: THEME_SUB }}>You already rated this trip.</p>}
             {ratingAvailability === 'available' && <>
               <div style={{ display: 'flex', justifyContent: 'center', gap: 4, margin: '12px 0' }}>
-                {[1, 2, 3, 4, 5].map(stars => (
-                  <button key={stars} onClick={() => setPassengerRating(stars)} aria-label={`${stars} stars`} style={{ minWidth: 44, minHeight: 44, fontSize: 34, color: passengerRating >= stars ? '#F59E0B' : THEME_SUB, background: 'transparent', border: 0 }}>{passengerRating >= stars ? '★' : '☆'}</button>
-                ))}
+                {[1, 2, 3, 4, 5].map(stars => (<button key={stars} onClick={() => setPassengerRating(stars)} aria-label={`${stars} stars`} style={{ minWidth: 44, minHeight: 44, fontSize: 34, color: passengerRating >= stars ? '#F59E0B' : THEME_SUB, background: 'transparent', border: 0 }}>{passengerRating >= stars ? '★' : '☆'}</button>))}
               </div>
               <textarea value={passengerComment} onChange={event => setPassengerComment(event.target.value)} placeholder={passengerRating > 0 && passengerRating < 4 ? 'Comment required for ratings below 4 stars' : 'Comment (optional)'} style={{ width: '100%', minHeight: 80, boxSizing: 'border-box', padding: 12, borderRadius: 12, background: isDark ? '#0b1120' : '#F2F4F7', color: THEME_TEXT, border: `1px solid ${THEME_BORDER}` }} />
               <button onClick={() => void submitPassengerRating()} disabled={ratingBusy || passengerRating === 0 || (passengerRating < 4 && !passengerComment.trim())} style={{ width: '100%', minHeight: 48, marginTop: 12, border: 0, borderRadius: 12, background: ratingBusy || passengerRating === 0 || (passengerRating < 4 && !passengerComment.trim()) ? '#98A2B3' : BLUE, color: 'white', fontWeight: 800 }}>{ratingBusy ? 'Submitting…' : passengerRating === 0 ? 'Select Stars' : passengerRating < 4 && !passengerComment.trim() ? 'Add a comment' : 'Submit rating'}</button>

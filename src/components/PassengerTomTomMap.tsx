@@ -5,10 +5,6 @@ import { parseRouteCoordinates } from '../lib/routePolyline'
 
 const TOMTOM_KEY = import.meta.env.VITE_TOMTOM_API_KEY as string
 
-function parseRouteToLngLats(route: any): [number, number][] {
-  return parseRouteCoordinates(route)
-}
-
 function makeMarker(bg: string, size: number, emoji?: string) {
   const el = document.createElement('div')
   el.style.width = `${size}px`
@@ -40,6 +36,15 @@ function getStyle(theme: 'dark' | 'light') {
   } as any
 }
 
+// FIX: 1 parse only, full key = length + first + middle + last
+function getRouteKey(coords: [number, number][]): string {
+  if (!coords.length) return 'none'
+  const first = coords[0]
+  const last = coords[coords.length - 1]
+  const mid = coords[Math.floor(coords.length / 2)]
+  return `${coords.length}|${first[0].toFixed(4)},${first[1].toFixed(4)}|${mid[0].toFixed(4)},${mid[1].toFixed(4)}|${last[0].toFixed(4)},${last[1].toFixed(4)}`
+}
+
 export function PassengerTomTomMap({ center, route, driverLocation, pickupLocation, accuracy, availableCars = [], theme = 'light', routeColor = '#2A5BD7', routeDashed = false, fitRoute = true, onMapMove }: { center: [number, number] | null; route?: any; driverLocation?: [number, number]; pickupLocation?: [number, number]; accuracy?: number | null; availableCars?: any[]; theme?: 'dark' | 'light'; routeColor?: string; routeDashed?: boolean; fitRoute?: boolean; onMapMove?: (coords: [number, number]) => void }) {
   const [mapFailed, setMapFailed] = useState(false)
   const [mapFallbackReason, setMapFallbackReason] = useState('')
@@ -54,7 +59,6 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
   const userHasDraggedRef = useRef(false)
   const onMapMoveRef = useRef(onMapMove)
   const lastDraggedCenterRef = useRef<[number, number] | null>(null)
-  const routeRef = useRef(route)
   const lastRouteKey = useRef('')
   const lastTheme = useRef(theme)
   const lastCenter = useRef<[number, number] | null>(null)
@@ -62,18 +66,16 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
   const lastCarsKey = useRef('')
 
   useEffect(() => { onMapMoveRef.current = onMapMove }, [onMapMove])
-  useEffect(() => { routeRef.current = route }, [route])
 
-  // FIX 1: CREATE MAP ONCE - start at Polokwane if no GPS yet, never delete on GPS flip
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return
     try {
-      const routeCenter = parseRouteToLngLats(routeRef.current)[0]
+      const routeCenter = parseRouteCoordinates(route)[0]
       const safeCenter = isValidLocation(center) ? center
         : isValidLocation(lastDraggedCenterRef.current) ? lastDraggedCenterRef.current
         : isValidLocation(driverLocation) ? driverLocation
         : isValidLocation(routeCenter) ? routeCenter
-        : [29.4689, -23.9045] as [number, number] // Polokwane fallback [lng, lat]
+        : [29.4689, -23.9045] as [number, number]
       lastCenter.current = safeCenter
       setMapFailed(false)
       setMapFallbackReason('')
@@ -85,7 +87,6 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
       })
       lastTheme.current = theme
       map.setPadding({ top: 0, bottom: 220, left: 0, right: 0 })
-      // FIXED: Don't show banner on 1-off tile error. Only if 5+ errors in 3s, and clear on load.
       let errorCount = 0
       let errorTimer: any = null
       map.on('error', (e: any) => {
@@ -128,23 +129,21 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
       setMapFailed(true)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []) // EMPTY = once only
+  }, [])
 
-  // FIX 2: CENTER - only jump if moved > 30m and user did NOT drag
   useEffect(() => {
     const map = mapRef.current
     if (!map || !isValidLocation(center)) return
-    if (userHasDraggedRef.current) return // user dragged = don't snap back
+    if (userHasDraggedRef.current) return
     if (lastCenter.current) {
       const dLat = (center[1] - lastCenter.current[1]) * 111000
       const dLng = (center[0] - lastCenter.current[0]) * 98000
-      if (Math.hypot(dLat, dLng) < 30) return // <30m jitter = ignore
+      if (Math.hypot(dLat, dLng) < 30) return
     }
     lastCenter.current = center
     map.jumpTo({ center })
   }, [center])
 
-  // FIX 3: THEME - only reload if really changed
   useEffect(() => {
     const map = mapRef.current
     if (!map) return
@@ -158,12 +157,11 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
         map.jumpTo({ center: [c.lng, c.lat], zoom: z })
         if (driverMarkerRef.current) driverMarkerRef.current.addTo(map)
         carMarkersRef.current.forEach(m => m.addTo(map))
-        lastRouteKey.current = '' // force route redraw after style reload
+        lastRouteKey.current = ''
       })
     } catch {}
   }, [theme])
 
-  // FIX 4: DRIVER GPS - throttle 1s + ignore <5m
   useEffect(() => {
     const map = mapRef.current
     if (!map) return
@@ -226,7 +224,6 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
     }
   }, [pickupLocation])
 
-  // FIX 5: CARS - only rebuild if cars actually changed
   useEffect(() => {
     const map = mapRef.current; if (!map) return
     const key = JSON.stringify((availableCars || []).map((c: any) => `${c.id || ''}:${c.lng || c.current_lng}:${c.lat || c.current_lat}`).sort())
@@ -243,14 +240,14 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
     } catch {}
   }, [availableCars])
 
-  // FIX 6: ROUTE - only redraw + fitBounds when route actually changes, fit only once per new route
   useEffect(() => {
     const map = mapRef.current; if (!map) return
     const routeId = 'passenger-route'; const outlineId = 'passenger-route-outline'
-    const coordsKey = route ? JSON.stringify(parseRouteToLngLats(route).slice(0, 2)) + '|' + JSON.stringify(parseRouteToLngLats(route).slice(-2)) : 'none'
+    // FIX: parse ONCE, key from full route
+    const coords = parseRouteCoordinates(route)
+    const coordsKey = route ? getRouteKey(coords) : 'none'
     const isNewRoute = coordsKey !== lastRouteKey.current
     if (!isNewRoute && route) {
-      // Same route, just update color if needed - don't fitBounds again
       try {
         if (map.getLayer(routeId)) {
           map.setPaintProperty(routeId, 'line-color', routeColor)
@@ -271,7 +268,6 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
           routeMarkersRef.current = []
           return
         }
-        const coords = parseRouteToLngLats(route)
         if (coords.length < 2) return
         const geo = { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: coords } } as any
         if (map.getSource(routeId) && map.getSource(outlineId)) {

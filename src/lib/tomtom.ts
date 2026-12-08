@@ -1,4 +1,4 @@
-// src/lib/tomtom.ts - FINAL - ANTI-SPIKE - GPS 9 Marmer Street - No Ward 20 - No Municipality
+// src/lib/tomtom.ts - FINAL - ANTI-SPIKE - GPS 9 Marmer Street
 import { OpenLocationCode } from 'open-location-code'
 const KEY = import.meta.env.VITE_TOMTOM_API_KEY as string
 const olc = new OpenLocationCode()
@@ -16,14 +16,11 @@ export function decodePlusCode(code:string){
 function isKeyOk(){return !(!KEY||KEY==='undefined'||KEY.length<10)}
 const reverseCache=new Map<string,string>()
 const searchCache=new Map<string,any[]>()
-const routeCache=new Map<string,any>()
+const routeCache=new Map<string,{at:number,data:any}>()
 const nearestCache=new Map<string,string|null>()
 
-// ===== ANTI-SPIKE PROTECTION =====
-// 1 trip = ~5 search + 1 reverse + 1 route. This stops a bug / loop from burning quota like Google.
 const DAILY_LIMITS = { search: 800, reverse: 300, route: 300 }
 
-// FIX: counts survive reload - old code reset to 0 on every refresh, so limit never worked
 function loadCounts(){
   try{
     const raw = localStorage.getItem('tomtom_counts')
@@ -43,7 +40,6 @@ function canCall(kind: 'search'|'reverse'|'route'): boolean {
   saveCounts()
   return true
 }
-// Throttle: max 1 TomTom call per 600ms per kind - was 300ms, typing still spammed
 let lastSearchAt = 0
 let lastReverseAt = 0
 let lastRouteAt = 0
@@ -56,10 +52,8 @@ async function throttle(kind: 'search'|'reverse'|'route') {
   else if (kind === 'reverse') lastReverseAt = Date.now()
   else lastRouteAt = Date.now()
 }
-// Prevent duplicate in-flight calls for same query
 const inflight = new Map<string, Promise<any>>()
 
-// FIX 1: getNearestNumber was a HIDDEN 2nd bill - now cached + counted + throttled
 async function getNearestNumber(coords:[number,number],street:string):Promise<string|null>{
   try{
     if(!street||!isKeyOk()) return null
@@ -82,7 +76,6 @@ async function getNearestNumber(coords:[number,number],street:string):Promise<st
     }
     const out = bd<0.0015?best:null
     nearestCache.set(ck,out)
-    // Keep cache small
     if(nearestCache.size>200){ const k=nearestCache.keys().next().value; if(k) nearestCache.delete(k) }
     return out
   }catch{return null}
@@ -91,7 +84,6 @@ async function getNearestNumber(coords:[number,number],street:string):Promise<st
 export async function reverseTomTom(coords:[number,number]):Promise<string>{
   const lng = coords?.[0]
   const lat = coords?.[1]
-
   if(!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) {
     const safeLat = Number.isFinite(lat) && lat !== 0 ? lat : -23.9045
     const safeLng = Number.isFinite(lng) && lng !== 0 ? lng : 29.4689
@@ -100,13 +92,11 @@ export async function reverseTomTom(coords:[number,number]):Promise<string>{
   if(lat < -35 || lat > -22 || lng < 16 || lng > 33) {
     return getPlusCodeFromCoords(lat, lng)
   }
-
   const plus=getPlusCodeFromCoords(lat,lng)
   const key=`${lng.toFixed(5)},${lat.toFixed(5)}`
   if(reverseCache.has(key)) return reverseCache.get(key)!
   if(!isKeyOk()) { reverseCache.set(key,plus); return plus }
   if(!canCall('reverse')) { reverseCache.set(key,plus); return plus }
-
   try{
     await throttle('reverse')
     const res=await fetch(`https://api.tomtom.com/search/2/reverseGeocode/${lat},${lng}.json?key=${KEY}&entityType=Address`)
@@ -131,7 +121,6 @@ export async function reverseTomTom(coords:[number,number]):Promise<string>{
   return plus
 }
 
-// FIX 2: Abort old search when user keeps typing - old code let every keystroke finish
 let lastSearchController: AbortController | null = null
 export async function geocodeTomTom(q:string,bias?:[number,number]){
   if(!q||q.trim().length<3) return[]
@@ -145,14 +134,10 @@ export async function geocodeTomTom(q:string,bias?:[number,number]){
   }
   if(!isKeyOk()) return[]
   if(!canCall('search')) return[]
-
   if(inflight.has(ck)) return inflight.get(ck)!
-
-  // Cancel previous in-flight search - typing "Seshego" now = 1 call, not 7
   try{ lastSearchController?.abort() }catch{}
   const controller = new AbortController()
   lastSearchController = controller
-
   const p = (async () => {
     try{
       await throttle('search')
@@ -172,28 +157,66 @@ export async function geocodeTomTom(q:string,bias?:[number,number]){
     searchCache.set(ck,[])
     return []
   })()
-
   inflight.set(ck, p)
   p.finally(() => inflight.delete(ck))
   return p
 }
 
-// FIX 3: Route cache - same pickup->dropoff = 0 extra calls, was billed every re-render
+// FIX: parse TomTom guidance -> steps, so Driver gets "Turn left in 200m", not just "Continue"
+function parseGuidance(route:any, pts:[number,number][]){
+  const steps:any[] = []
+  try{
+    const guidance = route.guidance?.instructions || route.guidance?.instructionGroups || []
+    // TomTom guidance.instructions: [{ maneuver, routeOffsetInMeters, message, ... }]
+    for(const ins of guidance){
+      const loc = ins.point || ins.maneuver?.point
+      // Find nearest pt index for location, or use routeOffset
+      let location: [number,number] | undefined
+      if(loc && Number.isFinite(loc.longitude) && Number.isFinite(loc.latitude)) location = [loc.longitude, loc.latitude]
+      steps.push({
+        maneuver: {
+          instruction: ins.message || ins.maneuver || ins.combinedMessage || 'Continue',
+          maneuver: ins.maneuver || '',
+          location,
+        },
+        instruction: ins.message || ins.combinedMessage || ins.maneuver || 'Continue',
+        distance: ins.routeOffsetInMeters ?? 0,
+      })
+    }
+    // Fallback: legs[].guidance
+    if(!steps.length && Array.isArray(route.legs)){
+      for(const leg of route.legs){
+        for(const ins of leg.guidance?.instructions || []){
+          steps.push({
+            maneuver: { instruction: ins.message || ins.maneuver || 'Continue', maneuver: ins.maneuver || '', location: ins.point ? [ins.point.longitude, ins.point.latitude] : undefined },
+            instruction: ins.message || ins.maneuver || 'Continue',
+          })
+        }
+      }
+    }
+  }catch{}
+  return steps
+}
+
 export async function getTomTomRoute(from:[number,number],to:[number,number]){
   if(!isKeyOk()) throw new Error('TomTom key missing')
   const routeKey = `${from[0].toFixed(4)},${from[1].toFixed(4)}>${to[0].toFixed(4)},${to[1].toFixed(4)}`
-  if(routeCache.has(routeKey)) return routeCache.get(routeKey)!
+  // FIX: cache TTL 10 mins - was forever, stale road closures
+  const hit = routeCache.get(routeKey)
+  if(hit && Date.now() - hit.at < 10*60*1000) return hit.data
+  if(hit) routeCache.delete(routeKey)
   if(inflight.has('route_'+routeKey)) return inflight.get('route_'+routeKey)!
   if(!canCall('route')) throw new Error('Daily route limit reached')
-
   const p = (async () => {
     await throttle('route')
-    const url=`https://api.tomtom.com/routing/1/calculateRoute/${from[1]},${from[0]}:${to[1]},${to[0]}/json?key=${KEY}&routeType=fastest&traffic=true`
+    // FIX: ask TomTom for guidance instructions - was missing, so steps were always []
+    const url=`https://api.tomtom.com/routing/1/calculateRoute/${from[1]},${from[0]}:${to[1]},${to[0]}/json?key=${KEY}&routeType=fastest&traffic=true&instructionsType=text&instructionFormat=text`
     const r=await fetch(url);if(!r.ok) throw new Error('route failed')
     const data=await r.json();const route=data.routes?.[0];if(!route) throw new Error('no route')
     const pts=route.legs?.[0]?.points?.map((p:any)=>[p.longitude,p.latitude])||[]
-    const out={geometry:{type:'LineString',coordinates:pts},distance:route.summary.lengthInMeters,distanceKm:route.summary.lengthInMeters/1000,duration:route.summary.travelTimeInSeconds,durationMin:route.summary.travelTimeInSeconds/60,legs:[],steps:[],route}
-    routeCache.set(routeKey,out)
+    const steps = parseGuidance(route, pts)
+    const out={geometry:{type:'LineString',coordinates:pts},distance:route.summary.lengthInMeters,distanceKm:route.summary.lengthInMeters/1000,duration:route.summary.travelTimeInSeconds,durationMin:route.summary.travelTimeInSeconds/60,legs:route.legs||[],steps,route}
+    routeCache.set(routeKey,{at:Date.now(),data:out})
     if(routeCache.size>100){ const k=routeCache.keys().next().value; if(k) routeCache.delete(k) }
     return out
   })()

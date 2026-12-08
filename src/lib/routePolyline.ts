@@ -31,31 +31,75 @@ export function parseRouteCoordinates(route: unknown): LngLat[] {
   if (!route) return []
   if (typeof route === 'string') return decodeRoutePolyline(route)
   if (Array.isArray(route)) {
+    if (route.length === 0) return []
     if (isCoordinate(route[0])) return route.filter(isCoordinate)
-    if (route[0]?.latitude !== undefined) {
+    if (route[0]?.latitude !== undefined || route[0]?.lat !== undefined) {
       return route
-        .map((point: any) => [Number(point.longitude), Number(point.latitude)] as LngLat)
+        .map((point: any) => [Number(point.longitude ?? point.lng ?? point[0]), Number(point.latitude ?? point.lat ?? point[1])] as LngLat)
         .filter(isCoordinate)
+    }
+    // Array of Features
+    if (route[0]?.geometry?.coordinates) {
+      return parseRouteCoordinates(route[0])
     }
     return []
   }
 
   const value = route as any
+
+  // FIX: handle encoded polyline stored in common fields
+  const encodedCandidate =
+    value.routeGeometry ||
+    value.polyline ||
+    value.encodedPolyline ||
+    value.geometry?.encoded ||
+    (typeof value.geometry === 'string' ? value.geometry : null)
+  if (typeof encodedCandidate === 'string' && encodedCandidate.length > 10) {
+    const decoded = decodeRoutePolyline(encodedCandidate)
+    if (decoded.length >= 2) return decoded
+  }
+
+  // FIX: TomTom raw - routes[0].legs[].points[]
   const tomtomLegs = value.routes?.[0]?.legs
   if (Array.isArray(tomtomLegs)) {
     const points = tomtomLegs.flatMap((leg: any) => leg.points || [])
-      .map((point: any) => [Number(point.longitude), Number(point.latitude)] as LngLat)
+      .map((point: any) => [Number(point.longitude ?? point.lng), Number(point.latitude ?? point.lat)] as LngLat)
       .filter(isCoordinate)
     if (points.length >= 2) return points
+  }
+
+  // FIX: FeatureCollection - use first Feature with coords
+  if (Array.isArray(value.features)) {
+    for (const f of value.features) {
+      const c = parseRouteCoordinates(f)
+      if (c.length >= 2) return c
+    }
   }
 
   const coordinates = value.geometry?.coordinates
     || value.coordinates
     || value.features?.[0]?.geometry?.coordinates
-  if (Array.isArray(coordinates?.[0]) && typeof coordinates[0][0] === 'number') {
-    return coordinates.filter(isCoordinate)
+    || value.routeGeometry?.coordinates
+
+  if (Array.isArray(coordinates)) {
+    // [[lng,lat],...]
+    if (coordinates.length >= 2 && Array.isArray(coordinates[0]) && typeof coordinates[0][0] === 'number') {
+      return coordinates.filter(isCoordinate)
+    }
+    // [[[lng,lat],...]] - nested LineString
+    if (Array.isArray(coordinates[0]?.[0])) {
+      // Could be [[[lng,lat]]] or [[ [lng,lat] ]]
+      const flat = coordinates[0].filter(isCoordinate)
+      if (flat.length >= 2) return flat
+      // MultiLineString: flatten all lines
+      const all = coordinates.flat().filter(isCoordinate)
+      if (all.length >= 2) return all
+    }
+    // [{latitude, longitude},...]
+    if (coordinates[0]?.latitude !== undefined) {
+      return coordinates.map((p: any) => [Number(p.longitude ?? p.lng), Number(p.latitude ?? p.lat)] as LngLat).filter(isCoordinate)
+    }
   }
-  if (Array.isArray(coordinates?.[0]?.[0])) return coordinates[0].filter(isCoordinate)
   return []
 }
 
@@ -90,9 +134,11 @@ export function getRemainingRouteMetrics(route: unknown, location: LngLat | null
     if (index > nearestIndex) remainingDistance += segmentDistance
   }
 
-  const remainingDuration = totalDurationMin && routeDistance > 0
-    ? totalDurationMin * remainingDistance / routeDistance
+  // FIX: guard NaN / Infinity duration - was returning NaN when Driver passed undefined durationMin
+  const safeTotal = Number.isFinite(totalDurationMin) && (totalDurationMin as number) > 0 ? (totalDurationMin as number) : null
+  const remainingDuration = safeTotal && routeDistance > 0
+    ? safeTotal * remainingDistance / routeDistance
     : remainingDistance / 30 * 60
 
-  return { distanceKm: remainingDistance, durationMin: remainingDuration }
+  return { distanceKm: remainingDistance, durationMin: Number.isFinite(remainingDuration) ? remainingDuration : remainingDistance / 30 * 60 }
 }
