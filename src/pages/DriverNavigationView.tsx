@@ -82,6 +82,7 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
   const routeDataRef = useRef<RouteData | null>(null)
   const lastSpokenRef = useRef('')
   const lastVoiceAtRef = useRef(0)
+  const lastVoiceBucketRef = useRef(-1)
   const mapLoadedRef = useRef(false)
   const pendingRouteRef = useRef<any>(null)
 
@@ -220,14 +221,15 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
           setTimeout(() => drawRouteNow(pendingRouteRef.current), 100)
         }
       })
-      // FIX: TomTom SDK has no 'style.load' type - cast to any, was TS2345
+      // FIX: redraw after style reload - style.load wipes layers
       ;(map as any).on('style.load', () => {
-        if (pendingRouteRef.current) setTimeout(() => drawRouteNow(pendingRouteRef.current), 100)
+        setTimeout(() => { if (pendingRouteRef.current) drawRouteNow(pendingRouteRef.current) }, 300)
       })
     } catch (e: any) { setMapError(e.message || 'Map error') }
     return () => { try { mapRef.current?.remove() } catch {} mapRef.current = null; markerRef.current = null; destMarkerRef.current = null; setMapReady(false); mapLoadedRef.current = false }
   }, [Boolean(location)])
 
+  // FIX 1: Always ensure layers exist, not just source. Style reload deletes layers.
   function drawRouteNow(data: any) {
     const map = mapRef.current
     if (!map || !data?.geometry?.coordinates) { console.warn('[Nav] draw skipped - no map/data'); return }
@@ -236,12 +238,17 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
     if (coords.length < 2) { console.warn('[Nav] draw skipped - <2 coords'); return }
     const geo = { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: coords } }
     try {
-      if (typeof map.getSource === 'function' && map.getSource('driver-route')) {
-        (map.getSource('driver-route') as any).setData(geo)
-      } else {
+      const hasSource = typeof map.getSource === 'function' && !!map.getSource('driver-route')
+      if (!hasSource) {
         if (typeof map.addSource === 'function') map.addSource('driver-route', { type: 'geojson', data: geo })
-        if (typeof map.addLayer === 'function') {
+      } else {
+        (map.getSource('driver-route') as any).setData(geo)
+      }
+      if (typeof map.getLayer === 'function') {
+        if (!map.getLayer('driver-route-shadow')) {
           map.addLayer({ id: 'driver-route-shadow', type: 'line', source: 'driver-route', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': '#000', 'line-width': 12, 'line-opacity': 0.25 } })
+        }
+        if (!map.getLayer('driver-route-line')) {
           map.addLayer({ id: 'driver-route-line', type: 'line', source: 'driver-route', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': BLUE, 'line-width': 7, 'line-opacity': 0.95 } })
         }
       }
@@ -301,19 +308,27 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
   const distanceToTurn = location && turnLoc ? distanceMeters(location, turnLoc) : null
   const distanceLabel = distanceToTurn != null ? formatTurnDistance(distanceToTurn) : ''
 
+  // FIX 2: Bucketed voice - only on step change or 500/200/100/50m crossing, not every 10m
   useEffect(() => {
     if (!voiceOn || !instruction || !mapReady) return
-    const now = Date.now()
-    const spoken = `${instruction}|${distanceLabel}`
-    const shouldRepeat = distanceToTurn != null && distanceToTurn < 120 && now - lastVoiceAtRef.current > 15000
-    if (lastSpokenRef.current === spoken && !shouldRepeat) return
-    lastSpokenRef.current = spoken; lastVoiceAtRef.current = now
+    const bucket = distanceToTurn == null ? -1
+      : distanceToTurn > 500 ? 500
+      : distanceToTurn > 200 ? 200
+      : distanceToTurn > 100 ? 100
+      : distanceToTurn > 50 ? 50 : 0
+    const spokenKey = `${activeStepIndex}|${bucket}`
+    if (lastSpokenRef.current === spokenKey) return
+    if (Date.now() - lastVoiceAtRef.current < 15000 && bucket === lastVoiceBucketRef.current) return
+    lastSpokenRef.current = spokenKey
+    lastVoiceBucketRef.current = bucket
+    lastVoiceAtRef.current = Date.now()
     try {
       window.speechSynthesis?.cancel()
-      const text = distanceLabel ? `${distanceLabel}, ${instruction}` : instruction
-      const u = new SpeechSynthesisUtterance(text); u.rate = 1.05; u.volume = 0.9; window.speechSynthesis?.speak(u)
+      const text = bucket > 0 ? `In ${bucket} meters, ${instruction}` : instruction
+      const u = new SpeechSynthesisUtterance(text); u.rate = 1.05; u.volume = 0.9
+      window.speechSynthesis?.speak(u)
     } catch {}
-  }, [instruction, distanceLabel, activeStepIndex, voiceOn, mapReady])
+  }, [instruction, activeStepIndex, voiceOn, mapReady, distanceToTurn])
 
   async function updateRideStatus(status: 'arrived' | 'in_progress') {
     if (!ride) return
