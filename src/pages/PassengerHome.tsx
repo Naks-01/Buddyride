@@ -73,25 +73,42 @@ function buildPlaceName(r: any) {
   if (r.poi?.name) return cleanAddress(`${r.poi.name}, ${free}`)
   return cleanAddress(free)
 }
-// FIX: ANTI-SPIKE - use geocodeTomTom() (throttle+cache+800/day) - NO direct fetch, was 2 fetches per keystroke
+
+// FIX 1: Typing must NOT go through geocodeTomTom() throttle - it drops keystrokes
+// so "Makro" never returns. Debounce in onDropoffChange already protects quota.
 async function searchPlaces(query: string, setter: any, setShow: any, bias?: [number, number] | null) {
   if (!query || query.trim().length < 2) { setter([]); setShow(false); return }
   try {
-    const results = await geocodeTomTom(query.trim(), bias || undefined)
-    const places = (results || []).slice(0, 8).map((r: any) => ({ text: cleanAddress(r.text || r.place_name || ''), place_name: cleanAddress(r.place_name || r.text || ''), center: r.center || r.geometry?.coordinates || [0, 0] as [number, number] }))
+    const params = new URLSearchParams({
+      key: TOMTOM_KEY, query: query.trim(), limit: '8', countrySet: 'ZA',
+      ...(bias ? { lat: String(bias[1]), lon: String(bias[0]), radius: '50000' } : {}),
+    })
+    const res = await fetch(`https://api.tomtom.com/search/2/search/${encodeURIComponent(query.trim())}.json?${params.toString()}`)
+    if (!res.ok) throw new Error(`Search ${res.status}`)
+    const json = await res.json()
+    const places = (json.results || []).slice(0, 8).map((r: any) => ({
+      text: cleanAddress(r.poi?.name || r.address?.freeformAddress || ''),
+      place_name: cleanAddress(r.address?.freeformAddress || r.poi?.name || ''),
+      center: [r.position?.lon, r.position?.lat] as [number, number],
+    }))
+    console.log('[Search]', query, '->', places.length)
     setter(places); setShow(places.length > 0)
-  } catch { setter([]); setShow(false) }
+  } catch (e) { console.log('[Search] failed', e); setter([]); setShow(false) }
 }
-// FIX: ANTI-SPIKE - use geocodeTomTom(), not direct fetch
+// FIX 1b: Estimate fallback also bypasses throttle
 async function geocodeAddress(text: string): Promise<[number, number] | null> {
   if (!text?.trim()) return null
   try {
-    const results = await geocodeTomTom(text.trim())
-    if (results?.[0]?.center) return results[0].center as [number, number]
-    if (results?.[0]?.geometry?.coordinates) return results[0].geometry.coordinates as [number, number]
+    const params = new URLSearchParams({ key: TOMTOM_KEY, query: text.trim(), limit: '1', countrySet: 'ZA' })
+    const res = await fetch(`https://api.tomtom.com/search/2/search/${encodeURIComponent(text.trim())}.json?${params.toString()}`)
+    if (!res.ok) return null
+    const json = await res.json()
+    const r = json.results?.[0]
+    if (r?.position) return [r.position.lon, r.position.lat] as [number, number]
   } catch {}
   return null
 }
+
 export function PassengerHome({ profile }: { profile: Profile }) {
   const [location, setLocation] = useState<[number, number] | null>(null)
   const [mapCenter, setMapCenter] = useState<[number, number] | null>(null)
@@ -384,7 +401,8 @@ export function PassengerHome({ profile }: { profile: Profile }) {
     setRatingSubmitting(true)
     try { const { error } = await supabase.rpc('submit_ride_rating', { p_ride_id: finishedRide.id, p_rating: rating, p_comment: ratingComment.trim() || null }); if (error) throw error; try { localStorage.setItem('buddyride-dismissed-completed', finishedRide.id) } catch {}; setCompletedReceipt(null); setCompletedRide(null); clearActiveRideState(); setSheetSnap(25); setRating(0); setRatingComment('') } catch (error) { setRideError('Could not submit rating: ' + errMsg(error)) } finally { setRatingSubmitting(false) }
   }
-  const sugStyle = (dark: boolean) => ({ position: 'absolute' as const, top: '48px', left: 0, right: 0, zIndex: 9999, background: dark ? '#2a2a2a' : 'white', border: '1px solid ' + (dark ? '#444' : '#ddd'), borderRadius: '12px', maxHeight: '220px', overflowY: 'auto' as const })
+  // FIX 2: dropdown must sit above BottomSheet / map
+  const sugStyle = (dark: boolean) => ({ position: 'absolute' as const, top: '52px', left: 0, right: 0, zIndex: 99999, background: dark ? '#2a2a2a' : 'white', border: '1px solid ' + (dark ? '#444' : '#ddd'), borderRadius: '12px', maxHeight: '220px', overflowY: 'auto' as const, boxShadow: '0 12px 32px rgba(0,0,0,0.25)' })
   const sugItemStyle = (dark: boolean) => ({ padding: '12px 14px', borderBottom: '1px solid ' + (dark ? '#333' : '#eee'), cursor: 'pointer', fontSize: '14px', color: dark ? 'white' : 'black' })
   function clearActiveRideState() { setRide(null); setDriverProfile(null); setRoute(undefined); setShowChat(false); setPickup(''); setDropoff(''); setPickupCoords(null); setDropoffCoords(null); setDistance(null); setPrice(null); setShowEstimate(false); setRideError(''); setRating(0); setRatingComment(''); setSheetSnap(25); setPinTarget('pickup') }
   function handleRideCancelled(cancelledRide: Ride) { cancelledRideIdRef.current = cancelledRide.id; setCancelledRide(cancelledRide); setCompletedRide(null); setCompletedReceipt(null); setRatingStatus('idle'); setRatingCheckError(''); clearActiveRideState() }
