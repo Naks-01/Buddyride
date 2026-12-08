@@ -154,6 +154,11 @@ export function PassengerHome({ profile }: { profile: Profile }) {
     setPickupApproachRoute({ type: 'Feature', geometry: { type: 'LineString', coordinates: [from, pickupLocation] } })
     void getTomTomRoute(from, pickupLocation).then(result => { if (lastPickupRouteRequestRef.current?.requestedAt === requestedAt) setPickupApproachRoute(toRouteFeature(result)) }).catch(error => { if (lastPickupRouteRequestRef.current?.requestedAt === requestedAt) console.warn('Pickup approach route unavailable; using a direct line.', error) })
   }, [mapRideStatus, driverLng, driverLat, pickupLocation?.[0], pickupLocation?.[1]])
+  // FIX: straight-line helper - never leave map blank
+  function makeStraightFeature(from: [number, number], to: [number, number]) {
+    if (!from || !to || !Number.isFinite(from[0]) || !Number.isFinite(from[1]) || !Number.isFinite(to[0]) || !Number.isFinite(to[1])) return undefined
+    return { type: 'Feature', geometry: { type: 'LineString', coordinates: [from, to] } }
+  }
   // POLYLINE FIX ONLY
   function toRouteFeature(r: any) {
     if (!r) return undefined
@@ -163,7 +168,10 @@ export function PassengerHome({ profile }: { profile: Profile }) {
     if (!coords || coords.length < 2) return undefined
     return { type: 'Feature', geometry: { type: 'LineString', coordinates: coords } }
   }
+  // FIX: passengerMapRoute with fallbacks - in-trip + driver-coming never blank
   const passengerMapRoute = toRouteFeature(!mapRide ? route : mapRideStatus === 'searching' ? undefined : acceptedStatuses.includes(mapRideStatus) ? pickupApproachRoute || undefined : mapRide.route_polyline || route)
+    || (mapRide && mapRideStatus === 'in_progress' && pickupLocation && mapRide.dropoff_lng != null && mapRide.dropoff_lat != null ? makeStraightFeature(pickupLocation, [Number(mapRide.dropoff_lng), Number(mapRide.dropoff_lat)]) : undefined)
+    || (mapRide && acceptedStatuses.includes(mapRideStatus) && pickupLocation && liveDriverLocation?.coordinates ? makeStraightFeature(liveDriverLocation.coordinates, pickupLocation) : undefined)
   const passengerMapRouteColor = acceptedStatuses.includes(mapRideStatus) ? '#7D8796' : '#2A5BD7'
   const passengerMapRouteDashed = acceptedStatuses.includes(mapRideStatus)
   const routeRemaining = rideStatus === 'in_progress' && ride?.route_polyline && liveDriverLocation ? getRemainingRouteMetrics(ride.route_polyline, liveDriverLocation.coordinates, ride.duration_seconds ? ride.duration_seconds / 60 : ride.duration_min) : null
@@ -273,7 +281,8 @@ export function PassengerHome({ profile }: { profile: Profile }) {
       let roadRoute: Awaited<ReturnType<typeof getTomTomRoute>> | null = null
       try { roadRoute = await getTomTomRoute(pCoords, dCoords) } catch (routeError) { console.warn('TomTom route unavailable; showing the quote route.', routeError) }
       const quoteWithRoute = { ...quote, pickup: pCoords, dropoff: dCoords, category: normalizedCat, routeGeometry: roadRoute?.geometry || quote.geometry, routeDistanceMeters: roadRoute?.distance, routeDurationSeconds: roadRoute?.duration, }
-      setFareQuote(quoteWithRoute); setRoute(toRouteFeature(roadRoute) || toRouteFeature(quote.geometry) || undefined); setDistance(Number(quote.distance_km)); setDuration(Number(quote.duration_min)); setPrice(Number(quote.total_fare)); setShowEstimate(true); setSheetSnap(50)
+      // FIX: fallback straight line if TomTom + quote both fail
+      setFareQuote(quoteWithRoute); setRoute(toRouteFeature(roadRoute) || toRouteFeature(quote.geometry) || makeStraightFeature(pCoords, dCoords)); setDistance(Number(quote.distance_km)); setDuration(Number(quote.duration_min)); setPrice(Number(quote.total_fare)); setShowEstimate(true); setSheetSnap(50)
     } catch (error) { setShowEstimate(false); setFareQuote(null); setRideError('Could not calculate fare: ' + errMsg(error)) } finally { setLoading(false) }
   }
   async function useMyLocation() {
@@ -313,7 +322,8 @@ export function PassengerHome({ profile }: { profile: Profile }) {
       const routeDurationSeconds = Number(quote.routeDurationSeconds || roadRoute?.duration || Number(quote.duration_min) * 60)
       const finalFare = Number(quote.total_fare || quote.fare)
       setDistance(Number(quote.distance_km)); setDuration(Number(quote.duration_min)); setPrice(finalFare)
-      setRoute(toRouteFeature(roadRoute) || toRouteFeature(routeGeometry) || undefined)
+      // FIX: fallback straight line
+      setRoute(toRouteFeature(roadRoute) || toRouteFeature(routeGeometry) || makeStraightFeature(pCoords, dCoords))
       const { data, error } = await supabase.from('rides').insert({ passenger_id: effectiveId, pickup_lat: pCoords[1], pickup_lng: pCoords[0], pickup_address: cleanAddress(pickup), dropoff_lat: dCoords[1], dropoff_lng: dCoords[0], dropoff_address: cleanAddress(dropoff), status: 'searching', fare_quote_id: quote.quote_id, fare: finalFare, fare_amount: finalFare, distance_km: Number(quote.distance_km), distance_meters: routeDistanceMeters, duration_min: Number(quote.duration_min), duration_seconds: routeDurationSeconds, route_polyline: savedRoutePolyline, payment_method: selectedPaymentMethod, ride_category: normalizedCat, ride_type: normalizedCat, } as any).select(RIDE_SELECT_COLUMNS).single()
       if (error) throw error
       if (!data) throw new Error('The ride request was not returned. Please try again.')
