@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect } from 'react'
 import { BottomSheet } from '../components/BottomSheet'
 import { DriverTomTomMap } from '../components/DriverTomTomMap'
+import { DriverMenu } from '../components/DriverMenu'
 import { RideChat } from '../components/RideChat'
 import { getTomTomRoute as getRoute } from '../lib/tomtom'
 import { createRealtimeChannel } from '../lib/realtime'
@@ -46,9 +47,7 @@ const normalizeStatus = (raw: string) => {
   if (['rejected', 'declined', 'invalid'].includes(s)) return 'rejected'
   return 'missing'
 }
-// FIX: single ride-status normaliser used everywhere
 function normalizeRideStatus(raw: any) { return String(raw || '').toLowerCase().trim().replace(/[\s-]+/g, '_') }
-
 function getDocIcon(id: string) {
   if (id.includes('photo') || id === 'profile_photo') return '👤'
   if (id === 'selfie') return '🤳'
@@ -59,7 +58,6 @@ function getDocIcon(id: string) {
   if (id.includes('inspection') || id.includes('safety')) return '✅'
   return '📄'
 }
-
 function getDistanceKm(lat1: number, lon1: number, lat2: number, lon2: number) {
   const R = 6371
   const dLat = (lat2 - lat1) * Math.PI / 180
@@ -67,8 +65,6 @@ function getDistanceKm(lat1: number, lon1: number, lat2: number, lon2: number) {
   const a = Math.sin(dLat / 2) * Math.sin(dLat / 2) + Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon / 2) * Math.sin(dLon / 2)
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
 }
-
-// FIX: TomTom bill cache - same route within 10 mins = 0 extra calls
 const driverRouteCache = new Map<string, { at: number, data: any }>()
 async function getCachedRoute(from: [number, number], to: [number, number]) {
   const key = `${from[0].toFixed(4)},${from[1].toFixed(4)}->${to[0].toFixed(4)},${to[1].toFixed(4)}`
@@ -79,8 +75,6 @@ async function getCachedRoute(from: [number, number], to: [number, number]) {
   if (driverRouteCache.size > 100) driverRouteCache.delete(driverRouteCache.keys().next().value as string)
   return data
 }
-
-// FIX: normalise any route shape -> Feature for map, keep steps/distance for navigation
 function toDriverRouteFeature(r: any) {
   if (!r) return undefined
   const coords = r.geometry?.coordinates || r.coordinates || (Array.isArray(r) ? r : null)
@@ -89,12 +83,10 @@ function toDriverRouteFeature(r: any) {
   const durationMin = r.durationMin ?? (typeof r.duration === 'number' ? r.duration / 60 : undefined)
   return { type: 'Feature', geometry: { type: 'LineString', coordinates: coords }, distanceKm, durationMin, distance: r.distance ?? (distanceKm ? distanceKm * 1000 : undefined), duration: r.duration ?? (durationMin ? durationMin * 60 : undefined), steps: r.steps || [] }
 }
-
 function makeStraightRoute(from: [number, number], to: [number, number]) {
   const distanceKm = getDistanceKm(from[1], from[0], to[1], to[0])
   return toDriverRouteFeature({ geometry: { type: 'LineString', coordinates: [from, to] }, distanceKm, durationMin: distanceKm / 30 * 60, steps: [] })
 }
-
 function getTurnArrow(step: any): string {
   const t = `${step?.maneuver?.maneuver || ''} ${step?.maneuver?.instruction || ''} ${step?.instruction || ''}`.toLowerCase()
   if (t.includes('u-turn') || t.includes('uturn') || t.includes('make a u')) return '↩'
@@ -177,15 +169,16 @@ export function DriverHome({ profile }: { profile: Profile }) {
   const { location: gpsLoc, lastLoc, accuracy: gpsAccuracy, gpsError, requestLocation } = useDriverLocation(profile.id, isOnline, !!ride)
   const location = gpsLoc && gpsLoc[0] !== 0 && gpsLoc[1] !== 0 ? gpsLoc : lastLoc.current
   const locationRef = useRef<[number, number] | null>(null)
-  // FIX: update ref in effect, not during render
   useEffect(() => { locationRef.current = location }, [location?.[0], location?.[1]])
   const driverApproved = profile.role === 'driver' && profile.is_verified === true && profile.verification_status === 'approved' && profile.is_banned !== true
   const hasGpsFix = Boolean(location && Number.isFinite(location[0]) && Number.isFinite(location[1]) && location[0] !== 0 && location[1] !== 0 && (gpsAccuracy === null || gpsAccuracy <= 100))
   const [activeStepIndex, setActiveStepIndex] = useState(0)
   const [voiceOn, setVoiceOn] = useState(true)
   const lastSpokenRef = useRef('')
-  const ratingOpenedRef = useRef<string | null>(null) // FIX: prevent double rating popup
-  const routeRequestRef = useRef(0) // FIX: race guard
+  const lastVoiceAtRef = useRef(0)
+  const lastVoiceBucketRef = useRef(-1)
+  const ratingOpenedRef = useRef<string | null>(null)
+  const routeRequestRef = useRef(0)
 
   function notifyError(message: string) {
     setToast(message)
@@ -210,7 +203,6 @@ export function DriverHome({ profile }: { profile: Profile }) {
   }
   async function openDriverRating(completedRide: Ride) {
     if (!['completed', 'rated'].includes(normalizeRideStatus(completedRide.status)) || (completedRide as any).rated) return
-    // FIX: don't open twice for same ride
     if (ratingOpenedRef.current === completedRide.id) return
     ratingOpenedRef.current = completedRide.id
     setRatingRide(completedRide); setPassengerRating(0); setPassengerComment(''); setRatingAvailability('checking'); setRatingCheckError('')
@@ -440,7 +432,6 @@ export function DriverHome({ profile }: { profile: Profile }) {
     if (!ratingRide || ratingClosing) return
     setRatingClosing(true)
     try {
-      // FIX: do NOT mark rated=true if driver didn't rate - only close the popup
       const { data, error } = await supabase.from('rides').update({ status: 'closed' }).eq('id', ratingRide.id).eq('driver_id', profile.id).select('id').maybeSingle()
       if (error) throw error
       if (!data) throw new Error('The completed ride could not be closed.')
@@ -450,7 +441,6 @@ export function DriverHome({ profile }: { profile: Profile }) {
   useEffect(() => {
     let active = true
     void (async () => {
-      // FIX: R2 test hack REMOVED - never auto-close real rides in production
       const { data: activeRide, error: activeRideError } = await supabase.from('rides').select(RIDE_SELECT_COLUMNS).eq('driver_id', profile.id).in('status', ['accepted', 'arrived', 'in_progress']).order('created_at', { ascending: false }).limit(1).maybeSingle()
       if (!active) return
       if (activeRideError) { notifyError(`Could not restore your active ride: ${activeRideError.message}`); return }
@@ -473,7 +463,6 @@ export function DriverHome({ profile }: { profile: Profile }) {
     }).subscribe()
     return () => { void supabase.removeChannel(channel) }
   }, [ride?.id])
-  // FIX: reset step index when route/status changes
   useEffect(() => { setActiveStepIndex(0) }, [ride?.id, ride?.status, route?.geometry?.coordinates?.length])
   useEffect(() => {
     if (!ride || !['accepted', 'arrived', 'in_progress'].includes(normalizeRideStatus(ride.status))) { setRoute(undefined); return }
@@ -489,7 +478,6 @@ export function DriverHome({ profile }: { profile: Profile }) {
       if (refreshing) return
       const origin = locationRef.current || lastLoc.current
       if (!origin || !origin.every(Number.isFinite)) return
-      // BILL FIX: skip if moved <100m and we already have a route
       if (lastOrigin && hasRoute) {
         const movedM = getDistanceKm(lastOrigin[1], lastOrigin[0], origin[1], origin[0]) * 1000
         if (movedM < 100) return
@@ -513,10 +501,8 @@ export function DriverHome({ profile }: { profile: Profile }) {
       } finally { refreshing = false }
     }
     void refreshRoute()
-    // BILL FIX: 30s not 15s, + moved-only check above
     const interval = window.setInterval(() => { void refreshRoute() }, 30000)
     return () => { active = false; window.clearInterval(interval) }
-    // FIX: deps only ride id/status - NOT Boolean(location) - stops restart on GPS drift
   }, [ride?.id, ride?.status])
   useEffect(() => {
     if (!incoming) return
@@ -528,7 +514,6 @@ export function DriverHome({ profile }: { profile: Profile }) {
     timer.current = window.setInterval(() => {
       if (!active) return
       const remaining = updateCountdown(); setCountdown(remaining)
-      // FIX: only decline this exact incoming, if still current
       if (remaining <= 0 && incomingRideRef.current?.id === incomingId) void decline(incomingId)
     }, 1000)
     return () => { active = false; clearInterval(timer.current); timer.current = null }
@@ -586,13 +571,18 @@ export function DriverHome({ profile }: { profile: Profile }) {
     }
     if (best !== activeStepIndex) setActiveStepIndex(best)
   }, [location, route])
+  // FIX: Voice bucketed - 500/200/100/50m only, not every 10m
   useEffect(() => {
     if (!voiceOn || !ride || !steps.length) return
-    const spoken = `${instruction}|${distanceLabel}`
-    if (lastSpokenRef.current === spoken) return
-    lastSpokenRef.current = spoken
-    try { window.speechSynthesis?.cancel(); const u = new SpeechSynthesisUtterance(distanceLabel ? `${distanceLabel}, ${instruction}` : instruction); u.rate = 1.05; window.speechSynthesis?.speak(u) } catch {}
-  }, [instruction, distanceLabel, voiceOn, ride])
+    const bucket = distanceToTurn == null ? -1 : distanceToTurn > 500 ? 500 : distanceToTurn > 200 ? 200 : distanceToTurn > 100 ? 100 : distanceToTurn > 50 ? 50 : 0
+    const spokenKey = `${activeStepIndex}|${bucket}`
+    if (lastSpokenRef.current === spokenKey) return
+    if (Date.now() - lastVoiceAtRef.current < 15000 && bucket === lastVoiceBucketRef.current) return
+    lastSpokenRef.current = spokenKey
+    lastVoiceBucketRef.current = bucket
+    lastVoiceAtRef.current = Date.now()
+    try { window.speechSynthesis?.cancel(); const u = new SpeechSynthesisUtterance(bucket > 0 ? `In ${bucket} meters, ${instruction}` : instruction); u.rate = 1.05; window.speechSynthesis?.speak(u) } catch {}
+  }, [instruction, distanceToTurn, voiceOn, ride, activeStepIndex])
   const PickupDistanceCard = (
     <div style={{ background: isDark ? '#111a2a' : '#ffffff', borderRadius: 20, padding: 18, color: THEME_TEXT, border: `1px solid ${THEME_BORDER}` }}>
       <div style={{ fontWeight: 700, fontSize: 15 }}>Maximum pickup distance</div>
@@ -716,133 +706,19 @@ export function DriverHome({ profile }: { profile: Profile }) {
           </section>
         </div>
       )}
-      {showMenu && (
-        <div style={{ position: 'fixed', inset: 0, zIndex: 7000, display: 'flex' }}>
-          <div style={{ width: '88%', maxWidth: 360, height: '100%', background: isDark ? '#0f172a' : '#F0F6FF', overflowY: 'auto', boxShadow: '8px 0 30px rgba(0,0,0,0.3)' }}>
-            <div style={{ background: isDark ? '#1e293b' : '#fff', padding: '16px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: `1px solid ${THEME_BORDER}`, position: 'sticky', top: 0, zIndex: 2 }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}><span style={{ width: 32, height: 32, background: BLUE, color: '#fff', borderRadius: 8, display: 'grid', placeItems: 'center', fontWeight: 800 }}>B</span><span style={{ fontWeight: 800, color: THEME_TEXT }}>BuddyRide Driver</span></div>
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                <button onClick={() => setTheme(isDark ? 'light' : 'dark')} title={isDark ? 'Day mode' : 'Night mode'} style={{ width: 36, height: 36, borderRadius: '50%', border: `1px solid ${THEME_BORDER}`, background: isDark ? '#334155' : '#F2F4F7', color: THEME_TEXT, cursor: 'pointer', display: 'grid', placeItems: 'center', fontSize: 16 }}>{isDark ? '☀️' : '🌙'}</button>
-                <button onClick={() => setShowMenu(false)} style={{ width: 36, height: 36, borderRadius: '50%', border: 0, background: isDark ? '#334155' : '#F2F4F7', color: THEME_TEXT, fontWeight: 800, cursor: 'pointer' }}>✕</button>
-              </div>
-            </div>
-            <div style={{ margin: 14, background: isDark ? '#1e293b' : '#fff', borderRadius: 20, padding: 16, border: `1px solid ${THEME_BORDER}` }}>
-              <div style={{ display: 'flex', gap: 12 }}>
-                <div style={{ width: 60, height: 60, borderRadius: '50%', background: '#DBEAFE', border: `2px solid ${BLUE}`, display: 'grid', placeItems: 'center', fontSize: 20, fontWeight: 800, color: BLUE, overflow: 'hidden', flexShrink: 0 }}>
-                  {showAvatar ? (<img src={avatarUrl!} alt="profile" style={{ width: '100%', height: '100%', objectFit: 'cover', display: 'block' }} onError={() => setAvatarError(true)} />) : (<span>{initials}</span>)}
-                </div>
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontWeight: 800, color: THEME_TEXT, fontSize: 15, lineHeight: 1.2 }}>{profile.full_name || 'Driver'}</div>
-                  <span style={{ fontSize: 10, background: '#EFF6FF', color: BLUE, padding: '2px 8px', borderRadius: 999, fontWeight: 800, border: `1px solid ${BLUE}33` }}>🛡️ Inside App</span>
-                  <button onClick={() => fileRef.current?.click()} style={{ display: 'block', fontSize: 12, color: BLUE, fontWeight: 700, marginTop: 4, border: 0, background: 'transparent', cursor: 'pointer', padding: 0 }}>{uploadingPhoto ? 'Uploading...' : 'Change profile photo'}</button>
-                </div>
-              </div>
-              <div style={{ fontSize: 12, color: THEME_SUB, marginTop: 10, fontWeight: 600 }}>{(profile as any).phone || profile.phone || ''} • {vMake} {vModel} {vReg ? `• ${vReg}` : ''}</div>
-            </div>
-            <div style={{ padding: '0 14px 14px', display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <div style={{ fontSize: 10, fontWeight: 800, color: THEME_SUB, textTransform: 'uppercase', letterSpacing: 1, marginTop: 4, padding: '0 4px' }}>Quick Actions</div>
-              {[
-                { label: 'My Documents', sub: `Manage your documents`, icon: '📄', action: () => { setShowMenu(false); setTimeout(()=>setShowDocs(true), 100) } },
-                { label: 'My Profile', sub: 'Vehicle, zones', icon: '👤', action: () => { setShowMenu(false); setShowFix(true) } },
-                { label: 'Earnings', sub: 'Your payouts', icon: '💳', action: () => go('/driver/earnings') },
-                { label: 'My Trips', sub: 'History', icon: '🚕', action: () => go('/driver/trips') },
-                { label: 'My Bundles', sub: `${bundleCredits ?? 0} trips left`, icon: '📦', action: () => go('/driver/bundle') },
-              ].map(m => (
-                <button key={m.label} onClick={m.action} style={{ width: '100%', background: isDark ? '#1e293b' : '#fff', borderRadius: 16, padding: '12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', border: `1px solid ${THEME_BORDER}`, cursor: 'pointer', textAlign: 'left' }}>
-                  <span style={{ display: 'flex', gap: 10, alignItems: 'center' }}><span style={{ width: 36, height: 36, background: m.label === 'My Documents' ? '#EFF6FF' : '#DBEAFE', borderRadius: '50%', display: 'grid', placeItems: 'center', fontSize: 16 }}>{m.icon}</span><span><div style={{ fontWeight: 700, color: THEME_TEXT, fontSize: 13 }}>{m.label}</div><div style={{ fontSize: 10, color: THEME_SUB }}>{m.sub}</div></span></span>
-                  <span style={{ color: BLUE, fontWeight: 800 }}>›</span>
-                </button>
-              ))}
-              {PickupDistanceCard}
-              <button onClick={() => setTheme(isDark ? 'light' : 'dark')} style={{ width: '100%', background: isDark ? '#1e293b' : '#fff', borderRadius: 16, padding: '12px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', border: `1px solid ${THEME_BORDER}`, cursor: 'pointer' }}>
-                <span style={{ display: 'flex', gap: 10, alignItems: 'center' }}><span style={{ width: 36, height: 36, background: '#FEF3C7', borderRadius: '50%', display: 'grid', placeItems: 'center', fontSize: 16 }}>{isDark ? '☀️' : '🌙'}</span><span style={{ textAlign: 'left' }}><div style={{ fontWeight: 700, color: THEME_TEXT, fontSize: 13 }}>{isDark ? 'Day Mode' : 'Night Mode'}</div><div style={{ fontSize: 10, color: THEME_SUB }}>{isDark ? 'Switch to light' : 'Switch to dark'}</div></span></span>
-                <span style={{ color: BLUE, fontWeight: 800 }}>{isDark ? '☀️' : '🌙'}</span>
-              </button>
-              <button onClick={() => { if (confirm('Log out?')) { setShowMenu(false); supabase.auth.signOut() } }} style={{ width: '100%', background: isDark ? '#1e293b' : '#fff', color: '#EF4444', borderRadius: 16, padding: 14, border: `1px solid ${isDark ? '#7F1D1D' : '#FECACA'}`, fontWeight: 800, cursor: 'pointer', marginTop: 6 }}>Log out</button>
-            </div>
-          </div>
-          <div style={{ flex: 1, background: 'rgba(0,0,0,0.55)', backdropFilter: 'blur(2px)' }} onClick={() => setShowMenu(false)} />
-        </div>
-      )}
-      {showDocs && (
-        <div style={{ position: 'fixed', inset: 0, zIndex: 8000, background: THEME_BG, overflowY: 'auto' }}>
-          <div style={{ position: 'sticky', top: 0, background: THEME_BG, padding: '12px 14px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: `1px solid ${THEME_BORDER}`, zIndex: 2 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <button onClick={() => setShowDocs(false)} style={{ width: 36, height: 36, borderRadius: '50%', border: `1px solid ${THEME_BORDER}`, background: isDark ? '#1e293b' : '#fff', color: THEME_TEXT, fontWeight: 800, cursor: 'pointer' }}>‹</button>
-              <span style={{ fontWeight: 800, color: THEME_TEXT }}>My Documents</span>
-            </div>
-            <span style={{ fontSize: 11, padding: '4px 10px', borderRadius: 999, fontWeight: 800, background: totalVerified === totalCount ? '#ECFDF3' : '#FFFAEB', color: totalVerified === totalCount ? '#12B76A' : '#F79009' }}>{totalVerified}/{totalCount} verified</span>
-          </div>
-          <div style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 12, paddingBottom: 40 }}>
-            <div style={{ background: isDark ? '#111a2a' : '#fff', borderRadius: 20, padding: 14, border: `1px solid ${THEME_BORDER}` }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 10 }}>
-                <span style={{ fontWeight: 800, fontSize: 13, color: THEME_TEXT }}>✅ Step 1 - Identity</span>
-                <span style={{ fontSize: 11, padding: '3px 8px', borderRadius: 999, fontWeight: 800, background: identityDoneCount === IDENTITY_DOCS.length ? '#ECFDF3' : '#EFF6FF', color: identityDoneCount === IDENTITY_DOCS.length ? '#12B76A' : BLUE }}>{identityDoneCount}/{IDENTITY_DOCS.length}</span>
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {IDENTITY_DOCS.map(doc => {
-                  const status = getDocStatus(doc.id)
-                  return (
-                    <div key={doc.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px', background: status === 'verified' ? '#ECFDF3' : isDark ? '#0b1120' : '#F8FAFC', borderRadius: 12, border: `1px solid ${status === 'verified' ? '#ABEFC6' : THEME_BORDER}` }}>
-                      <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}><span>{getDocIcon(doc.id)}</span><div><div style={{ fontWeight: 700, fontSize: 13, color: THEME_TEXT }}>{doc.label}</div><div style={{ fontSize: 11, color: status === 'verified' ? '#12B76A' : status === 'pending' ? '#F79009' : '#EF4444', fontWeight: 700 }}>{status === 'verified' ? '✓ Verified' : status === 'pending' ? '⏳ Pending' : '✕ Missing'}</div></div></div>
-                      <div>
-                        <input type="file" accept="image/*,.pdf" ref={el => { docInputRefs.current[doc.id] = el }} style={{ display: 'none' }} onChange={e => { const f = e.target.files?.[0]; if (f) uploadDoc(doc.id, f) }} />
-                        <button onClick={() => docInputRefs.current[doc.id]?.click()} disabled={uploadingDoc === doc.id} style={{ padding: '6px 12px', borderRadius: 999, border: 0, background: status === 'missing' ? BLUE : '#EFF6FF', color: status === 'missing' ? '#fff' : BLUE, fontWeight: 800, fontSize: 12 }}>{uploadingDoc === doc.id ? '...' : status === 'missing' ? 'Upload' : 'Update'}</button>
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
-            </div>
-            <div style={{ background: isDark ? '#111a2a' : '#fff', borderRadius: 20, padding: 14, border: `2px solid ${BLUE}30` }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 10 }}>
-                <span style={{ fontWeight: 800, fontSize: 13, color: THEME_TEXT }}>🚀 Step 2 - Vehicle & Safety</span>
-                <span style={{ fontSize: 11, padding: '3px 8px', borderRadius: 999, fontWeight: 800, background: restDoneCount === REST_DOCS.length ? '#ECFDF3' : '#FFFAEB', color: restDoneCount === REST_DOCS.length ? '#12B76A' : '#F79009' }}>{restDoneCount}/{REST_DOCS.length}</span>
-              </div>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                {REST_DOCS.map(doc => {
-                  const status = getDocStatus(doc.id)
-                  return (
-                    <div key={doc.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px', background: status === 'verified' ? '#ECFDF3' : isDark ? '#0b1120' : '#F8FAFC', borderRadius: 12, border: `1px solid ${status === 'verified' ? '#ABEFC6' : THEME_BORDER}` }}>
-                      <div style={{ display: 'flex', gap: 10, alignItems: 'center', flex: 1 }}><span>{getDocIcon(doc.id)}</span><div style={{ flex: 1 }}><div style={{ fontWeight: 700, fontSize: 13, color: THEME_TEXT }}>{doc.label}</div><div style={{ fontSize: 11, color: status === 'verified' ? '#12B76A' : status === 'pending' ? '#F79009' : '#EF4444', fontWeight: 700 }}>{status === 'verified' ? '✓ Verified' : status === 'pending' ? '⏳ Pending review' : '✕ Missing'}</div></div></div>
-                      <div style={{ marginLeft: 8 }}>
-                        <input type="file" accept="image/*,.pdf" ref={el => { docInputRefs.current[doc.id] = el }} style={{ display: 'none' }} onChange={e => { const f = e.target.files?.[0]; if (f) uploadDoc(doc.id, f) }} />
-                        <button onClick={() => docInputRefs.current[doc.id]?.click()} disabled={uploadingDoc === doc.id} style={{ padding: '6px 12px', borderRadius: 999, border: 0, background: status === 'missing' ? BLUE : isDark ? '#1e293b' : '#EFF6FF', color: status === 'missing' ? '#fff' : BLUE, fontWeight: 800, fontSize: 12 }}>{uploadingDoc === doc.id ? '...' : status === 'missing' ? 'Upload' : 'Update'}</button>
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* SPLIT 1: Menu + Docs + Fix moved to DriverMenu.tsx */}
+      <DriverMenu
+        profile={profile} isDark={isDark} theme={theme} THEME_BG={THEME_BG} THEME_BORDER={THEME_BORDER} THEME_TEXT={THEME_TEXT} THEME_SUB={THEME_SUB}
+        showMenu={showMenu} setShowMenu={setShowMenu} showDocs={showDocs} setShowDocs={setShowDocs} showFix={showFix} setShowFix={setShowFix}
+        avatarUrl={avatarUrl} showAvatar={showAvatar} avatarError={avatarError} setAvatarError={setAvatarError} initials={initials} uploadingPhoto={uploadingPhoto} fileRef={fileRef}
+        vMake={vMake} vModel={vModel} vReg={vReg} setTheme={setTheme} go={go} bundleCredits={bundleCredits}
+        IDENTITY_DOCS={IDENTITY_DOCS} REST_DOCS={REST_DOCS} getDocStatus={getDocStatus} getDocIcon={getDocIcon} uploadingDoc={uploadingDoc} docInputRefs={docInputRefs} uploadDoc={uploadDoc}
+        identityDoneCount={identityDoneCount} restDoneCount={restDoneCount} totalVerified={totalVerified} totalCount={totalCount}
+        allZones={allZones} selectedZones={selectedZones} setSelectedZones={setSelectedZones} CATEGORIES={CATEGORIES} selectedRideType={selectedRideType} setSelectedRideType={setSelectedRideType}
+        vColour={vColour} setVColour={setVColour} vYear={vYear} setVYear={setVYear} setVMake={setVMake} setVModel={setVModel} setVReg={setVReg} savingFix={savingFix} saveFix={saveFix}
+        PickupDistanceCard={PickupDistanceCard}
+      />
       {showChat && ride && (<div style={{position:'fixed',inset:0,zIndex:5000,background: THEME_BG}}><button onClick={() => setShowChat(false)} style={{position:'absolute',top:12,right:12,zIndex:5001,padding:'8px 12px',borderRadius:999,border:`1px solid ${THEME_BORDER}`,background: THEME_BG,color: THEME_TEXT,fontWeight:800}}>✕ Close</button><RideChat rideId={ride.id} myId={profile.id} /></div>)}
-      {showFix && (
-        <div style={{ position: 'fixed', inset: 0, zIndex: 6000, background: 'rgba(0,0,0,0.5)', display: 'grid', placeItems: 'end center' }}>
-          <div style={{ width: '100%', maxWidth: 480, background: THEME_BG, borderRadius: '20px 20px 0 0', padding: 20, maxHeight: '85dvh', overflowY: 'auto', color: THEME_TEXT, border: `1px solid ${THEME_BORDER}` }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between' }}><h3 style={{ margin: 0, fontWeight: 800 }}>Complete to Go Online</h3><button onClick={() => setShowFix(false)} style={{ border: 0, background: isDark ? '#1e293b' : '#F2F4F7', borderRadius: 999, padding: '6px 12px', fontWeight: 800, color: THEME_TEXT }}>✕</button></div>
-            <div style={{ fontWeight: 800, margin: '12px 0 6px', fontSize: 13 }}>📍 Service Area</div>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-              {allZones.map(z => { const on = selectedZones.includes(z.id); return <button key={z.id} onClick={() => setSelectedZones(s => on ? s.filter(x => x!==z.id) : [...s, z.id])} style={{ padding: '10px 14px', borderRadius: 999, border: on ? `2px solid ${BLUE}` : `1px solid ${THEME_BORDER}`, background: on ? (isDark ? '#1e293b' : '#EFF6FF') : THEME_BG, color: on ? BLUE : THEME_TEXT, fontWeight: 800 }}>{on ? '✓ ' : ''}{z.name}</button> })}
-              {!allZones.length && <p style={{ color: THEME_SUB }}>No active service areas are configured. Contact BuddyRide support.</p>}
-            </div>
-            <div style={{ fontWeight: 800, margin: '16px 0 6px', fontSize: 13 }}>🚙 Ride Type</div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {CATEGORIES.map(t => { const on = selectedRideType === t.id; return <button key={t.id} onClick={() => setSelectedRideType(t.id)} style={{ padding: '12px 14px', borderRadius: 12, border: on ? `2px solid ${BLUE}` : `1px solid ${THEME_BORDER}`, background: on ? (isDark ? '#1e293b' : '#EFF6FF') : THEME_BG, color: on ? BLUE : THEME_TEXT, fontWeight: 800, textAlign: 'left' }}>{on ? '✓ ' : ''}{t.name} • {t.seats}<div style={{ fontSize: 11, fontWeight: 400, color: THEME_SUB }}>{t.desc}</div></button> })}
-            </div>
-            <div style={{ fontWeight: 800, margin: '16px 0 6px', fontSize: 13 }}>🚗 Vehicle Details</div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <input value={vMake} onChange={e => setVMake(e.target.value)} placeholder="Vehicle Make" style={{ padding: 12, borderRadius: 12, border: `1px solid ${THEME_BORDER}`, background: THEME_BG, color: THEME_TEXT }} />
-              <input value={vModel} onChange={e => setVModel(e.target.value)} placeholder="Vehicle Model" style={{ padding: 12, borderRadius: 12, border: `1px solid ${THEME_BORDER}`, background: THEME_BG, color: THEME_TEXT }} />
-              <input value={vColour} onChange={e => setVColour(e.target.value)} placeholder="Colour" style={{ padding: 12, borderRadius: 12, border: `1px solid ${THEME_BORDER}`, background: THEME_BG, color: THEME_TEXT }} />
-              <input value={vReg} onChange={e => setVReg(e.target.value)} placeholder="Registration" style={{ padding: 12, borderRadius: 12, border: `1px solid ${THEME_BORDER}`, background: THEME_BG, color: THEME_TEXT }} />
-              <input value={vYear} onChange={e => setVYear(e.target.value)} placeholder="Year" style={{ padding: 12, borderRadius: 12, border: `1px solid ${THEME_BORDER}`, background: THEME_BG, color: THEME_TEXT }} />
-            </div>
-            <button onClick={() => void saveFix()} disabled={savingFix} style={{ width: '100%', minHeight: 48, marginTop: 16, border: 0, borderRadius: 12, background: BLUE, color: 'white', fontWeight: 800 }}>{savingFix ? 'Saving...' : 'Save'}</button>
-          </div>
-        </div>
-      )}
     </div>
   )
 }
