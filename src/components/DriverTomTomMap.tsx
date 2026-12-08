@@ -3,13 +3,6 @@ import * as maplibregl from 'maplibre-gl'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import { parseRouteCoordinates } from '../lib/routePolyline'
 
-// FIX: Vite must emit a real worker file - without this MapLibre guesses
-// /assets/maplibre-gl-...worker.mjs which doesn't exist -> Vercel returns index.html
-// -> "Worker failed to load" -> style never loads -> "style not loaded yet" forever
-// @ts-ignore - Vite worker import
-import MapLibreWorker from 'maplibre-gl/dist/maplibre-gl-csp-worker?worker'
-;(maplibregl as any).workerClass = MapLibreWorker
-
 type Props = {
   center?: [number, number] | null
   driverLocation?: [number, number]

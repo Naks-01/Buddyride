@@ -64,7 +64,6 @@ function formatTurnDistance(m: number): string {
   if (m < 1000) return `In ${Math.round(m / 50) * 50}m`
   return `In ${(m / 1000).toFixed(1)}km`
 }
-// FIX: straight fallback so map NEVER blank even if TomTom fails
 function makeStraightRoute(from: [number, number], to: [number, number]): any {
   const distM = distanceMeters(from, to)
   return { geometry: { type: 'LineString', coordinates: [from, to] }, distance: distM, distanceKm: distM / 1000, duration: distM / 8, durationMin: distM / 8 / 60, legs: [], steps: [], route: null, isFallback: true } as any
@@ -83,7 +82,6 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
   const routeDataRef = useRef<RouteData | null>(null)
   const lastSpokenRef = useRef('')
   const lastVoiceAtRef = useRef(0)
-  // FIX: track if map style actually loaded, not just created
   const mapLoadedRef = useRef(false)
   const pendingRouteRef = useRef<any>(null)
 
@@ -169,7 +167,6 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
 
   const hasLocation = location !== null
 
-  // FIX: route fetch with fallback straight line - never leave routeData null
   useEffect(() => {
     if (!ride || targetLng == null || targetLat == null) return
     let active = true; let refreshing = false
@@ -185,7 +182,6 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
       } catch (e: any) {
         console.warn('[Nav] TomTom failed, using straight fallback', e.message)
         if (!active) return
-        // FIX: still draw SOMETHING - straight line driver -> target
         setRouteData(makeStraightRoute(origin, [targetLng, targetLat]) as any)
         setRouteUpdatedAt(Date.now())
         setRouteError(`TomTom: ${e.message} - showing direct line`)
@@ -197,7 +193,7 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
     const offRouteCheck = window.setInterval(() => {
       const current = routeDataRef.current
       if (!current?.geometry?.coordinates || !latestLocationRef.current) return
-      if ((current as any).isFallback) return // don't re-fetch fallback every 5s
+      if ((current as any).isFallback) return
       const coords = current.geometry.coordinates as [number, number][]
       const [lng, lat] = latestLocationRef.current
       let minDist = Infinity
@@ -207,7 +203,6 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
     return () => { active = false; window.clearInterval(interval); window.clearInterval(offRouteCheck) }
   }, [ride?.id, ride?.status, targetLng, targetLat, hasLocation])
 
-  // FIX: only set mapReady AFTER map 'load' event, not after constructor
   useEffect(() => {
     if (!mapContainerRef.current || mapRef.current || !location) return
     if (!isWebGLAvailable()) { setMapError('Maps are unavailable on this device. Enable hardware acceleration or update Chrome.'); return }
@@ -217,25 +212,22 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
       const map = tt.map({ key: apiKey, container: mapContainerRef.current as any, center: location, zoom: 17, pitch: 60, bearing: 0, dragPan: true, scrollZoom: true, doubleClickZoom: true, touchZoomRotate: true })
       map.on('dragstart', () => { userHasInteractedRef.current = true; setFollowDriver(false) })
       mapRef.current = map
-      // FIX: wait for real load
       map.on('load', () => {
         console.log('[Nav] map loaded')
         mapLoadedRef.current = true
         setMapReady(true)
-        // draw pending route if it arrived early
         if (pendingRouteRef.current) {
           setTimeout(() => drawRouteNow(pendingRouteRef.current), 100)
         }
       })
-      // FIX: style reload wipes layers - re-draw
-      map.on('style.load', () => {
+      // FIX: TomTom SDK has no 'style.load' type - cast to any, was TS2345
+      ;(map as any).on('style.load', () => {
         if (pendingRouteRef.current) setTimeout(() => drawRouteNow(pendingRouteRef.current), 100)
       })
     } catch (e: any) { setMapError(e.message || 'Map error') }
     return () => { try { mapRef.current?.remove() } catch {} mapRef.current = null; markerRef.current = null; destMarkerRef.current = null; setMapReady(false); mapLoadedRef.current = false }
   }, [Boolean(location)])
 
-  // FIX: central draw with try/catch + retry - no silent fail
   function drawRouteNow(data: any) {
     const map = mapRef.current
     if (!map || !data?.geometry?.coordinates) { console.warn('[Nav] draw skipped - no map/data'); return }

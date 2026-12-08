@@ -3,13 +3,6 @@ import * as maplibregl from 'maplibre-gl'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import { parseRouteCoordinates } from '../lib/routePolyline'
 
-// FIX: Vite must emit a real worker file - without this MapLibre guesses
-// /assets/maplibre-gl-...worker.mjs which doesn't exist -> Vercel returns index.html
-// -> "Worker failed to load" -> style never loads -> no line
-// @ts-ignore - Vite worker import
-import MapLibreWorker from 'maplibre-gl/dist/maplibre-gl-csp-worker?worker'
-;(maplibregl as any).workerClass = MapLibreWorker
-
 const TOMTOM_KEY = import.meta.env.VITE_TOMTOM_API_KEY as string
 
 function makeMarker(bg: string, size: number, emoji?: string) {
@@ -43,9 +36,6 @@ function getStyle(theme: 'dark' | 'light') {
   } as any
 }
 
-// FIX: parseRouteCoordinates only understands encoded polyline strings.
-// PassengerHome passes a Feature { type:'Feature', geometry:{ coordinates } }.
-// Old code returned [] for Features -> no line, silently.
 function extractCoords(route: any): [number, number][] {
   if (!route) return []
   if (route.type === 'Feature' && route.geometry?.coordinates?.length) return route.geometry.coordinates as [number, number][]
