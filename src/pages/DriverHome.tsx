@@ -27,7 +27,7 @@ const CATEGORIES = [
   { id: 'buddy_max', name: 'Buddy Max', seats: '6-7 seats', desc: 'XL • Groups & luggage • Base 40 / R12 per km' },
 ]
 const MIN_KM = 2
-const MAX_KM = 10
+const MAX_KM = 50 // FIX 1: was 10, rural Limpopo needs 50
 
 const ALL_DOCS = REQUIRED_DOCS.map(d => ({
   id: normalizeDocType(d.type),
@@ -134,7 +134,7 @@ export function DriverHome({ profile }: { profile: Profile }) {
   const [vColour, setVColour] = useState('')
   const [vReg, setVReg] = useState('')
   const [vYear, setVYear] = useState('')
-  const [pickupDistance, setPickupDistance] = useState(MIN_KM)
+  const [pickupDistance, setPickupDistance] = useState(MAX_KM) // FIX 1: was MIN_KM (2)
   const [savingDistance, setSavingDistance] = useState(false)
   const [toast, setToast] = useState('')
   const [todayEarnings, setTodayEarnings] = useState(0)
@@ -156,7 +156,7 @@ export function DriverHome({ profile }: { profile: Profile }) {
   const [ratingCheckError, setRatingCheckError] = useState('')
   const fileRef = useRef<HTMLInputElement>(null)
   const docInputRefs = useRef<Record<string, HTMLInputElement | null>>({})
-  const pickupRef = useRef(MIN_KM)
+  const pickupRef = useRef(MAX_KM) // FIX 1: was MIN_KM
   pickupRef.current = pickupDistance
   const { theme, setTheme, isDark } = useGlobalTheme()
   const THEME_BG = isDark ? '#0b1120' : '#f5f5f7'
@@ -287,7 +287,7 @@ export function DriverHome({ profile }: { profile: Profile }) {
       if (docs) setDocsList(docs)
       if (p) {
         if ((p as any).avatar_url) { setAvatarUrl((p as any).avatar_url); setAvatarError(false) }
-        const d = Number((p as any).search_radius_km ?? MIN_KM)
+        const d = Number((p as any).search_radius_km ?? MAX_KM) // FIX 1: was MIN_KM
         if (d >= MIN_KM && d <= MAX_KM) setPickupDistance(d)
       }
       const zonesFromV = Array.isArray((v as any)?.service_zones) ? (v as any).service_zones : typeof (v as any)?.service_zones === 'string' ? [(v as any).service_zones] : []
@@ -371,6 +371,22 @@ export function DriverHome({ profile }: { profile: Profile }) {
   async function safeUpsertDriverStatus(payload: any): Promise<boolean> {
     try { const { error } = await supabase.from('driver_status').upsert(payload, { onConflict: 'driver_id' }); if (error) throw error; return true } catch (error) { console.error('Driver availability update failed:', error); return false }
   }
+  // FIX 3: Heartbeat - keep driver_status fresh while ONLINE
+  useEffect(() => {
+    if (!isOnline) return
+    const id = window.setInterval(async () => {
+      const coords = locationRef.current || lastLoc.current
+      if (!coords) return
+      await supabase.from('driver_status').upsert({
+        driver_id: profile.id,
+        lat: coords[1],
+        lng: coords[0],
+        is_online: true,
+        updated_at: new Date().toISOString()
+      }, { onConflict: 'driver_id' })
+    }, 10000)
+    return () => window.clearInterval(id)
+  }, [isOnline, profile.id])
   async function accept(id: string) {
     clearInterval(timer.current); timer.current = null
     stopIncomingSoundLoop(); playSound('incoming')
@@ -525,13 +541,7 @@ export function DriverHome({ profile }: { profile: Profile }) {
         if (incomingSoundLoop.current === null) incomingSoundLoop.current = startIncomingLoop()
         const { data } = await supabase.from('rides').select(RIDE_SELECT_COLUMNS).eq('id', payload.new.ride_id).eq('status', 'searching').single()
         if (!data) { stopIncomingSoundLoop(); return }
-        const pickupLat = Number((data as any).pickup_lat)
-        const pickupLng = Number((data as any).pickup_lng)
-        const driverCoordinates = lastLoc.current || location
-        if (pickupLat !== 0 && pickupLng !== 0 && driverCoordinates) {
-          const dist = getDistanceKm(driverCoordinates[1], driverCoordinates[0], pickupLat, pickupLng)
-          if (dist > pickupRef.current) { await decline(payload.new.ride_id); return }
-        }
+        // FIX 2: NO auto-decline. Always show sheet. Driver decides manually.
         setIncomingExpiresAt(payload.new.expires_at || null); setIncoming(data as Ride)
       } else if (payload.new?.ride_id && incomingRideRef.current?.id === payload.new.ride_id) { stopIncomingSoundLoop(); setIncomingExpiresAt(null); setIncoming(null) }
     }).subscribe(); return () => { supabase.removeChannel(ch); stopIncomingSoundLoop() }
@@ -571,7 +581,6 @@ export function DriverHome({ profile }: { profile: Profile }) {
     }
     if (best !== activeStepIndex) setActiveStepIndex(best)
   }, [location, route])
-  // FIX: Voice bucketed - 500/200/100/50m only, not every 10m
   useEffect(() => {
     if (!voiceOn || !ride || !steps.length) return
     const bucket = distanceToTurn == null ? -1 : distanceToTurn > 500 ? 500 : distanceToTurn > 200 ? 200 : distanceToTurn > 100 ? 100 : distanceToTurn > 50 ? 50 : 0
@@ -706,7 +715,6 @@ export function DriverHome({ profile }: { profile: Profile }) {
           </section>
         </div>
       )}
-      {/* SPLIT 1: Menu + Docs + Fix moved to DriverMenu.tsx */}
       <DriverMenu
         profile={profile} isDark={isDark} theme={theme} THEME_BG={THEME_BG} THEME_BORDER={THEME_BORDER} THEME_TEXT={THEME_TEXT} THEME_SUB={THEME_SUB}
         showMenu={showMenu} setShowMenu={setShowMenu} showDocs={showDocs} setShowDocs={setShowDocs} showFix={showFix} setShowFix={setShowFix}
