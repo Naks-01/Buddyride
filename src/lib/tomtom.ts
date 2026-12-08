@@ -162,15 +162,12 @@ export async function geocodeTomTom(q:string,bias?:[number,number]){
   return p
 }
 
-// FIX: parse TomTom guidance -> steps, so Driver gets "Turn left in 200m", not just "Continue"
 function parseGuidance(route:any, pts:[number,number][]){
   const steps:any[] = []
   try{
-    const guidance = route.guidance?.instructions || route.guidance?.instructionGroups || []
-    // TomTom guidance.instructions: [{ maneuver, routeOffsetInMeters, message, ... }]
+    const guidance = route.guidance?.instructions || []
     for(const ins of guidance){
       const loc = ins.point || ins.maneuver?.point
-      // Find nearest pt index for location, or use routeOffset
       let location: [number,number] | undefined
       if(loc && Number.isFinite(loc.longitude) && Number.isFinite(loc.latitude)) location = [loc.longitude, loc.latitude]
       steps.push({
@@ -183,7 +180,6 @@ function parseGuidance(route:any, pts:[number,number][]){
         distance: ins.routeOffsetInMeters ?? 0,
       })
     }
-    // Fallback: legs[].guidance
     if(!steps.length && Array.isArray(route.legs)){
       for(const leg of route.legs){
         for(const ins of leg.guidance?.instructions || []){
@@ -200,18 +196,34 @@ function parseGuidance(route:any, pts:[number,number][]){
 
 export async function getTomTomRoute(from:[number,number],to:[number,number]){
   if(!isKeyOk()) throw new Error('TomTom key missing')
+  // FIX: validate BEFORE calling TomTom - 0,0 / NaN / swapped = 400 every time
+  if(!from || !to || !from.every(Number.isFinite) || !to.every(Number.isFinite) || (from[0]===0 && from[1]===0) || (to[0]===0 && to[1]===0)){
+    throw new Error('Invalid route coords - GPS not ready yet')
+  }
+  // from/to are [lng,lat], TomTom wants lat,lng in URL
+  const fromLat = from[1], fromLng = from[0]
+  const toLat = to[1], toLng = to[0]
+  if(Math.abs(fromLat) > 90 || Math.abs(toLat) > 90 || Math.abs(fromLng) > 180 || Math.abs(toLng) > 180){
+    throw new Error(`Coords swapped? from=${from} to=${to}`)
+  }
   const routeKey = `${from[0].toFixed(4)},${from[1].toFixed(4)}>${to[0].toFixed(4)},${to[1].toFixed(4)}`
-  // FIX: cache TTL 10 mins - was forever, stale road closures
   const hit = routeCache.get(routeKey)
   if(hit && Date.now() - hit.at < 10*60*1000) return hit.data
   if(hit) routeCache.delete(routeKey)
   if(inflight.has('route_'+routeKey)) return inflight.get('route_'+routeKey)!
-  if(!canCall('route')) throw new Error('Daily route limit reached')
+  if(!canCall('route')) throw new Error('Daily route limit reached (local)')
   const p = (async () => {
     await throttle('route')
-    // FIX: ask TomTom for guidance instructions - was missing, so steps were always []
-    const url=`https://api.tomtom.com/routing/1/calculateRoute/${from[1]},${from[0]}:${to[1]},${to[0]}/json?key=${KEY}&routeType=fastest&traffic=true&instructionsType=text&instructionFormat=text`
-    const r=await fetch(url);if(!r.ok) throw new Error('route failed')
+    // FIX: REMOVED instructionFormat=text - TomTom rejects it = 400. Only instructionsType=text is valid.
+    const url=`https://api.tomtom.com/routing/1/calculateRoute/${fromLat},${fromLng}:${toLat},${toLng}/json?key=${KEY}&routeType=fastest&traffic=true&travelMode=car&instructionsType=text`
+    const r=await fetch(url)
+    if(!r.ok){
+      // FIX: read TomTom's REAL error, don't just say "route failed"
+      let detail = ''
+      try{ const j = await r.json(); detail = j?.detailedError?.message || j?.error?.description || JSON.stringify(j).slice(0,300) }catch{ try{ detail = (await r.text()).slice(0,300) }catch{} }
+      console.error('TomTom route failed', r.status, url, detail)
+      throw new Error(`TomTom ${r.status}: ${detail || 'route failed'}`)
+    }
     const data=await r.json();const route=data.routes?.[0];if(!route) throw new Error('no route')
     const pts=route.legs?.[0]?.points?.map((p:any)=>[p.longitude,p.latitude])||[]
     const steps = parseGuidance(route, pts)
