@@ -3,6 +3,13 @@ import * as maplibregl from 'maplibre-gl'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import { parseRouteCoordinates } from '../lib/routePolyline'
 
+// FIX: Vite must emit a real worker file - without this MapLibre guesses
+// /assets/maplibre-gl-...worker.mjs which doesn't exist -> Vercel returns index.html
+// -> "Worker failed to load" -> style never loads -> no line
+// @ts-ignore - Vite worker import
+import MapLibreWorker from 'maplibre-gl/dist/maplibre-gl-csp-worker?worker'
+;(maplibregl as any).workerClass = MapLibreWorker
+
 const TOMTOM_KEY = import.meta.env.VITE_TOMTOM_API_KEY as string
 
 function makeMarker(bg: string, size: number, emoji?: string) {
@@ -36,7 +43,17 @@ function getStyle(theme: 'dark' | 'light') {
   } as any
 }
 
-// FIX: 1 parse only, full key = length + first + middle + last
+// FIX: parseRouteCoordinates only understands encoded polyline strings.
+// PassengerHome passes a Feature { type:'Feature', geometry:{ coordinates } }.
+// Old code returned [] for Features -> no line, silently.
+function extractCoords(route: any): [number, number][] {
+  if (!route) return []
+  if (route.type === 'Feature' && route.geometry?.coordinates?.length) return route.geometry.coordinates as [number, number][]
+  if (route.geometry?.coordinates?.length) return route.geometry.coordinates as [number, number][]
+  if (Array.isArray(route) && Array.isArray(route[0])) return route as [number, number][]
+  try { return parseRouteCoordinates(route) } catch { return [] }
+}
+
 function getRouteKey(coords: [number, number][]): string {
   if (!coords.length) return 'none'
   const first = coords[0]
@@ -70,7 +87,7 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return
     try {
-      const routeCenter = parseRouteCoordinates(route)[0]
+      const routeCenter = extractCoords(route)[0]
       const safeCenter = isValidLocation(center) ? center
         : isValidLocation(lastDraggedCenterRef.current) ? lastDraggedCenterRef.current
         : isValidLocation(driverLocation) ? driverLocation
@@ -101,8 +118,13 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
         }, 3000)
       })
       map.on('load', () => {
+        console.log('[PassengerMap] map loaded')
         errorCount = 0
         setMapFallbackReason('')
+      })
+      map.on('style.load', () => {
+        console.log('[PassengerMap] style.load, re-drawing')
+        lastRouteKey.current = ''
       })
       map.on('movestart', (e: any) => { if (e.originalEvent) userHasDraggedRef.current = true })
       map.on('moveend', (e: any) => {
@@ -243,8 +265,7 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
   useEffect(() => {
     const map = mapRef.current; if (!map) return
     const routeId = 'passenger-route'; const outlineId = 'passenger-route-outline'
-    // FIX: parse ONCE, key from full route
-    const coords = parseRouteCoordinates(route)
+    const coords = extractCoords(route)
     const coordsKey = route ? getRouteKey(coords) : 'none'
     const isNewRoute = coordsKey !== lastRouteKey.current
     if (!isNewRoute && route) {
@@ -268,7 +289,7 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
           routeMarkersRef.current = []
           return
         }
-        if (coords.length < 2) return
+        if (coords.length < 2) { console.log('[PassengerMap] no coords', coordsKey); return }
         const geo = { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: coords } } as any
         if (map.getSource(routeId) && map.getSource(outlineId)) {
           ;(map.getSource(routeId) as any).setData(geo)
@@ -281,6 +302,7 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
           map.addLayer({ id: outlineId, type: 'line', source: outlineId, layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': 'white', 'line-width': 10 } })
           map.addLayer({ id: routeId, type: 'line', source: routeId, layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': routeColor, 'line-width': 6, ...(routeDashed ? { 'line-dasharray': [2, 1.5] } : {}) } })
         }
+        console.log('[PassengerMap] drew route', coords.length, 'points')
         if (routeDashed) {
           routeMarkersRef.current.forEach(marker => marker.remove())
           routeMarkersRef.current = []
@@ -297,7 +319,7 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
           coords.forEach(coordinate => bounds.extend(coordinate))
           map.fitBounds(bounds, { padding: { top: 80, bottom: 280, left: 40, right: 40 } })
         }
-      } catch {}
+      } catch (e) { console.error('[PassengerMap] draw failed', e) }
     }
     try { if (map.isStyleLoaded()) draw(); else map.once('load', draw) } catch {}
   }, [route, routeColor, routeDashed, fitRoute])

@@ -3,6 +3,13 @@ import * as maplibregl from 'maplibre-gl'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import { parseRouteCoordinates } from '../lib/routePolyline'
 
+// FIX: Vite must emit a real worker file - without this MapLibre guesses
+// /assets/maplibre-gl-...worker.mjs which doesn't exist -> Vercel returns index.html
+// -> "Worker failed to load" -> style never loads -> "style not loaded yet" forever
+// @ts-ignore - Vite worker import
+import MapLibreWorker from 'maplibre-gl/dist/maplibre-gl-csp-worker?worker'
+;(maplibregl as any).workerClass = MapLibreWorker
+
 type Props = {
   center?: [number, number] | null
   driverLocation?: [number, number]
@@ -32,10 +39,6 @@ function isValidLocation(location?: [number, number] | null): location is [numbe
     && location[0] !== 0 && location[1] !== 0)
 }
 
-// FIX: parseRouteCoordinates only understands encoded polyline strings.
-// DriverHome passes a Feature { type:'Feature', geometry:{ coordinates } }.
-// Old code returned [] for Features -> "no coords" -> no line, silently.
-// This handles Feature, geometry object, plain array, AND encoded string.
 function extractCoords(route: any): [number, number][] {
   if (!route) return []
   if (route.type === 'Feature' && route.geometry?.coordinates?.length) return route.geometry.coordinates as [number, number][]
@@ -111,7 +114,6 @@ function getMapStyle(theme: string | undefined) {
   } as any
 }
 
-// FIX: no more silent catch - logs why draw failed, retries after style loads
 function drawRoute(map: maplibregl.Map, route: any, isDark: boolean, routeColor: string, routeDashed: boolean, shouldFit: boolean): boolean {
   const routeId = 'route'
   const outlineId = 'route-outline'
