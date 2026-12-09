@@ -196,11 +196,9 @@ function parseGuidance(route:any, pts:[number,number][]){
 
 export async function getTomTomRoute(from:[number,number],to:[number,number]){
   if(!isKeyOk()) throw new Error('TomTom key missing')
-  // FIX: validate BEFORE calling TomTom - 0,0 / NaN / swapped = 400 every time
   if(!from || !to || !from.every(Number.isFinite) || !to.every(Number.isFinite) || (from[0]===0 && from[1]===0) || (to[0]===0 && to[1]===0)){
     throw new Error('Invalid route coords - GPS not ready yet')
   }
-  // from/to are [lng,lat], TomTom wants lat,lng in URL
   const fromLat = from[1], fromLng = from[0]
   const toLat = to[1], toLng = to[0]
   if(Math.abs(fromLat) > 90 || Math.abs(toLat) > 90 || Math.abs(fromLng) > 180 || Math.abs(toLng) > 180){
@@ -214,18 +212,24 @@ export async function getTomTomRoute(from:[number,number],to:[number,number]){
   if(!canCall('route')) throw new Error('Daily route limit reached (local)')
   const p = (async () => {
     await throttle('route')
-    // FIX: REMOVED instructionFormat=text - TomTom rejects it = 400. Only instructionsType=text is valid.
     const url=`https://api.tomtom.com/routing/1/calculateRoute/${fromLat},${fromLng}:${toLat},${toLng}/json?key=${KEY}&routeType=fastest&traffic=true&travelMode=car&instructionsType=text`
     const r=await fetch(url)
     if(!r.ok){
-      // FIX: read TomTom's REAL error, don't just say "route failed"
       let detail = ''
       try{ const j = await r.json(); detail = j?.detailedError?.message || j?.error?.description || JSON.stringify(j).slice(0,300) }catch{ try{ detail = (await r.text()).slice(0,300) }catch{} }
       console.error('TomTom route failed', r.status, url, detail)
       throw new Error(`TomTom ${r.status}: ${detail || 'route failed'}`)
     }
     const data=await r.json();const route=data.routes?.[0];if(!route) throw new Error('no route')
-    const pts=route.legs?.[0]?.points?.map((p:any)=>[p.longitude,p.latitude])||[]
+    // FIX: Merge ALL legs, not just legs[0] - long routes were getting cut
+    let pts: [number, number][] = []
+    for (const leg of route.legs || []) {
+      const legPts = (leg?.points || []).map((p:any)=>[p.longitude, p.latitude] as [number, number])
+      if (pts.length && legPts.length && pts[pts.length-1][0] === legPts[0][0] && pts[pts.length-1][1] === legPts[0][1]) legPts.shift()
+      pts.push(...legPts)
+    }
+    // FIX: Never return empty - DriverMap logs "no coords" and removes line
+    if (pts.length < 2) pts = [from, to]
     const steps = parseGuidance(route, pts)
     const out={geometry:{type:'LineString',coordinates:pts},distance:route.summary.lengthInMeters,distanceKm:route.summary.lengthInMeters/1000,duration:route.summary.travelTimeInSeconds,durationMin:route.summary.travelTimeInSeconds/60,legs:route.legs||[],steps,route}
     routeCache.set(routeKey,{at:Date.now(),data:out})

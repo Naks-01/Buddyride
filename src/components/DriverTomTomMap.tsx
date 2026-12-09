@@ -129,12 +129,22 @@ function drawRoute(map: maplibregl.Map, route: any, isDark: boolean, routeColor:
     return false
   }
   const geo = { type: 'Feature', geometry: { type: 'LineString', coordinates: coords }, properties: {} } as any
-  remove()
   try {
-    map.addSource(outlineId, { type: 'geojson', data: geo })
-    map.addSource(routeId, { type: 'geojson', data: geo })
-    map.addLayer({ id: outlineId, type: 'line', source: outlineId, layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': isDark ? '#0e0e10' : 'white', 'line-width': 10 } })
-    map.addLayer({ id: routeId, type: 'line', source: routeId, layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': routeColor, 'line-width': 6, ...(routeDashed ? { 'line-dasharray': [2, 1.5] } : {}) } })
+    // FIX: Reuse sources if they exist - no flicker, no remove/add every 30s
+    if (map.getSource(routeId) && map.getSource(outlineId)) {
+      ;(map.getSource(routeId) as any).setData(geo)
+      ;(map.getSource(outlineId) as any).setData(geo)
+      try {
+        map.setPaintProperty(routeId, 'line-color', routeColor)
+        map.setPaintProperty(routeId, 'line-dasharray', routeDashed ? [2, 1.5] : null)
+      } catch {}
+    } else {
+      remove()
+      map.addSource(outlineId, { type: 'geojson', data: geo })
+      map.addSource(routeId, { type: 'geojson', data: geo })
+      map.addLayer({ id: outlineId, type: 'line', source: outlineId, layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': isDark ? '#0e0e10' : 'white', 'line-width': 10 } })
+      map.addLayer({ id: routeId, type: 'line', source: routeId, layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': routeColor, 'line-width': 6, ...(routeDashed ? { 'line-dasharray': [2, 1.5] } : {}) } })
+    }
     console.log('[DriverMap] drew route', coords.length, 'points')
     if (shouldFit) {
       const bounds = new maplibregl.LngLatBounds()
@@ -168,15 +178,15 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
   const isDark = theme === 'dark'
   const bottomOffsetRef = useRef(bottomOffset)
   const pendingDrawRef = useRef(false)
+  const hasFittedRef = useRef(false)
+
+  // FIX: Update refs synchronously during render, not in useEffect - no stale route
+  routeRef.current = route
+  routeCoordsRef.current = extractCoords(route)
 
   useEffect(() => { followRef.current = followDriver }, [followDriver])
   useEffect(() => { onMapMoveRef.current = onMapMove }, [onMapMove])
   useEffect(() => { bottomOffsetRef.current = bottomOffset }, [bottomOffset])
-
-  useEffect(() => {
-    routeRef.current = route
-    routeCoordsRef.current = extractCoords(route)
-  }, [route])
 
   function getPadding() {
     return { top: 56, bottom: bottomOffsetRef.current, left: 0, right: 0 }
@@ -253,7 +263,12 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
     lastRouteKey.current = key
     console.log('[DriverMap] route changed', key)
     if (!mapRef.current) { pendingDrawRef.current = true; return }
-    tryDraw(true)
+    // FIX: Fit only once per ride - not every 30s refresh, else map jumps away from driver
+    const isNewRide = !hasFittedRef.current || key === 'none' || key === 'empty'
+    if (key === 'none' || key === 'empty') hasFittedRef.current = false
+    const shouldFit = isNewRide
+    if (shouldFit) hasFittedRef.current = true
+    tryDraw(shouldFit)
   }, [route, isDark, routeColor, routeDashed])
 
   useEffect(() => {
@@ -263,7 +278,7 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
       tries++
       if (!pendingDrawRef.current || tries > 10) { clearInterval(id); return }
       console.log('[DriverMap] retry pending draw', tries)
-      tryDraw(true)
+      tryDraw(false)
     }, 500)
     return () => clearInterval(id)
   }, [route])
