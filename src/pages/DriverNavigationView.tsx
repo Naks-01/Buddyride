@@ -5,6 +5,7 @@ import { getTomTomRoute as getRoute } from '../lib/tomtom'
 import { createRealtimeChannel } from '../lib/realtime'
 import { supabase, RIDE_SELECT_COLUMNS, type Profile, type Ride } from '../lib/supabase'
 import { DriverCancelReasonSheet, type DriverCancellationReason } from '../components/DriverCancelReasonSheet'
+import { parseRouteCoordinates } from '../lib/routePolyline'
 
 const PASSENGER_WAIT_SECONDS = 5 * 60
 type RouteData = Awaited<ReturnType<typeof getRoute>>
@@ -154,7 +155,7 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
         supabase.from('driver_status').update({ lat: coords[1], lng: coords[0], updated_at: updatedAt }).eq('driver_id', effectiveId),
       ]).then(([locationsResult, statusResult]) => {
         if (locationsResult.error) console.warn('Driver navigation location update failed:', locationsResult.error.message)
-        if (statusResult.error) console.warn('Driver navigation status update failed:', statusResult.error.message)
+        if (statusResult.error) console.warn('Driver navigation location update failed:', statusResult.error.message)
       })
       if (now - lastProfileSyncRef.current >= 10000) {
         lastProfileSyncRef.current = now
@@ -176,6 +177,19 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
       const origin = latestLocationRef.current; if (!origin) return
       refreshing = true
       try {
+        // FIX: If we are on dropoff leg, use SAVED route_polyline first - it is the full pickup->dropoff road route.
+        // Old code re-fetched driver->dropoff every time, which is wrong leg + wastes TomTom calls.
+        // For pickup leg, still fetch driver->pickup live.
+        if (!isOnPickupLeg && (ride as any).route_polyline) {
+          const saved = parseRouteCoordinates((ride as any).route_polyline)
+          if (saved.length >= 2) {
+            const savedRoute: any = { geometry: { type: 'LineString', coordinates: saved }, distance: distanceMeters(saved[0], saved[saved.length - 1]), distanceKm: distanceMeters(saved[0], saved[saved.length - 1]) / 1000, duration: 0, durationMin: 0, legs: [], steps: (routeDataRef.current as any)?.steps || [], route: null, isFallback: false }
+            if (!active) return
+            setRouteData(savedRoute); setRouteUpdatedAt(Date.now()); setRouteError('')
+            console.log('[Nav] Saved route_polyline OK', saved.length, 'pts')
+            return
+          }
+        }
         const nextRoute = await getRoute(origin, [targetLng, targetLat])
         if (!active) return
         setRouteData(nextRoute); setRouteUpdatedAt(Date.now()); setRouteError(''); if (force) setActiveStepIndex(0)
@@ -221,7 +235,6 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
           setTimeout(() => drawRouteNow(pendingRouteRef.current), 100)
         }
       })
-      // FIX: redraw after style reload - style.load wipes layers
       ;(map as any).on('style.load', () => {
         setTimeout(() => { if (pendingRouteRef.current) drawRouteNow(pendingRouteRef.current) }, 300)
       })
@@ -229,11 +242,11 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
     return () => { try { mapRef.current?.remove() } catch {} mapRef.current = null; markerRef.current = null; destMarkerRef.current = null; setMapReady(false); mapLoadedRef.current = false }
   }, [Boolean(location)])
 
-  // FIX 1: Always ensure layers exist, not just source. Style reload deletes layers.
+  // FIX: Do NOT gate on mapLoadedRef - just try. If style not ready, addSource throws, we retry.
+  // Old code deferred forever if load already fired / never fired.
   function drawRouteNow(data: any) {
     const map = mapRef.current
     if (!map || !data?.geometry?.coordinates) { console.warn('[Nav] draw skipped - no map/data'); return }
-    if (!mapLoadedRef.current) { console.log('[Nav] draw deferred - map not loaded yet'); pendingRouteRef.current = data; return }
     const coords = data.geometry.coordinates
     if (coords.length < 2) { console.warn('[Nav] draw skipped - <2 coords'); return }
     const geo = { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: coords } }
@@ -253,6 +266,7 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
         }
       }
       console.log('[Nav] drew route', coords.length, 'pts, fallback=', !!(data as any).isFallback)
+      pendingRouteRef.current = null
     } catch (e) {
       console.error('[Nav] draw failed, will retry', e)
       pendingRouteRef.current = data
@@ -308,7 +322,6 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
   const distanceToTurn = location && turnLoc ? distanceMeters(location, turnLoc) : null
   const distanceLabel = distanceToTurn != null ? formatTurnDistance(distanceToTurn) : ''
 
-  // FIX 2: Bucketed voice - only on step change or 500/200/100/50m crossing, not every 10m
   useEffect(() => {
     if (!voiceOn || !instruction || !mapReady) return
     const bucket = distanceToTurn == null ? -1

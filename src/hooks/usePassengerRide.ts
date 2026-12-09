@@ -42,14 +42,12 @@ export function usePassengerRide(profile: Profile, previewRoute: any, onClearTri
   const driverLng = liveDriverLocation?.coordinates?.[0]
   const driverLat = liveDriverLocation?.coordinates?.[1]
 
-  // Search timer
   useEffect(() => {
     if (rideStatus !== 'searching') { setSearchSec(0); return }
     const iv = setInterval(() => setSearchSec(s => s + 1), 1000)
     return () => clearInterval(iv)
   }, [rideStatus])
 
-  // Driver -> pickup approach route (grey dashed)
   useEffect(() => {
     if (!ACCEPTED.includes(mapRideStatus) || !pickupLocation || !Number.isFinite(driverLng) || !Number.isFinite(driverLat) || (driverLng === 0 && driverLat === 0)) {
       setPickupApproachRoute(null); lastPickupRouteRequestRef.current = null; return
@@ -68,15 +66,30 @@ export function usePassengerRide(profile: Profile, previewRoute: any, onClearTri
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mapRideStatus, driverLng, driverLat, pickupLocation?.[0], pickupLocation?.[1]])
 
-  const passengerMapRoute = toRouteFeature(
-    !mapRide ? previewRoute :
-    mapRideStatus === 'searching' ? previewRoute :
-    ACCEPTED.includes(mapRideStatus) ? (pickupApproachRoute || undefined) :
-    mapRideStatus === 'in_progress' ? (mapRide.route_polyline || previewRoute) :
-    mapRide.route_polyline || previewRoute
-  )
-  || (mapRide && mapRideStatus === 'in_progress' && liveDriverLocation?.coordinates && mapRide.dropoff_lng != null ? makeStraightFeature(liveDriverLocation.coordinates, [Number(mapRide.dropoff_lng), Number(mapRide.dropoff_lat)]) : undefined)
-  || (mapRide && ACCEPTED.includes(mapRideStatus) && pickupLocation && liveDriverLocation?.coordinates ? makeStraightFeature(liveDriverLocation.coordinates, pickupLocation) : undefined)
+  // FIX: Decode route_polyline FIRST - toRouteFeature does NOT decode encoded strings.
+  // Old code passed encoded "w~l~F..." straight to toRouteFeature, which returned empty Feature.
+  // Map got empty Feature, drew nothing, straight fallback never ran because empty Feature is truthy.
+  const decodedSavedRoute = mapRide?.route_polyline ? parseRouteCoordinates(mapRide.route_polyline) : []
+  const decodedSavedFeature = decodedSavedRoute.length >= 2
+    ? ({ type: 'Feature', geometry: { type: 'LineString', coordinates: decodedSavedRoute }, properties: {} } as any)
+    : null
+
+  const passengerMapRoute = (() => {
+    if (!mapRide) return toRouteFeature(previewRoute)
+    if (mapRideStatus === 'searching') return toRouteFeature(previewRoute)
+    if (ACCEPTED.includes(mapRideStatus)) {
+      if (pickupApproachRoute) return toRouteFeature(pickupApproachRoute)
+      if (liveDriverLocation?.coordinates && pickupLocation) return makeStraightFeature(liveDriverLocation.coordinates, pickupLocation)
+      return toRouteFeature(previewRoute)
+    }
+    // arrived / picked_up / en_route / on_trip / in_progress / driving_to_destination
+    // Use SAVED decoded route first - real road route from createRide
+    if (decodedSavedFeature) return decodedSavedFeature
+    if (mapRideStatus === 'in_progress' && liveDriverLocation?.coordinates && mapRide.dropoff_lng != null) {
+      return makeStraightFeature(liveDriverLocation.coordinates, [Number(mapRide.dropoff_lng), Number(mapRide.dropoff_lat)])
+    }
+    return toRouteFeature(previewRoute)
+  })()
 
   const passengerMapRouteColor = ACCEPTED.includes(mapRideStatus) ? '#7D8796' : '#2A5BD7'
   const passengerMapRouteDashed = ACCEPTED.includes(mapRideStatus)
@@ -147,7 +160,6 @@ export function usePassengerRide(profile: Profile, previewRoute: any, onClearTri
     setCompletedRide(null); setCompletedReceipt(null); setRatingStatus('idle'); setRatingCheckError(''); clearActiveRideState()
   }, [completedRide, completedReceipt, clearActiveRideState])
 
-  // Restore active / completed ride on load
   useEffect(() => {
     let active = true
     async function loadActiveRide() {
@@ -169,7 +181,6 @@ export function usePassengerRide(profile: Profile, previewRoute: any, onClearTri
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [profile.id])
 
-  // Driver profile
   useEffect(() => {
     if (!ride?.driver_id) { setDriverProfile(null); return }
     let active = true
@@ -194,7 +205,6 @@ export function usePassengerRide(profile: Profile, previewRoute: any, onClearTri
     return () => { active = false }
   }, [ride?.id, ride?.driver_id])
 
-  // Realtime ride updates
   useEffect(() => {
     if (!ride) return
     const handleUpdate = (payload: any) => {
