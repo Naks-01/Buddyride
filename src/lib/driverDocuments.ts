@@ -14,6 +14,8 @@ export const REQUIRED_DOCS = [
   { type: 'vehicle_photo_4', label: 'Vehicle Photo 4', section: 'Vehicle Exterior', helper: 'Right Side' },
   { type: 'vehicle_interior_photo_1', label: 'Vehicle Interior Photo 1', section: 'Vehicle Interior', helper: 'Front seats/dashboard' },
   { type: 'vehicle_interior_photo_2', label: 'Vehicle Interior Photo 2', section: 'Vehicle Interior', helper: 'Back seats' },
+  // FIXED: Was missing - DriverDocuments requires 16 docs (Interior 1,2,3), REQUIRED_DOCS only had 15, so Guard said "15/15 approved" while UI still said "15/16 READY"
+  { type: 'vehicle_interior_photo_3', label: 'Vehicle Interior Photo 3', section: 'Vehicle Interior', helper: 'Back seats / boot' },
   { type: 'huru_criminal_check', label: 'Huru Criminal Check', section: 'Safety', expiryRequired: true },
   { type: 'vehicle_inspection_report', label: 'Vehicle Inspection Report', section: 'Safety', expiryRequired: true },
 ]
@@ -37,8 +39,6 @@ export type DocumentRequirement = { type: string; label: string; section?: strin
 export function normalizeDocType(type: any): string {
   if (!type) return ''
   const raw = String(type).toLowerCase().trim()
-  // FIX: Operator precedence - was: raw.includes('professional') && raw.includes('driving') || ...
-  // && binds tighter than ||, so 'professional_driving' alone returned prdp, but 'professional' alone didn't - now explicit parens
   if (
     raw.includes('prdp') ||
     raw.includes('pdp') ||
@@ -89,7 +89,6 @@ export function isFakeFile(filePath?: string | null): boolean {
   if (normalizedPath.startsWith('http')) {
     return ['example.com', 'via.placeholder.com', 'picsum.photos', 'fake.jpg', 'bypassed.jpg'].some(value => normalizedPath.includes(value))
   }
-  // FIX: Also catch fake storage refs - was only http
   if (normalizedPath.includes('fake') || normalizedPath.includes('bypass') || normalizedPath.includes('placeholder') || normalizedPath.includes('test.jpg')) return true
   return false
 }

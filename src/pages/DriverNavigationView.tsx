@@ -151,7 +151,8 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
       lastLocationSyncRef.current = now
       const updatedAt = new Date(now).toISOString()
       void Promise.all([
-        supabase.from('driver_locations').upsert({ driver_id: effectiveId, lat: coords[1], lng: coords[0], is_online: false, updated_at: updatedAt }, { onConflict: 'driver_id' }),
+        // FIXED: Was is_online: false while navigating - driver appeared offline mid-trip
+        supabase.from('driver_locations').upsert({ driver_id: effectiveId, lat: coords[1], lng: coords[0], is_online: true, updated_at: updatedAt }, { onConflict: 'driver_id' }),
         supabase.from('driver_status').update({ lat: coords[1], lng: coords[0], updated_at: updatedAt }).eq('driver_id', effectiveId),
       ]).then(([locationsResult, statusResult]) => {
         if (locationsResult.error) console.warn('Driver navigation location update failed:', locationsResult.error.message)
@@ -177,9 +178,6 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
       const origin = latestLocationRef.current; if (!origin) return
       refreshing = true
       try {
-        // FIX: If we are on dropoff leg, use SAVED route_polyline first - it is the full pickup->dropoff road route.
-        // Old code re-fetched driver->dropoff every time, which is wrong leg + wastes TomTom calls.
-        // For pickup leg, still fetch driver->pickup live.
         if (!isOnPickupLeg && (ride as any).route_polyline) {
           const saved = parseRouteCoordinates((ride as any).route_polyline)
           if (saved.length >= 2) {
@@ -242,8 +240,6 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
     return () => { try { mapRef.current?.remove() } catch {} mapRef.current = null; markerRef.current = null; destMarkerRef.current = null; setMapReady(false); mapLoadedRef.current = false }
   }, [Boolean(location)])
 
-  // FIX: Do NOT gate on mapLoadedRef - just try. If style not ready, addSource throws, we retry.
-  // Old code deferred forever if load already fired / never fired.
   function drawRouteNow(data: any) {
     const map = mapRef.current
     if (!map || !data?.geometry?.coordinates) { console.warn('[Nav] draw skipped - no map/data'); return }
@@ -389,7 +385,15 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
   if (rideLoading) return <main style={{ padding: 24, background: '#0b0b0c', color: 'white', minHeight: '100dvh' }}>Loading navigation…</main>
   if (rideError || !ride) return <main style={{ padding: 24, background: '#0b0b0c', color: 'white', minHeight: '100dvh' }}><button onClick={onBack} style={{ padding: '10px 16px', borderRadius: 12, background: '#222', color: 'white', border: 0 }}>← Back</button><p style={{ color: '#ff5555', marginTop: 20 }}>{rideError || 'Ride not found'}</p></main>
 
-  const durationSec = (() => { if (!routeData) return 0; const r: any = routeData; if (r.durationMin != null) return Math.ceil(r.durationMin * 60); if (r.durationSec != null) return Math.ceil(r.durationSec); if (r.duration != null) { if (r.duration > 1000) return Math.ceil(r.duration / 1000); if (r.duration < 100) return Math.ceil(r.duration * 60); return Math.ceil(r.duration) } return 0 })()
+  // FIXED: duration is seconds, not ms - was dividing 1800s by 1000 = 1s ETA
+  const durationSec = (() => {
+    if (!routeData) return 0
+    const r: any = routeData
+    if (r.durationSec != null) return Math.ceil(r.durationSec)
+    if (r.durationMin != null) return Math.ceil(r.durationMin * 60)
+    if (r.duration != null) return Math.ceil(r.duration)
+    return 0
+  })()
   const etaSeconds = routeData ? Math.max(0, durationSec - Math.floor((Date.now() - routeUpdatedAt) / 1000)) : null
   const waitedSeconds = arrivedAt ? Math.floor((now - arrivedAt) / 1000) : 0
   const isArrived = isArrivedStatus(rideStatus)
@@ -428,7 +432,8 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
           {passenger?.phone && <a href={`tel:${toTel(passenger.phone)}`} style={{ padding: '10px 14px', borderRadius: 10, background: BLUE, color: 'white', fontWeight: 800, textDecoration: 'none' }}>📞 Call</a>}
         </div>
         {isArrived && !canNoShow && <p style={{ fontSize: 13, color: '#b45309', background: '#fef3c7', padding: '8px 10px', borderRadius: 8, marginTop: 10 }}>Waiting for passenger... No-show available in {Math.floor(waitLeft / 60)}:{String(waitLeft % 60).padStart(2, '0')}</p>}
-        {['accepted', 'arrived'].includes(rideStatus) && <button disabled={actionBusy} onClick={() => setShowCancelReasonSheet(true)} style={{ width: '100%', minHeight: 48, marginTop: 10, border: '1px solid #fecaca', borderRadius: 12, background: '#fef2f2', color: '#b91c1c', fontWeight: 800 }}>{actionBusy ? 'Cancelling…' : canNoShow ? 'Cancel - Passenger No-Show' : 'Cancel Trip'}</button>}
+        {/* FIXED: Was missing driver_arriving / driver_arrived - cancel hidden mid-pickup */}
+        {['accepted', 'arrived', 'driver_arriving', 'driver_arrived'].includes(rideStatus) && <button disabled={actionBusy} onClick={() => setShowCancelReasonSheet(true)} style={{ width: '100%', minHeight: 48, marginTop: 10, border: '1px solid #fecaca', borderRadius: 12, background: '#fef2f2', color: '#b91c1c', fontWeight: 800 }}>{actionBusy ? 'Cancelling…' : canNoShow ? 'Cancel - Passenger No-Show' : 'Cancel Trip'}</button>}
         {isOnPickupLeg && !isArrived && <button disabled={actionBusy} onClick={() => void updateRideStatus('arrived')} style={{ width: '100%', minHeight: 50, marginTop: 16, border: 0, borderRadius: 14, background: BLUE, color: 'white', fontSize: 15, fontWeight: 800 }}>{actionBusy ? 'Updating…' : 'I have arrived'}</button>}
         {isArrived && <button disabled={actionBusy} onClick={() => void updateRideStatus('in_progress')} style={{ width: '100%', minHeight: 50, marginTop: 16, border: 0, borderRadius: 14, background: BLUE, color: 'white', fontSize: 15, fontWeight: 800 }}>{actionBusy ? 'Updating…' : 'Start Trip → Passenger In'}</button>}
         {rideStatus === 'in_progress' && <div style={{ marginTop: 16, textAlign: 'center', color: '#6b7280' }}>Drive to destination - Complete in DriverHome</div>}

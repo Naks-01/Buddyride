@@ -50,7 +50,7 @@ function ApplicationPlan({ onContinue, onEnterApp, profileComplete, identityComp
         {error && <div style={{ marginTop: 12, background: '#FEF3F2', border: '1px solid #FECDCA', padding: 12, borderRadius: 12, fontSize: 13, color: '#B42318', fontWeight: 700 }}>{error}</div>}
       </div>
       <div style={{ position: 'fixed', bottom: 0, left: 0, right: 0, background: '#fff', padding: '12px 18px 22px', borderTop: '1px solid #F2F4F7', zIndex: 50 }}>
-        {identityComplete ? (<button onClick={onEnterApp} style={{ width: 'min(100%, 480px)', minHeight: 44, display: 'block', margin: '0 auto', padding: 16, border: 0, borderRadius: 14, background: '#16A34A', color: '#fff', fontSize: 16, fontWeight: 800, cursor: 'pointer' }}>🚀 Enter App - Finish Rest Inside</button>) : (<button onClick={onContinue} style={{ width: 'min(100%, 480px)', minHeight: 44, display: 'block', margin: '0 auto', padding: 16, border: 0, borderRadius: 14, background: '#0066FF', color: '#fff', fontSize: 16, fontWeight: 800, cursor: 'pointer' }}>Continue - Upload Identity</button>)}
+        {identityComplete ? (<button onClick={onEnterApp} style={{ width: 'min(100%, 480px)', minHeight: 44, display: 'block', margin: '0 auto', padding: 16, border: 0, borderRadius: 14, background: '#0066FF', color: '#fff', fontSize: 16, fontWeight: 800, cursor: 'pointer' }}>🚀 Enter App - Finish Rest Inside</button>) : (<button onClick={onContinue} style={{ width: 'min(100%, 480px)', minHeight: 44, display: 'block', margin: '0 auto', padding: 16, border: 0, borderRadius: 14, background: '#0066FF', color: '#fff', fontSize: 16, fontWeight: 800, cursor: 'pointer' }}>Continue - Upload Identity</button>)}
       </div>
     </main>
   )
@@ -138,6 +138,9 @@ export function DriverOnboarding({ profile, onDashboard }: { profile: Profile; o
   async function uploadFile(cardType: string, bucket: string, file: File, documentType = cardType): Promise<boolean> {
     setUploading(cardType); setError(''); setUploadStatus('')
     try {
+      // FIXED: Enforce size + type - MAX_UPLOAD_SIZE was defined but never checked
+      if (file.size > MAX_UPLOAD_SIZE) throw new Error('File must be under 20 MB.')
+      if (!file.type.startsWith('image/') && file.type !== 'application/pdf') throw new Error('Only images or PDF allowed.')
       const cType = fixPdpType(documentType)
       let expiryDate = getExpiryForType(expiryDates, documentType)
       const card = DOCUMENT_CARDS.find(item => fixPdpType(item.type) === cType)
@@ -189,12 +192,12 @@ export function DriverOnboarding({ profile, onDashboard }: { profile: Profile; o
       if (!ownerId) throw new Error('Your signed-in profile could not be identified.')
       const trimmedId = driverIdNumber.trim()
       const trimmedLicence = licenceNumber.trim()
-      if (trimmedId || trimmedLicence) {
-        const { error } = await supabase.from('profiles').update({
-          id_number: trimmedId || null,
-          licence_number: trimmedLicence || null,
-          driver_licence_number: trimmedLicence || null,
-        } as any).eq('id', ownerId)
+      // FIXED: Only send non-empty fields - was wiping id_number to null if licence only typed
+      const patch: any = {}
+      if (trimmedId) patch.id_number = trimmedId
+      if (trimmedLicence) { patch.licence_number = trimmedLicence; patch.driver_licence_number = trimmedLicence }
+      if (Object.keys(patch).length > 0) {
+        const { error } = await supabase.from('profiles').update(patch as any).eq('id', ownerId)
         if (error) throw error
       }
       try { localStorage.setItem('br_identity_complete', '1') } catch {}
@@ -233,7 +236,7 @@ export function DriverOnboarding({ profile, onDashboard }: { profile: Profile; o
       </div>
       {uploadStatus && <p style={{ ...cardStyle, marginTop: 16, padding: 14, background: '#E6F0FF', color: '#0052CC', fontSize: 13, fontWeight: 700 }}>{uploadStatus}</p>}
       {error && <p role="alert" style={{ ...cardStyle, marginTop: 16, padding: 14, borderColor: '#fecdca', color: '#b42318', fontSize: 13 }}>{error}</p>}
-      {phase === 'identity' ? (<button type="button" onClick={() => void enterAppAfterIdentity()} style={{ width: '100%', marginTop: 20, padding: 16, border: 0, borderRadius: 14, background: '#16A34A', color: '#fff', fontSize: 16, fontWeight: 800, cursor: 'pointer' }}>{submitting ? 'Entering...' : '🚀 Enter App - Finish Rest Inside'}</button>) : (<button type="button" onClick={() => void backToApp()} style={{ width: '100%', marginTop: 20, padding: 16, border: 0, borderRadius: 14, background: '#0066FF', color: '#fff', fontSize: 16, fontWeight: 800 }}>← Back to App - Save & Continue Inside</button>)}
+      {phase === 'identity' ? (<button type="button" onClick={() => void enterAppAfterIdentity()} style={{ width: '100%', marginTop: 20, padding: 16, border: 0, borderRadius: 14, background: '#0066FF', color: '#fff', fontSize: 16, fontWeight: 800, cursor: 'pointer' }}>{submitting ? 'Entering...' : '🚀 Enter App - Finish Rest Inside'}</button>) : (<button type="button" onClick={() => void backToApp()} style={{ width: '100%', marginTop: 20, padding: 16, border: 0, borderRadius: 14, background: '#0066FF', color: '#fff', fontSize: 16, fontWeight: 800 }}>← Back to App - Save & Continue Inside</button>)}
     </div>
   </main>
 }

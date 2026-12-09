@@ -6,6 +6,16 @@ export const isAdmin = (email?: string | null) => {
   return email?.toLowerCase().trim() === ADMIN_EMAIL
 }
 
+function safeGet(key: string): string | null {
+  try { return typeof window !== 'undefined' ? localStorage.getItem(key) : null } catch { return null }
+}
+function safeRemove(key: string) {
+  try { if (typeof window !== 'undefined') localStorage.removeItem(key) } catch {}
+}
+function safeSet(key: string, val: string) {
+  try { if (typeof window !== 'undefined') localStorage.setItem(key, val) } catch {}
+}
+
 export async function getProfile(userId: string): Promise<Profile | null> {
   const { data, error } = await supabase.from('profiles').select('*').eq('id', userId).maybeSingle()
   if (error) throw error
@@ -16,7 +26,11 @@ export async function ensureProfile(userId: string, email: string | null, rolePa
   const normalizedEmail = email?.toLowerCase().trim() || null
   const existing = await getProfile(userId)
   if (existing) {
-    localStorage.removeItem('buddyride_pending_role')
+    // FIXED: Even if profile exists, admin email must have admin role - no email-only bypass
+    if (normalizedEmail && isAdmin(normalizedEmail) && existing.role !== 'admin') {
+      throw new Error('This account is not provisioned as a BuddyRide administrator. Ask the platform owner to grant admin access securely.')
+    }
+    safeRemove('buddyride_pending_role')
     return existing
   }
 
@@ -28,7 +42,7 @@ export async function ensureProfile(userId: string, email: string | null, rolePa
   const { data: { user }, error: userError } = await supabase.auth.getUser()
   if (userError) throw userError
 
-  const pendingRole = localStorage.getItem('buddyride_pending_role') as Role | null
+  const pendingRole = safeGet('buddyride_pending_role') as Role | null
   
   let selectedRole: Role
   if (roleParam === 'driver' || roleParam === 'passenger') {
@@ -42,6 +56,8 @@ export async function ensureProfile(userId: string, email: string | null, rolePa
   const fullName = (user?.user_metadata?.full_name as string) || 'User'
   const phoneValue = (user?.user_metadata?.phone_number as string) || (user?.user_metadata?.phone as string) || ''
   
+  // FIXED: Minimal insert - only columns guaranteed to exist.
+  // Old code inserted wallet_balance / trips_completed / is_online / id_verified - if any missing, signup failed.
   const { data, error } = await supabase
    .from('profiles')
    .insert({
@@ -51,31 +67,26 @@ export async function ensureProfile(userId: string, email: string | null, rolePa
       phone_number: phoneValue,
       phone: phoneValue,
       role: selectedRole,
-      wallet_balance: 0,
-      trips_completed: 0,
-      rating: null,
-      is_online: false,
       verification_status: 'not_started',
       is_verified: false,
-      id_verified: false,
     } as any)
    .select()
    .single()
 
   if (error) {
     if ((error as any).code === '23505') {
-      localStorage.removeItem('buddyride_pending_role')
+      safeRemove('buddyride_pending_role')
       const retry = await getProfile(userId)
       if (retry) return retry
     }
     throw error
   }
-  localStorage.removeItem('buddyride_pending_role')
+  safeRemove('buddyride_pending_role')
   return data as Profile
 }
 
 export async function signIn(email: string, password: string) {
-  localStorage.removeItem('buddyride_pending_role')
+  safeRemove('buddyride_pending_role')
   const { data, error } = await supabase.auth.signInWithPassword({ email: email.trim().toLowerCase(), password })
   if (error) throw error
   return data.user
@@ -86,14 +97,14 @@ export async function signUp(email: string, password: string, role: Exclude<Role
   if (isAdmin(normalizedEmail)) {
     throw new Error('This email is reserved for admin. Use login, not signup.')
   }
-  localStorage.setItem('buddyride_pending_role', role)
+  safeSet('buddyride_pending_role', role)
   const { data, error } = await supabase.auth.signUp({
     email: normalizedEmail,
     password,
     options: { data: { role, full_name: fullName.trim(), phone: formatSAPhone(phone), phone_number: formatSAPhone(phone) } },
   })
   if (error) {
-    localStorage.removeItem('buddyride_pending_role')
+    safeRemove('buddyride_pending_role')
     throw error
   }
   if (data.user) {

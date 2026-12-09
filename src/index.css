@@ -4,9 +4,10 @@
   --bg: #fff;
   --border: #e5e4e7;
   --code-bg: #f4f3ec;
-  --accent: #aa3bff;
-  --accent-bg: rgba(170, 59, 255, 0.1);
-  --accent-border: rgba(170, 59, 255, 0.5);
+  /* FIXED: Was Vite purple #aa3bff - clashed with BuddyRide blue #0066FF used everywhere else (buttons, links, privacy page). Now BuddyRide blue. */
+  --accent: #0066FF;
+  --accent-bg: rgba(0, 102, 255, 0.1);
+  --accent-border: rgba(0, 102, 255, 0.5);
   --social-bg: rgba(244, 243, 236, 0.5);
   --shadow:
     rgba(0, 0, 0, 0.1) 0 10px 15px -3px, rgba(0, 0, 0, 0.05) 0 4px 6px -2px;
@@ -37,9 +38,10 @@
     --bg: #16171d;
     --border: #2e303a;
     --code-bg: #1f2028;
-    --accent: #c084fc;
-    --accent-bg: rgba(192, 132, 252, 0.15);
-    --accent-border: rgba(192, 132, 252, 0.5);
+    /* FIXED: Was light purple #c084fc - same brand clash in dark mode. Now BuddyRide blue light. */
+    --accent: #4D9CFF;
+    --accent-bg: rgba(77, 156, 255, 0.15);
+    --accent-border: rgba(77, 156, 255, 0.5);
     --social-bg: rgba(47, 48, 58, 0.5);
     --shadow:
       rgba(0, 0, 0, 0.4) 0 10px 15px -3px, rgba(0, 0, 0, 0.25) 0 4px 6px -2px;
@@ -54,8 +56,11 @@
   width: 1126px;
   max-width: 100%;
   margin: 0 auto;
-  text-align: center;
+  /* FIXED: Was text-align: center globally - forced ALL BuddyRide text (forms, ride cards, privacy) centered. Now left, center only where a component asks for it. */
+  text-align: left;
   border-inline: 1px solid var(--border);
+  /* FIXED: Was only 100svh - older browsers ignore svh, page collapsed. Now fallback first. */
+  min-height: 100vh;
   min-height: 100svh;
   display: flex;
   flex-direction: column;
@@ -64,13 +69,19 @@
 
 body {
   margin: 0;
+  background: var(--bg);
+  /* FIXED: Was no overflow guard - 1126px + border-inline could cause horizontal scroll on 320px phones */
+  overflow-x: hidden;
 }
 
 h1,
 h2 {
   font-family: var(--heading);
-  font-weight: 500;
+  /* FIXED: Was 500 - too light for BuddyRide headings, looked washed out next to 800-weight buttons */
+  font-weight: 700;
   color: var(--text-h);
+  /* FIXED: Was no line-height on h1 - 56px at 145% was cramped on 2-line titles */
+  line-height: 1.15;
 }
 
 h1 {
@@ -80,6 +91,11 @@ h1 {
   @media (max-width: 1024px) {
     font-size: 36px;
     margin: 20px 0;
+  }
+  /* FIXED: Was no 480px size - 36px still overflowed on 320px phones with -1.68px spacing */
+  @media (max-width: 480px) {
+    font-size: 28px;
+    letter-spacing: -0.8px;
   }
 }
 h2 {
@@ -108,4 +124,17 @@ code {
   line-height: 135%;
   padding: 4px 8px;
   background: var(--code-bg);
+  /* FIXED: Was long code / URLs overflowed #root on mobile */
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+/* FIXED: Was no global focus / selection - keyboard focus invisible, selection was default grey */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+::selection {
+  background: var(--accent-bg);
+  color: var(--text-h);
 }

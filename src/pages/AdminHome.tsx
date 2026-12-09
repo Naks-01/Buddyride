@@ -5,8 +5,8 @@ type AdminModule = 'admin-dashboard' | 'admin-documents' | 'admin-rides' | 'admi
 type Props = { profile: Profile, onDocs: () => void, onAdminModule: (page: AdminModule) => void }
 
 const BLUE = '#0066FF'
-const BLUE_DARK = '#93C5FD'
-const BLUE_LIGHT = '#1A2E4D'
+const BLUE_DARK = '#0052CC'
+const BLUE_LIGHT = '#E6F0FF'
 
 const CATEGORIES = [
   { id: 'buddy_lite', name: 'Buddy Lite', icon: '🛺', seats: '2 seats' },
@@ -22,7 +22,8 @@ function normalizeCategory(raw: string | null | undefined) {
 }
 function isApprovedStatus(s: string | null | undefined) {
   const v = String(s || '').toLowerCase().trim()
-  return v === 'verified' || v === 'approved' || v === 'approved_to_drive'
+  // FIXED: Include VERIFIED_APPROVED / ACCEPTED - was missing them
+  return v === 'verified' || v === 'approved' || v === 'approved_to_drive' || v === 'verified_approved' || v === 'accepted'
 }
 
 export function AdminHome({ profile, onDocs, onAdminModule }: Props) {
@@ -39,9 +40,8 @@ export function AdminHome({ profile, onDocs, onAdminModule }: Props) {
 
   const isAdmin = (profile as any)?.role === 'admin' || (profile as any)?.is_admin === true || profile?.email?.toLowerCase().trim() === 'buddyride@outlook.com'
 
-  // FIX: Admin-only FIX - no SQL. Sets all 3 tables.
   async function fixDriverApproval(id: string, name: string) {
-    if (!confirm(`FIX APPROVAL for ${name}?\n\nAdmin will set:\n- profiles.is_verified = true\n- verification_status = verified\n- driver_vehicles.is_approved = true\n- driver_documents = VERIFIED\n\nDriver will see GO ONLINE.`)) return
+    if (!confirm(`FIX APPROVAL for ${name}?\n\nAdmin will set:\n- profiles.is_verified = true\n- verification_status = verified\n- driver_vehicles.is_approved = true\n\nAlready-verified docs stay verified. Pending docs are NOT auto-approved.`)) return
     setFixingId(id); setMsg('')
     try {
       try { await supabase.rpc('admin_set_driver_verification', { p_driver_id: id, p_approve: true, p_rejection_reason: null }) } catch {}
@@ -49,7 +49,8 @@ export function AdminHome({ profile, onDocs, onAdminModule }: Props) {
       const [p1, p2, p3] = await Promise.all([
         supabase.from('profiles').update({ is_verified: true, verification_status: 'verified', is_approved: true, verified_at: now } as any).eq('id', id),
         supabase.from('driver_vehicles').update({ is_approved: true, verification_status: 'verified' } as any).eq('driver_id', id),
-        supabase.from('driver_documents').update({ status: 'VERIFIED', verification_status: 'VERIFIED' } as any).eq('driver_id', id).neq('status', 'REJECTED'),
+        // FIXED: Only normalize already-approved docs - was mass-approving PENDING docs to VERIFIED
+        supabase.from('driver_documents').update({ status: 'VERIFIED', verification_status: 'VERIFIED' } as any).eq('driver_id', id).in('status', ['VERIFIED', 'APPROVED', 'verified', 'approved']),
       ])
       if (p1.error) throw p1.error
       setMsg(`✅ ${name} FIXED in Admin - can now Go Online.`)
@@ -74,27 +75,33 @@ export function AdminHome({ profile, onDocs, onAdminModule }: Props) {
       const rides = getCount(ridesRes); const drivers = getCount(driversRes); const passengers = getCount(passengersRes)
       let pendingDrivers = getCount(pendingDriversRes); const pendingPassengers = getCount(pendingPassengersRes)
 
-      // FIX: Find STUCK drivers - docs VERIFIED but profile not verified
       let stuck: any[] = []
       try {
         const allDrivers = (allDriversRes.data || []) as any[]
         const ids = allDrivers.map(d => d.id)
         if (ids.length) {
-          const { data: docs } = await supabase.from('driver_documents').select('driver_id,status,verification_status').in('driver_id', ids)
+          // FIXED: Select doc_type so we can count DISTINCT types - was counting duplicate rows
+          const { data: docs } = await supabase.from('driver_documents').select('driver_id,doc_type,document_type,status,verification_status').in('driver_id', ids)
           const counts: Record<string, { total: number, verified: number }> = {}
+          const seen = new Map<string, Set<string>>()
           for (const d of (docs || []) as any[]) {
-            const c = counts[d.driver_id] || (counts[d.driver_id] = { total: 0, verified: 0 })
-            c.total++
-            const s = String(d.status || '').toUpperCase(); const vs = String(d.verification_status || '').toUpperCase()
-            if (s === 'VERIFIED' || s === 'APPROVED' || vs === 'VERIFIED' || vs === 'APPROVED') c.verified++
+            const key = String(d.doc_type || d.document_type || '').toLowerCase().trim()
+            if (!key) continue
+            const set = seen.get(d.driver_id) || new Set<string>()
+            if (!set.has(key)) {
+              set.add(key)
+              seen.set(d.driver_id, set)
+              const c = counts[d.driver_id] || (counts[d.driver_id] = { total: 0, verified: 0 })
+              c.total++
+              const s = String(d.status || '').toUpperCase(); const vs = String(d.verification_status || '').toUpperCase()
+              if (s === 'VERIFIED' || s === 'APPROVED' || vs === 'VERIFIED' || vs === 'APPROVED') c.verified++
+            }
           }
           stuck = allDrivers.filter(d => {
             const c = counts[d.id] || { total: 0, verified: 0 }
             const profileApproved = d.is_verified === true && isApprovedStatus(d.verification_status)
-            // STUCK = 15 docs VERIFIED but profile NOT approved
             return c.verified >= 15 && !profileApproved
           }).map(d => ({ ...d, verified_docs: counts[d.id]?.verified || 0, total_docs: counts[d.id]?.total || 0 }))
-          // FIX: Stuck drivers count as pending too - they were invisible before
           if (stuck.length > 0) pendingDrivers = Math.max(pendingDrivers, stuck.length)
         }
       } catch {}
@@ -147,67 +154,66 @@ export function AdminHome({ profile, onDocs, onAdminModule }: Props) {
 
   if (!isAdmin) {
     return (
-      <main style={{ minHeight: '100vh', background: '#0A0A0B', color: '#FFFFFF', padding: '16px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center' }}>
+      <main style={{ minHeight: '100vh', background: '#F8F9FA', color: '#182230', padding: '16px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center' }}>
         <p style={{ fontSize: '50px', margin: 0 }}>🚫</p>
         <h1 style={{ fontSize: '22px' }}>Access Denied</h1>
-        <p style={{ color: '#8A8A93', fontSize: '14px', maxWidth: 300 }}>Only admin can access Admin.<br />Logged in as: {profile?.email}</p>
-        <button onClick={() => supabase.auth.signOut()} style={{ marginTop: 16, padding: '12px 24px', borderRadius: '999px', background: '#ef4444', color: 'white', border: 'none', fontWeight: 'bold', cursor: 'pointer' }}>Log Out</button>
+        <p style={{ color: '#667085', fontSize: '14px', maxWidth: 300 }}>Only admin can access Admin.<br />Logged in as: {profile?.email}</p>
+        <button onClick={() => supabase.auth.signOut()} style={{ marginTop: 16, padding: '12px 24px', borderRadius: '999px', background: '#DC2626', color: 'white', border: 'none', fontWeight: 'bold', cursor: 'pointer' }}>Log Out</button>
       </main>
     )
   }
 
-  const card: any = { background: '#15151A', borderRadius: '16px', padding: '14px', marginBottom: '12px', color: '#FFFFFF', border: '1px solid rgba(255,255,255,0.08)', boxShadow: '0 5px 18px rgba(0,0,0,0.3)' }
+  const card: any = { background: '#fff', borderRadius: '16px', padding: '14px', marginBottom: '12px', color: '#182230', border: '1px solid #EDF0F3', boxShadow: '0 5px 18px rgba(20,33,50,.05)' }
   const grid2: any = { display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }
-  const btnTab = (active: boolean): any => ({ padding: '8px 14px', borderRadius: '999px', border: '1px solid rgba(255,255,255,0.08)', fontSize: '13px', fontWeight: 'bold', cursor: 'pointer', background: active ? BLUE : '#1E1E24', color: active ? 'white' : '#8A8A93', boxShadow: '0 2px 8px rgba(0,0,0,0.3)' })
+  const btnTab = (active: boolean): any => ({ padding: '8px 14px', borderRadius: '999px', border: '1px solid #EDF0F3', fontSize: '13px', fontWeight: 'bold', cursor: 'pointer', background: active ? BLUE : '#fff', color: active ? 'white' : '#667085' })
 
   return (
-    <main style={{ minHeight: '100vh', background: '#0A0A0B', color: '#FFFFFF', padding: '16px', paddingBottom: '100px' }}>
+    <main style={{ minHeight: '100vh', background: '#F8F9FA', color: '#182230', padding: '16px', paddingBottom: '100px', fontFamily: 'Inter, system-ui' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
-        <div><h1 style={{ fontSize: '22px', fontWeight: 'bold', margin: 0, color: '#FFFFFF' }}>Admin Command Center - Bundle Model</h1><p style={{ fontSize: '12px', color: '#8A8A93', margin: 0 }}>Welcome {profile.full_name || profile.email} 👑 Driver keeps 100%</p></div>
-        <div style={{ display: 'flex', gap: 8 }}><button onClick={() => load()} style={{ padding: '8px 14px', borderRadius: '999px', background: BLUE, color: 'white', border: 'none', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}>{loading ? '...' : '↻ Refresh'}</button><button onClick={() => supabase.auth.signOut()} style={{ padding: '8px 14px', borderRadius: '999px', background: '#1E1E24', color: '#8A8A93', border: '1px solid rgba(255,255,255,0.08)', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}>Log out</button></div>
+        <div><h1 style={{ fontSize: '22px', fontWeight: 'bold', margin: 0, color: '#182230' }}>Admin Command Center - Bundle Model</h1><p style={{ fontSize: '12px', color: '#667085', margin: 0 }}>Welcome {profile.full_name || profile.email} 👑 Driver keeps 100%</p></div>
+        <div style={{ display: 'flex', gap: 8 }}><button onClick={() => load()} style={{ padding: '8px 14px', borderRadius: '999px', background: BLUE, color: 'white', border: 'none', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}>{loading ? '...' : '↻ Refresh'}</button><button onClick={() => supabase.auth.signOut()} style={{ padding: '8px 14px', borderRadius: '999px', background: '#fff', color: '#667085', border: '1px solid #EDF0F3', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}>Log out</button></div>
       </div>
-      {msg && <div style={{ background: '#14532d', color: '#bbf7d0', padding: 12, borderRadius: 12, marginBottom: 12, fontWeight: 700 }}>{msg}</div>}
+      {msg && <div style={{ background: '#ECFDF3', color: '#067647', padding: 12, borderRadius: 12, marginBottom: 12, fontWeight: 700 }}>{msg}</div>}
       <div style={grid2}>
-        <div style={card}><p style={{ fontSize: '10px', color: '#8A8A93', margin: 0 }}>TOTAL RIDES</p><p style={{ fontSize: '22px', fontWeight: 'bold', margin: '4px 0 0' }}>{stats.rides}</p><p style={{ fontSize: '11px', color: '#8A8A93', margin: '4px 0 0' }}>{CATEGORIES.map(c => `${c.icon} ${c.name}: ${ridesByCat[c.id] || 0}`).join(' • ')}</p></div>
-        <div style={card}><p style={{ fontSize: '10px', color: '#8A8A93', margin: 0 }}>ACTIVE DRIVERS</p><p style={{ fontSize: '22px', fontWeight: 'bold', margin: '4px 0 0' }}>{stats.active} / {stats.drivers}</p></div>
-        <div style={card}><p style={{ fontSize: '10px', color: '#8A8A93', margin: 0 }}>PASSENGERS</p><p style={{ fontSize: '22px', fontWeight: 'bold', margin: '4px 0 0' }}>{stats.passengers}</p></div>
-        <div style={{ ...card, background: '#14532d', color: 'white' }}><p style={{ fontSize: '10px', margin: 0, color: '#bbf7d0' }}>BUNDLE SALES - PLATFORM REVENUE</p><p style={{ fontSize: '22px', fontWeight: 'bold', margin: '4px 0 0' }}>R {stats.revenue.toFixed(2)}</p><p style={{ fontSize: '11px', margin: '4px 0 0', color: '#bbf7d0' }}>{stats.bundleCount} bundles sold • Driver keeps 100% of fare</p></div>
+        <div style={card}><p style={{ fontSize: '10px', color: '#667085', margin: 0 }}>TOTAL RIDES</p><p style={{ fontSize: '22px', fontWeight: 'bold', margin: '4px 0 0' }}>{stats.rides}</p><p style={{ fontSize: '11px', color: '#667085', margin: '4px 0 0' }}>{CATEGORIES.map(c => `${c.icon} ${c.name}: ${ridesByCat[c.id] || 0}`).join(' • ')}</p></div>
+        <div style={card}><p style={{ fontSize: '10px', color: '#667085', margin: 0 }}>ACTIVE DRIVERS</p><p style={{ fontSize: '22px', fontWeight: 'bold', margin: '4px 0 0' }}>{stats.active} / {stats.drivers}</p></div>
+        <div style={card}><p style={{ fontSize: '10px', color: '#667085', margin: 0 }}>PASSENGERS</p><p style={{ fontSize: '22px', fontWeight: 'bold', margin: '4px 0 0' }}>{stats.passengers}</p></div>
+        <div style={{ ...card, background: BLUE, color: 'white' }}><p style={{ fontSize: '10px', margin: 0, color: '#B2CCFF' }}>BUNDLE SALES - PLATFORM REVENUE</p><p style={{ fontSize: '22px', fontWeight: 'bold', margin: '4px 0 0' }}>R {stats.revenue.toFixed(2)}</p><p style={{ fontSize: '11px', margin: '4px 0 0', color: '#B2CCFF' }}>{stats.bundleCount} bundles sold • Driver keeps 100% of fare</p></div>
       </div>
 
-      {/* FIX: Stuck drivers - was invisible before */}
       {stuckDrivers.length > 0 && (
-        <div style={{ background: '#7f1d1d', borderRadius: 16, padding: 14, marginBottom: 12, border: '1px solid #991b1b' }}>
-          <p style={{ margin: 0, fontWeight: 'bold', color: '#fecaca' }}>⚠️ {stuckDrivers.length} STUCK DRIVER(S) - 15/15 VERIFIED but WAITING APPROVAL</p>
-          <p style={{ fontSize: 12, color: '#fecaca', margin: '6px 0 0' }}>Docs are VERIFIED but profile was never set. Click FIX - Admin only, no SQL.</p>
+        <div style={{ background: '#FEF3F2', borderRadius: 16, padding: 14, marginBottom: 12, border: '1px solid #FECDCA' }}>
+          <p style={{ margin: 0, fontWeight: 'bold', color: '#B42318' }}>⚠️ {stuckDrivers.length} STUCK DRIVER(S) - 15/15 VERIFIED but WAITING APPROVAL</p>
+          <p style={{ fontSize: 12, color: '#B42318', margin: '6px 0 0' }}>Docs are VERIFIED but profile was never set. Click FIX - Admin only, no SQL. Pending docs are NOT auto-approved.</p>
           {stuckDrivers.map((d: any) => (
-            <div key={d.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, background: '#450a0a', borderRadius: 10, padding: '10px 12px', marginTop: 10, flexWrap: 'wrap' }}>
-              <div><div style={{ fontWeight: 700 }}>{d.full_name || d.email}</div><div style={{ fontSize: 12, color: '#fca5a5' }}>{d.email} • {d.verified_docs}/{d.total_docs} VERIFIED • status={d.verification_status} • is_verified={String(d.is_verified)}</div></div>
-              <button disabled={fixingId === d.id} onClick={() => fixDriverApproval(d.id, d.full_name || d.email)} style={{ padding: '10px 16px', borderRadius: 8, background: '#16a34a', color: 'white', border: 0, fontWeight: 800, cursor: 'pointer' }}>{fixingId === d.id ? 'Fixing...' : '🔧 FIX APPROVAL'}</button>
+            <div key={d.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, background: '#fff', borderRadius: 10, padding: '10px 12px', marginTop: 10, flexWrap: 'wrap', border: '1px solid #FECDCA' }}>
+              <div><div style={{ fontWeight: 700 }}>{d.full_name || d.email}</div><div style={{ fontSize: 12, color: '#667085' }}>{d.email} • {d.verified_docs}/{d.total_docs} VERIFIED • status={d.verification_status} • is_verified={String(d.is_verified)}</div></div>
+              <button disabled={fixingId === d.id} onClick={() => fixDriverApproval(d.id, d.full_name || d.email)} style={{ padding: '10px 16px', borderRadius: 8, background: BLUE, color: 'white', border: 0, fontWeight: 800, cursor: 'pointer' }}>{fixingId === d.id ? 'Fixing...' : '🔧 FIX APPROVAL'}</button>
             </div>
           ))}
         </div>
       )}
 
       <div style={card}>
-        <h3 style={{ margin: '0 0 10px', color: '#FFFFFF', fontSize: 15 }}>💰 Bundle Sales by Category</h3>
+        <h3 style={{ margin: '0 0 10px', color: '#182230', fontSize: 15 }}>💰 Bundle Sales by Category</h3>
         <div style={{ display: 'grid', gap: 8 }}>
           {CATEGORIES.map(c => {
             const b = bundleByCat[c.id] || { count: 0, revenue: 0 }
-            return <div key={c.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#1E1E24', borderRadius: 10, padding: '10px 12px' }}><span style={{ fontSize: 13 }}>{c.icon} {c.name} • {c.seats}</span><span style={{ fontSize: 13, fontWeight: 700 }}>{b.count} sold • R{b.revenue.toFixed(0)}</span></div>
+            return <div key={c.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#F8F9FA', borderRadius: 10, padding: '10px 12px' }}><span style={{ fontSize: 13 }}>{c.icon} {c.name} • {c.seats}</span><span style={{ fontSize: 13, fontWeight: 700 }}>{b.count} sold • R{b.revenue.toFixed(0)}</span></div>
           })}
         </div>
-        <p style={{ fontSize: 11, color: '#8A8A93', margin: '8px 0 0' }}>If a category shows 0, drivers are not buying that category yet.</p>
+        <p style={{ fontSize: 11, color: '#667085', margin: '8px 0 0' }}>If a category shows 0, drivers are not buying that category yet.</p>
       </div>
-      {stats.pendingDrivers > 0 && (<div style={{ background: BLUE_LIGHT, borderRadius: 16, padding: 14, marginBottom: 12, border: '1px solid #2A4A8A' }}><p style={{ margin: 0, fontWeight: 'bold', color: BLUE_DARK }}>⚠️ {stats.pendingDrivers} driver(s) waiting for approval</p><button onClick={onDocs} style={{ marginTop: 8, width: '100%', padding: 12, borderRadius: 10, background: BLUE, color: 'white', fontWeight: 'bold', border: 'none', cursor: 'pointer' }}>Approve Now →</button></div>)}
-      {pendingDocumentCounts.passengers > 0 && (<div style={{ background: '#1C1500', borderRadius: 16, padding: 14, marginBottom: 12, border: '1px solid #78350F' }}><p style={{ margin: 0, fontWeight: 'bold', color: '#FDE68A' }}>⚠️ {pendingDocumentCounts.passengers} passenger(s) waiting for ID approval</p><button onClick={() => onAdminModule('admin-passengers')} style={{ marginTop: 8, width: '100%', padding: 12, borderRadius: 10, background: '#ea580c', color: 'white', fontWeight: 'bold', border: 'none', cursor: 'pointer' }}>Review Passengers →</button></div>)}
+      {stats.pendingDrivers > 0 && (<div style={{ background: BLUE_LIGHT, borderRadius: 16, padding: 14, marginBottom: 12, border: '1px solid #B2CCFF' }}><p style={{ margin: 0, fontWeight: 'bold', color: BLUE_DARK }}>⚠️ {stats.pendingDrivers} driver(s) waiting for approval</p><button onClick={onDocs} style={{ marginTop: 8, width: '100%', padding: 12, borderRadius: 10, background: BLUE, color: 'white', fontWeight: 'bold', border: 'none', cursor: 'pointer' }}>Approve Now →</button></div>)}
+      {pendingDocumentCounts.passengers > 0 && (<div style={{ background: '#FFFAEB', borderRadius: 16, padding: 14, marginBottom: 12, border: '1px solid #FEDF89' }}><p style={{ margin: 0, fontWeight: 'bold', color: '#B54708' }}>⚠️ {pendingDocumentCounts.passengers} passenger(s) waiting for ID approval</p><button onClick={() => onAdminModule('admin-passengers')} style={{ marginTop: 8, width: '100%', padding: 12, borderRadius: 10, background: BLUE, color: 'white', fontWeight: 'bold', border: 'none', cursor: 'pointer' }}>Review Passengers →</button></div>)}
       <div style={{ display: 'flex', gap: '8px', marginBottom: '14px', overflowX: 'auto' }}><button onClick={() => setTab('overview')} style={btnTab(tab === 'overview')}>📊 Overview</button><button onClick={() => setTab('finance')} style={btnTab(tab === 'finance')}>💰 Finance</button><button onClick={() => setTab('zones')} style={btnTab(tab === 'zones')}>📍 Zones</button></div>
       {tab === 'overview' && (<>
-        <div style={card}><h3 style={{ margin: '0 0 8px', color: '#FFFFFF' }}>Live Ride Monitoring</h3><div style={{ background: '#1E1E24', borderRadius: '12px', height: '100px', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '12px', color: BLUE_DARK, border: '1px solid rgba(255,255,255,0.08)' }}>Active: {stats.active} drivers online • Bundle: 1 credit/ride, 2 credits for trips of 100km or longer</div></div>
-        <div style={card}><p style={{ fontWeight: 'bold', margin: '0 0 6px 0', color: '#FFFFFF' }}>👑 Approve Documents {pendingDocumentCounts.drivers}</p><p style={{ fontSize: '12px', color: '#8A8A93', margin: '0 0 10px 0' }}>Driver docs pending: {pendingDocumentCounts.drivers} · Passengers pending: {pendingDocumentCounts.passengers} · Drivers waiting: {stats.pendingDrivers} · Stuck: {stuckDrivers.length}</p>{documentCountError && <p role="alert" style={{ fontSize: '12px', color: '#FCA5A5' }}>Could not load document counts: {documentCountError}</p>}<p style={{ fontSize: '12px', color: '#8A8A93', margin: '0 0 10px 0' }}>Verify driver IDs, licenses, vehicles + passenger IDs + selfies — ONLY ADMIN APPROVES</p><button onClick={onDocs} style={{ width: '100%', padding: '14px', borderRadius: '12px', background: BLUE, color: 'white', fontWeight: 'bold', border: 'none', cursor: 'pointer' }}>Go to Documents ({pendingDocumentCounts.drivers}) →</button></div>
-        <div style={card}><h3 style={{ marginTop: 0, color: '#FFFFFF' }}>Admin Modules</h3><div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(130px,1fr))', gap: '8px' }}>{([['Dashboard', 'admin-dashboard'], [`Documents: ${pendingDocumentCounts.total} total, ${pendingDocumentCounts.drivers} pending`, 'admin-documents'], ['Rides', 'admin-rides'], ['Passengers', 'admin-passengers'], ['Finance', 'admin-finance'], ['SOS Support', 'admin-support'], ['Zones', 'admin-zones'], ['Settings', 'admin-settings']] as const).map(([label, page]) => <button key={page} onClick={() => onAdminModule(page)} style={{ padding: '10px', borderRadius: '8px', border: page === 'admin-documents' ? `2px solid ${BLUE}` : '1px solid rgba(255,255,255,0.08)', background: page === 'admin-documents' ? BLUE_LIGHT : '#1E1E24', color: page === 'admin-documents' ? BLUE_DARK : '#FFFFFF', fontWeight: page === 'admin-documents' ? 'bold' : 'normal', cursor: 'pointer' }}>{label}</button>)}</div></div>
+        <div style={card}><h3 style={{ margin: '0 0 8px', color: '#182230' }}>Live Ride Monitoring</h3><div style={{ background: '#F8F9FA', borderRadius: '12px', height: '100px', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '12px', color: BLUE_DARK, border: '1px solid #EDF0F3' }}>Active: {stats.active} drivers online • Bundle: 1 credit/ride, 2 credits for trips of 100km or longer</div></div>
+        <div style={card}><p style={{ fontWeight: 'bold', margin: '0 0 6px 0', color: '#182230' }}>👑 Approve Documents {pendingDocumentCounts.drivers}</p><p style={{ fontSize: '12px', color: '#667085', margin: '0 0 10px 0' }}>Driver docs pending: {pendingDocumentCounts.drivers} · Passengers pending: {pendingDocumentCounts.passengers} · Drivers waiting: {stats.pendingDrivers} · Stuck: {stuckDrivers.length}</p>{documentCountError && <p role="alert" style={{ fontSize: '12px', color: '#B42318' }}>Could not load document counts: {documentCountError}</p>}<p style={{ fontSize: '12px', color: '#667085', margin: '0 0 10px 0' }}>Verify driver IDs, licenses, vehicles + passenger IDs + selfies — ONLY ADMIN APPROVES</p><button onClick={onDocs} style={{ width: '100%', padding: '14px', borderRadius: '12px', background: BLUE, color: 'white', fontWeight: 'bold', border: 'none', cursor: 'pointer' }}>Go to Documents ({pendingDocumentCounts.drivers}) →</button></div>
+        <div style={card}><h3 style={{ marginTop: 0, color: '#182230' }}>Admin Modules</h3><div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(130px,1fr))', gap: '8px' }}>{([['Dashboard', 'admin-dashboard'], [`Documents: ${pendingDocumentCounts.total} total, ${pendingDocumentCounts.drivers} pending`, 'admin-documents'], ['Rides', 'admin-rides'], ['Passengers', 'admin-passengers'], ['Finance', 'admin-finance'], ['SOS Support', 'admin-support'], ['Zones', 'admin-zones'], ['Settings', 'admin-settings']] as const).map(([label, page]) => <button key={page} onClick={() => onAdminModule(page)} style={{ padding: '10px', borderRadius: '8px', border: page === 'admin-documents' ? `2px solid ${BLUE}` : '1px solid #EDF0F3', background: page === 'admin-documents' ? BLUE_LIGHT : '#F8F9FA', color: page === 'admin-documents' ? BLUE_DARK : '#182230', fontWeight: page === 'admin-documents' ? 'bold' : 'normal', cursor: 'pointer' }}>{label}</button>)}</div></div>
       </>)}
-      {tab === 'finance' && (<div style={card}><h3 style={{ color: '#FFFFFF' }}>Bundle Finance</h3><p style={{ color: '#8A8A93' }}>Your profit = Bundle Sales only. No fare deductions. Driver keeps 100% of fare — rider pays driver directly in cash or card. Bundle prices are locked; fare rules are managed in Admin Settings.</p><p style={{ color: '#86efac', fontWeight: 'bold' }}>Total Bundle Sales: R{stats.bundleSales.toFixed(2)} • {stats.bundleCount} bundles</p><div style={{ marginTop: 10, display: 'grid', gap: 6 }}>{CATEGORIES.map(c => { const b = bundleByCat[c.id] || { count: 0, revenue: 0 }; return <div key={c.id} style={{ fontSize: 13, color: '#FFFFFF' }}>{c.icon} {c.name}: {b.count} bundles • R{b.revenue.toFixed(2)}</div> })}</div><button onClick={() => onAdminModule('admin-finance')} style={{ padding: '12px', borderRadius: '10px', background: BLUE, color: 'white', fontWeight: 'bold', border: 'none', cursor: 'pointer', marginRight: 8, marginTop: 12 }}>Open Finance →</button><button onClick={() => onAdminModule('admin-settings')} style={{ padding: '12px', borderRadius: '10px', background: '#22c55e', color: 'black', fontWeight: 'bold', border: 'none', cursor: 'pointer' }}>Open bundle settings →</button></div>)}
-      {tab === 'zones' && (<div style={card}><h3 style={{ color: '#FFFFFF' }}>Service zones</h3><p style={{ color: '#8A8A93' }}>Service zones can be edited and saved here. They are currently informational: ride matching does not yet enforce zone boundaries. Trips of 100km or longer use 2 bundle credits.</p><button onClick={() => onAdminModule('admin-zones')} style={{ padding: '12px', borderRadius: '10px', background: BLUE, color: 'white', fontWeight: 'bold', border: 'none', cursor: 'pointer' }}>View service zones →</button></div>)}
+      {tab === 'finance' && (<div style={card}><h3 style={{ color: '#182230' }}>Bundle Finance</h3><p style={{ color: '#667085' }}>Your profit = Bundle Sales only. No fare deductions. Driver keeps 100% of fare — rider pays driver directly in cash or card. Bundle prices are locked; fare rules are managed in Admin Settings.</p><p style={{ color: '#067647', fontWeight: 'bold' }}>Total Bundle Sales: R{stats.bundleSales.toFixed(2)} • {stats.bundleCount} bundles</p><div style={{ marginTop: 10, display: 'grid', gap: 6 }}>{CATEGORIES.map(c => { const b = bundleByCat[c.id] || { count: 0, revenue: 0 }; return <div key={c.id} style={{ fontSize: 13, color: '#182230' }}>{c.icon} {c.name}: {b.count} bundles • R{b.revenue.toFixed(2)}</div> })}</div><button onClick={() => onAdminModule('admin-finance')} style={{ padding: '12px', borderRadius: '10px', background: BLUE, color: 'white', fontWeight: 'bold', border: 'none', cursor: 'pointer', marginRight: 8, marginTop: 12 }}>Open Finance →</button><button onClick={() => onAdminModule('admin-settings')} style={{ padding: '12px', borderRadius: '10px', background: BLUE, color: 'white', fontWeight: 'bold', border: 'none', cursor: 'pointer' }}>Open bundle settings →</button></div>)}
+      {tab === 'zones' && (<div style={card}><h3 style={{ color: '#182230' }}>Service zones</h3><p style={{ color: '#667085' }}>Service zones can be edited and saved here. They are currently informational: ride matching does not yet enforce zone boundaries. Trips of 100km or longer use 2 bundle credits.</p><button onClick={() => onAdminModule('admin-zones')} style={{ padding: '12px', borderRadius: '10px', background: BLUE, color: 'white', fontWeight: 'bold', border: 'none', cursor: 'pointer' }}>View service zones →</button></div>)}
     </main>
   )
 }

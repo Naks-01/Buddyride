@@ -21,7 +21,8 @@ function categoryFor(raw: string | null | undefined) {
 // FIX: verified + approved = same thing
 function isApprovedStatus(s: string | null | undefined) {
   const v = String(s || '').toLowerCase().trim()
-  return v === 'verified' || v === 'approved' || v === 'approved_to_drive'
+  // FIXED: Include VERIFIED_APPROVED / ACCEPTED - was missing them
+  return v === 'verified' || v === 'approved' || v === 'approved_to_drive' || v === 'verified_approved' || v === 'accepted'
 }
 function isApprovedDocStatus(s: string | null | undefined, vStatus?: string | null) {
   const a = String(s || '').toUpperCase().trim()
@@ -86,8 +87,15 @@ export function AdminDrivers() {
     const ids = rows.map(r => r.id)
     let countMap: Record<string, { total: number, approved: number }> = {}
     if (ids.length) {
-      const { data: docs } = await supabase.from('driver_documents').select('driver_id,status,verification_status').in('driver_id', ids)
+      // FIXED: Select doc_type so we can count DISTINCT types - was counting duplicate rows
+      const { data: docs } = await supabase.from('driver_documents').select('driver_id,doc_type,document_type,status,verification_status').in('driver_id', ids)
+      const seen = new Set<string>()
       for (const d of docs || []) {
+        const docKey = String((d as any).doc_type || (d as any).document_type || '').toLowerCase().trim()
+        if (!docKey) continue
+        const key = `${d.driver_id}:${docKey}`
+        if (seen.has(key)) continue
+        seen.add(key)
         const c = countMap[d.driver_id] || (countMap[d.driver_id] = { total: 0, approved: 0 })
         c.total++
         // FIX: Count VERIFIED + APPROVED
@@ -112,7 +120,8 @@ export function AdminDrivers() {
       const [p1, p2, p3] = await Promise.all([
         supabase.from('profiles').update({ is_verified: true, verification_status: 'verified', is_approved: true, verified_at: now } as any).eq('id', id),
         supabase.from('driver_vehicles').update({ is_approved: true, verification_status: 'verified' } as any).eq('driver_id', id),
-        supabase.from('driver_documents').update({ status: 'VERIFIED', verification_status: 'VERIFIED' } as any).eq('driver_id', id).neq('status', 'REJECTED'),
+        // FIXED: Only normalize already-approved docs - was mass-approving pending docs
+        supabase.from('driver_documents').update({ status: 'VERIFIED', verification_status: 'VERIFIED' } as any).eq('driver_id', id).in('status', ['VERIFIED', 'APPROVED', 'verified', 'approved']),
       ])
       if (p1.error) { alert(`Approve failed: ${p1.error.message}`); return }
       setMsg(`✅ ${name || 'Driver'} approved in Admin - can now Go Online (after bundle).`)
@@ -128,7 +137,8 @@ export function AdminDrivers() {
       try { await supabase.rpc('admin_set_driver_verification', { p_driver_id: id, p_approve: false, p_rejection_reason: reason.trim() }) } catch {}
       // FIX: Direct reject - keeps profile + docs in sync
       const { error: fb } = await supabase.from('profiles').update({ is_verified: false, is_approved: false, verification_status: 'rejected', verification_rejection_reason: reason.trim() } as any).eq('id', id)
-      await supabase.from('driver_documents').update({ status: 'REJECTED', verification_status: 'REJECTED', rejection_reason: reason.trim() } as any).eq('driver_id', id)
+      // FIXED: Only reject PENDING docs - was rejecting already-VERIFIED docs too
+      await supabase.from('driver_documents').update({ status: 'REJECTED', verification_status: 'REJECTED', rejection_reason: reason.trim() } as any).eq('driver_id', id).eq('status', 'PENDING')
       if (fb) { alert(`Reject failed: ${fb.message}`); return }
       await load()
     } finally { setActingId(null) }
@@ -153,8 +163,8 @@ export function AdminDrivers() {
 
       <div style={{ display: 'flex', gap: 8, margin: '16px 0' }}>
         <button onClick={() => setFilter('all')} style={{ padding: '8px 14px', borderRadius: 99, border: '1px solid #D0D5DD', background: filter === 'all' ? '#0066FF' : '#fff', color: filter === 'all' ? '#fff' : '#000', fontWeight: 700 }}>All</button>
-        <button onClick={() => setFilter('pending')} style={{ padding: '8px 14px', borderRadius: 99, border: '1px solid #D0D5DD', background: filter === 'pending' ? '#EA580C' : '#fff', color: filter === 'pending' ? '#fff' : '#000', fontWeight: 700 }}>Pending</button>
-        <button onClick={() => setFilter('approved')} style={{ padding: '8px 14px', borderRadius: 99, border: '1px solid #D0D5DD', background: filter === 'approved' ? '#16A34A' : '#fff', color: filter === 'approved' ? '#fff' : '#000', fontWeight: 700 }}>Approved</button>
+        <button onClick={() => setFilter('pending')} style={{ padding: '8px 14px', borderRadius: 99, border: '1px solid #D0D5DD', background: filter === 'pending' ? '#0066FF' : '#fff', color: filter === 'pending' ? '#fff' : '#000', fontWeight: 700 }}>Pending</button>
+        <button onClick={() => setFilter('approved')} style={{ padding: '8px 14px', borderRadius: 99, border: '1px solid #D0D5DD', background: filter === 'approved' ? '#0066FF' : '#fff', color: filter === 'approved' ? '#fff' : '#000', fontWeight: 700 }}>Approved</button>
         <button onClick={() => void load()} style={{ marginLeft: 'auto', padding: '8px 14px', borderRadius: 8, background: '#fff', border: '1px solid #D0D5DD' }}>🔄 Refresh</button>
       </div>
 
@@ -199,7 +209,7 @@ export function AdminDrivers() {
                   <td style={{ padding: 12 }}>{d.approved_docs}/{d.total_docs}</td>
                   <td style={{ padding: 12 }}><span style={{ padding: '4px 8px', borderRadius: 99, background: approved ? '#ECFDF3' : '#FFF7ED', color: approved ? '#067647' : '#C2410C', fontWeight: 700, fontSize: 11 }}>{approved ? 'verified' : d.verification_status}</span></td>
                   <td style={{ padding: 12, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                    <button disabled={isActing} onClick={() => void approveDriver(d.id, d.full_name)} style={{ padding: '6px 10px', borderRadius: 8, background: approved ? '#16A34A' : '#16A34A', color: '#fff', border: 0, fontWeight: 800, cursor: 'pointer', opacity: isActing ? 0.5 : 1 }}>{isActing ? 'Saving...' : approved ? '✅ Approved - Re-Fix' : 'Approve'}</button>
+                    <button disabled={isActing} onClick={() => void approveDriver(d.id, d.full_name)} style={{ padding: '6px 10px', borderRadius: 8, background: '#0066FF', color: '#fff', border: 0, fontWeight: 800, cursor: 'pointer', opacity: isActing ? 0.5 : 1 }}>{isActing ? 'Saving...' : approved ? '✅ Approved - Re-Fix' : 'Approve'}</button>
                     <button disabled={isActing} onClick={() => void rejectDriver(d.id)} style={{ padding: '6px 10px', borderRadius: 8, background: '#fff', border: '1px solid #D0D5DD', cursor: 'pointer', opacity: isActing ? 0.5 : 1 }}>Reject</button>
                   </td>
                 </tr>

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'r
 import { createPortal } from 'react-dom'
 import type { Profile } from '../lib/supabase'
 import { supabase } from '../lib/supabase'
-import { uploadProfilePhoto } from '../lib/uploadProfilePhoto'
+import { uploadProfilePhoto } from '../lib/profilePhotos'
 import compressImageFile from '../lib/compressImageFile'
 import { isValidSAId } from './PassengerSafetyModal'
 
@@ -66,7 +66,6 @@ export function PassengerNavigationMenu({ isOpen: propIsOpen, onClose, profile, 
     profileVerificationStatus === 'pending_verification'
     || (profileVerificationStatus === 'pending' && hasSubmittedVerification)
   )
-  // FIX: Initials locally - was ui-avatars.com sending passenger name to 3rd party
   const initials = name.trim().split(/\s+/).map(p => p[0]).join('').slice(0, 2).toUpperCase() || 'BR'
 
   useEffect(() => {
@@ -92,8 +91,6 @@ export function PassengerNavigationMenu({ isOpen: propIsOpen, onClose, profile, 
     const file = event.target.files?.[0]
     event.target.value = ''
     if (!file) return
-    if (kind === 'selfie') setVerificationSelfie(null)
-    else setVerificationIdPhoto(null)
     const extension = file.name.split('.').pop()?.toLowerCase() || ''
     if ((file.type && file.type !== 'image/jpeg') || !['jpg', 'jpeg'].includes(extension)) {
       setVerificationError('Please choose a JPG photo.')
@@ -247,10 +244,14 @@ export function PassengerNavigationMenu({ isOpen: propIsOpen, onClose, profile, 
               <div role="status" style={{ padding: 12, borderRadius: 10, background: isDark ? '#052e16' : '#ecfdf3', color: isDark ? '#86efac' : '#067647', fontWeight: 800 }}>
                 ✅ Verified Passenger
               </div>
+            ) : isPendingVerification ? (
+              <div role="status" style={{ padding: 12, borderRadius: 10, background: isDark ? '#451a03' : '#FFFAEB', color: isDark ? '#FDBA74' : '#B45309', fontWeight: 800 }}>
+                ⏳ Pending approval — admin is reviewing your ID + selfie. You’ll be notified when approved.
+              </div>
             ) : (
               <>
-                <div role="status" style={{ marginBottom: 10, color: isPendingVerification ? '#b45309' : danger, fontWeight: 800 }}>
-                  {isPendingVerification ? '⏳ pending_verification' : '❌ Not Verified'}
+                <div role="status" style={{ marginBottom: 10, color: danger, fontWeight: 800 }}>
+                  ❌ Not Verified
                 </div>
                 <form onSubmit={submitPassengerVerification} style={{ display: 'grid', gap: 10 }}>
                   <label style={{ display: 'grid', gap: 6, color: ink, fontSize: 13, fontWeight: 700 }}>
@@ -276,7 +277,7 @@ export function PassengerNavigationMenu({ isOpen: propIsOpen, onClose, profile, 
                   <button type="button" disabled={verificationUploading} onClick={() => idPhotoInputRef.current?.click()} style={{ minHeight: 44, padding: 12, borderRadius: 10, border: `1px solid ${BLUE}`, background: surface, color: BLUE, fontWeight: 800 }}>
                     {verificationIdPhoto ? `✅ ID Document: ${verificationIdPhoto.name}` : '🪪 Upload ID Document'}
                   </button>
-                  <button type="submit" disabled={verificationUploading} style={{ minHeight: 46, padding: 12, borderRadius: 10, border: 0, background: verificationUploading ? '#98A2B3' : '#16a34a', color: '#fff', fontWeight: 800 }}>
+                  <button type="submit" disabled={verificationUploading} style={{ minHeight: 46, padding: 12, borderRadius: 10, border: 0, background: verificationUploading ? '#98A2B3' : BLUE, color: '#fff', fontWeight: 800 }}>
                     {verificationUploading ? 'Submitting…' : 'Submit for Verification'}
                   </button>
                   {verificationError && <p role="alert" style={{ margin: 0, color: danger, fontSize: 13 }}>{verificationError}</p>}
@@ -291,7 +292,6 @@ export function PassengerNavigationMenu({ isOpen: propIsOpen, onClose, profile, 
         {ridesError && <p role="alert" style={{ color: danger, padding: 10, background: soft, borderRadius: 10 }}>Could not load trips: {ridesError}</p>}
         {!ridesLoading && !ridesError && rides.length === 0 && <div style={{ padding: 20, background: soft, borderRadius: 14, textAlign: 'center', marginTop: 20 }}><div style={{ fontSize: 28 }}>🕘</div><strong style={{ display: 'block', marginTop: 10, color: ink }}>No trips yet</strong><p style={{ color: muted, fontSize: 14, marginBottom: 0 }}>Your ride history will appear here after you request a trip.</p></div>}
         {rides.map(ride => {
-          // FIX: Real payment method - was hardcoded 'Cash' even for Card rides
           const pm = (ride.payment_method || 'cash').toLowerCase()
           const pmLabel = pm === 'card' ? 'Card' : pm === 'cash' ? 'Cash' : pm === 'cash_card' || pm === 'cash+card' ? 'Cash + Card' : pm
           return <article key={ride.id} style={{ padding: 14, background: soft, borderRadius: 12, marginTop: 10, border: `1px solid ${border}` }}><strong style={{ display: 'block', color: ink, lineHeight: 1.4 }}>{ride.pickup_address || 'Pickup'} → {ride.dropoff_address || 'Drop-off'}</strong><div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, marginTop: 8, color: muted, fontSize: 12 }}><span>{ride.created_at ? new Date(ride.created_at).toLocaleString() : 'Date unavailable'}</span><span style={{ textTransform: 'capitalize' }}>{(ride.status || 'unknown').replace(/_/g, ' ')}</span></div><div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, marginTop: 8, color: ink, fontSize: 13 }}><span>{ride.ride_category || 'BuddyRide'} · {pmLabel}</span><strong>R{Number(ride.fare || 0).toFixed(2)}</strong></div></article>

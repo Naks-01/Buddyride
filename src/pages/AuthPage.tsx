@@ -25,9 +25,11 @@ function isValidEmail(e: string) {
 
 export function AuthPage({ initialMode = 'login', onAuthSuccess }: Props) {
   const [mode, setMode] = useState<'login' | 'signup'>(initialMode)
-  const [role, setRole] = useState<'passenger' | 'driver'>(
-    () => (localStorage.getItem('buddyride_pending_role') as any) || 'passenger'
-  )
+  const [role, setRole] = useState<'passenger' | 'driver'>(() => {
+    // FIXED: Validate pending role - was trusting any localStorage value (e.g. "admin" / junk)
+    const stored = localStorage.getItem('buddyride_pending_role')
+    return stored === 'driver' || stored === 'passenger' ? stored : 'passenger'
+  })
   const [fullName, setFullName] = useState('')
   const [email, setEmail] = useState('')
   const [phone, setPhone] = useState('')
@@ -68,8 +70,8 @@ export function AuthPage({ initialMode = 'login', onAuthSuccess }: Props) {
       if (cleanEmail === 'buddyride@outlook.com') throw new Error('This email is reserved for admin. Use Login, not Signup.')
 
       try { localStorage.setItem('buddyride_pending_role', role) } catch {}
-      // FIX: Pass normalized phone + clean email
-      const user = await signUp(cleanEmail, password, role, fullName.trim(), normalizePhone(phone))
+      // FIXED: Store as +27... - was 2764... without +, mismatched Profile (+27...)
+      const user = await signUp(cleanEmail, password, role, fullName.trim(), '+' + normalizePhone(phone))
       // FIX: Only call onAuthSuccess if we actually have a session/user
       // Was: setTimeout(onAuthSuccess, 800) even with email confirmation ON = app loaded with no profile
       if (user) {

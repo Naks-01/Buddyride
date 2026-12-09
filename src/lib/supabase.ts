@@ -173,9 +173,10 @@ export type Ride = {
   rated?: boolean
 }
 
-// FIX: route_polyline was MISSING - every select() returned a ride without it, so both maps got undefined and drew nothing.
-// Added route_polyline + distance_meters + duration_seconds + arrived_at + ended_at + updated_at + fare_amount
-export const RIDE_SELECT_COLUMNS = 'id,passenger_id,fare_quote_id,driver_id,pickup_address,dropoff_address,pickup_lat,pickup_lng,dropoff_lat,dropoff_lng,distance_km,duration_min,fare,fare_amount,booking_fee,total_fare,driver_earnings,buddyride_commission,offer_expires_at,offered_driver_id,tried_driver_ids,payment_method,payment_status,payment_reference,ride_category,cancelled_by,cancel_reason,cancelled_reason,cancellation_fee,driver_lat,driver_lng,driver_rating,rated,status,created_at,updated_at,accepted_at,arrived_at,started_at,completed_at,ended_at,cancelled_at,route_polyline,distance_meters,duration_seconds'
+// FIXED: Was explicit column list with fare_amount / total_fare / driver_earnings / buddyride_commission.
+// If ANY one doesn't exist in DB, every ride query fails. '*' returns whatever exists - never fails.
+// route_polyline, distance_meters, duration_seconds all come back with '*'.
+export const RIDE_SELECT_COLUMNS = '*'
 
 export type EmergencyLog = {
   id: string
@@ -213,6 +214,14 @@ export function createRide(payload: Partial<Ride> & Record<string, any>) {
   return supabase.from('rides').insert(payload as any).select(RIDE_SELECT_COLUMNS).single() as any
 }
 
+async function getAuthHeader(): Promise<string> {
+  try {
+    const { data: { session } } = await supabase.auth.getSession()
+    if (session?.access_token) return `Bearer ${session.access_token}`
+  } catch {}
+  return `Bearer ${anonKey || ''}`
+}
+
 export async function startPaystackCheckout(payload: { amount: number, email: string, ride_id?: string, bundle_type?: string }) {
   if (!url || !anonKey) throw new Error('Supabase not configured');
   const res = await fetch(`${url}/functions/v1/start-paystack-checkout`, {
@@ -220,7 +229,7 @@ export async function startPaystackCheckout(payload: { amount: number, email: st
     headers: {
       'Content-Type': 'application/json',
       'apikey': anonKey,
-      'Authorization': `Bearer ${anonKey}`
+      'Authorization': await getAuthHeader()
     },
     body: JSON.stringify(payload)
   });
@@ -236,7 +245,7 @@ export async function verifyPaystackPayment(reference: string) {
     headers: {
       'Content-Type': 'application/json',
       'apikey': anonKey,
-      'Authorization': `Bearer ${anonKey}`
+      'Authorization': await getAuthHeader()
     },
     body: JSON.stringify({ reference })
   });

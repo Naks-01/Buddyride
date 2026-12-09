@@ -44,13 +44,37 @@ export function useDriverLocation(driverId: string, isOnline: boolean, hasRide: 
         driver_id: id, lat, lng,
         is_online: onlineRef.current, updated_at: updatedAt,
       }, { onConflict: 'driver_id' }),
+      // FIXED: Was missing is_online - driver_status stayed false, matching never saw driver online
       supabase.from('driver_status').update({
-        lat, lng, updated_at: updatedAt,
+        lat, lng, is_online: onlineRef.current, updated_at: updatedAt,
       }).eq('driver_id', id),
     ])
     if (locationResult.error) console.warn('[useDriverLocation] location upload failed', locationResult.error.message)
     if (statusResult.error) console.warn('[useDriverLocation] live status upload failed', statusResult.error.message)
   }, [])
+
+  // FIXED: Extracted watch starter - was inline in start() only, so granting permission later never started live updates
+  const startWatch = useCallback(async () => {
+    if (watchId.current) return // already watching - never double-start
+    try {
+      const id = await Geolocation.watchPosition({ enableHighAccuracy: true, timeout: 15000, maximumAge: 5000 }, (pos, err) => {
+        if (err) { setGpsError(err.message || 'GPS error'); return }
+        if (!pos?.coords) return
+        const { longitude, latitude, accuracy: gpsAccuracy } = pos.coords
+        if (!isValidCoordinates(longitude, latitude)) return
+        const p: [number, number] = [longitude, latitude]
+        setAccuracy(gpsAccuracy ?? null)
+        setGpsError(gpsAccuracy != null && gpsAccuracy > 100
+          ? `GPS accuracy is about ±${Math.round(gpsAccuracy)}m. The map is active; waiting for a more precise fix.`
+          : '')
+        setLocation(p); lastLoc.current = p
+        void upload(p[0], p[1])
+      })
+      watchId.current = id
+    } catch (e: any) {
+      setGpsError(e?.message || 'Could not start GPS watch')
+    }
+  }, [upload])
 
   const requestLocation = useCallback(() => {
     if (!window.isSecureContext) {
@@ -77,11 +101,13 @@ export function useDriverLocation(driverId: string, isOnline: boolean, hasRide: 
       setLocation(nextLocation)
       lastLoc.current = nextLocation
       void upload(longitude, latitude)
+      // FIXED: Restart watch after permission granted - was one-off fix only, no live updates after
+      void startWatch()
     }, error => {
       if (error.code === error.PERMISSION_DENIED) setPermission('denied')
       setGpsError(error.message || 'Could not get location')
     }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 })
-  }, [upload])
+  }, [upload, startWatch])
 
   useEffect(() => {
     let active = true
@@ -94,7 +120,6 @@ export function useDriverLocation(driverId: string, isOnline: boolean, hasRide: 
       try {
         const perm = await Geolocation.requestPermissions()
         if (!active) return
-        // FIX: Permission handling - was ignoring denied, watch silently failed
         const status = (perm as any)?.location ?? (perm as any)?.coarseLocation ?? 'unknown'
         setPermission(status === 'granted' ? 'granted' : status === 'denied' ? 'denied' : 'prompt')
         if (status === 'denied') { setGpsError('Location permission denied - enable in Settings to go online'); return }
@@ -115,22 +140,8 @@ export function useDriverLocation(driverId: string, isOnline: boolean, hasRide: 
       } catch (e: any) {
         if (active) setGpsError(e?.message || 'Could not get location')
       }
-      // FIX: Watch started ONCE - was recreated on every isOnline/hasRide change, leaking watchers
-      const id = await Geolocation.watchPosition({ enableHighAccuracy: true, timeout: 15000, maximumAge: 5000 }, (pos, err) => {
-        if (err) { setGpsError(err.message || 'GPS error'); return }
-        if (!pos?.coords) return
-        const { longitude, latitude, accuracy: gpsAccuracy } = pos.coords
-        if (!isValidCoordinates(longitude, latitude)) return
-        const p: [number, number] = [longitude, latitude]
-        setAccuracy(gpsAccuracy ?? null)
-        setGpsError(gpsAccuracy != null && gpsAccuracy > 100
-          ? `GPS accuracy is about ±${Math.round(gpsAccuracy)}m. The map is active; waiting for a more precise fix.`
-          : '')
-        setLocation(p); lastLoc.current = p
-        void upload(p[0], p[1])
-      })
-      if (cancelled) { void Geolocation.clearWatch({ id }); return }
-      watchId.current = id
+      if (cancelled) return
+      void startWatch()
     }
     void start()
     return () => {
@@ -138,11 +149,9 @@ export function useDriverLocation(driverId: string, isOnline: boolean, hasRide: 
       active = false
       if (watchId.current) { void Geolocation.clearWatch({ id: watchId.current }); watchId.current = null }
     }
-    // FIX: Empty deps + refs - watch lives for component life, not recreated on online toggle
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // FIX: When driver goes offline, mark offline in DB - was staying online forever
   useEffect(() => {
     if (isOnline || !driverId || !lastLoc.current) return
     const updatedAt = new Date().toISOString()

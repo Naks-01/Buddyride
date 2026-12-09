@@ -61,7 +61,8 @@ export function DriverBundlePurchase({ profile, onBack }: { profile: Profile; on
         .eq('driver_id', profile.id)
         .eq('status', 'active')
         .gt('trips_remaining', 0)
-        .gt('expires_at', new Date().toISOString())
+        // FIXED: Include NULL expiry - was .gt('expires_at', now) only, zeroed no-expiry bundles
+        .or(`expires_at.gt.${new Date().toISOString()},expires_at.is.null`)
       if (error) throw error
       const total = (data as any[]).reduce((sum, b) => sum + Number(b.trips_remaining || 0), 0)
       setCredits(total)

@@ -54,11 +54,14 @@ async function throttle(kind: 'search'|'reverse'|'route') {
 }
 const inflight = new Map<string, Promise<any>>()
 
+// FIXED: Coerce string coords to numbers - Supabase returns strings sometimes
+function toNum(v: any): number { return Number(v) }
+
 async function getNearestNumber(coords:[number,number],street:string):Promise<string|null>{
   try{
     if(!street||!isKeyOk()) return null
-    const lng = coords[0]
-    const lat = coords[1]
+    const lng = toNum(coords[0])
+    const lat = toNum(coords[1])
     if(!Number.isFinite(lat) || !Number.isFinite(lng)) return null
     const ck = `${street.toLowerCase()}|${lng.toFixed(4)},${lat.toFixed(4)}`
     if(nearestCache.has(ck)) return nearestCache.get(ck)!
@@ -82,8 +85,8 @@ async function getNearestNumber(coords:[number,number],street:string):Promise<st
 }
 
 export async function reverseTomTom(coords:[number,number]):Promise<string>{
-  const lng = coords?.[0]
-  const lat = coords?.[1]
+  const lng = toNum(coords?.[0])
+  const lat = toNum(coords?.[1])
   if(!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0)) {
     const safeLat = Number.isFinite(lat) && lat !== 0 ? lat : -23.9045
     const safeLng = Number.isFinite(lng) && lng !== 0 ? lng : 29.4689
@@ -106,7 +109,7 @@ export async function reverseTomTom(coords:[number,number]):Promise<string>{
         const street=a.streetName||a.street||''
         let num=a.streetNumber||''
         if(street&&!num){
-          const near=await getNearestNumber(coords,street)
+          const near=await getNearestNumber([lng,lat],street)
           if(near) num=near
         }
         if(street){
@@ -125,7 +128,9 @@ let lastSearchController: AbortController | null = null
 export async function geocodeTomTom(q:string,bias?:[number,number]){
   if(!q||q.trim().length<3) return[]
   const qq=q.trim()
-  const ck=qq.toLowerCase()
+  // FIXED: Cache key must include bias - same query in different town returned wrong cached town before
+  const biasKey = bias && bias.every(v => Number.isFinite(Number(v))) ? `|${Number(bias[0]).toFixed(2)},${Number(bias[1]).toFixed(2)}` : ''
+  const ck=qq.toLowerCase()+biasKey
   if(searchCache.has(ck)) return searchCache.get(ck)!
   const plus=decodePlusCode(qq)
   if(plus){
@@ -142,7 +147,7 @@ export async function geocodeTomTom(q:string,bias?:[number,number]){
     try{
       await throttle('search')
       if(controller.signal.aborted) return []
-      const locationBias=bias&&bias.every(value=>Number.isFinite(value))?`&lat=${bias[1]}&lon=${bias[0]}&radius=50000`:''
+      const locationBias=bias&&bias.every(value=>Number.isFinite(Number(value)))?`&lat=${Number(bias[1])}&lon=${Number(bias[0])}&radius=50000`:''
       const r=await fetch(`https://api.tomtom.com/search/2/fuzzySearch/${encodeURIComponent(qq)}.json?key=${KEY}&countrySet=ZA${locationBias}&limit=10&idxSet=POI,Addr,Geo`, { signal: controller.signal })
       if(r.ok){
         const d=await r.json()
@@ -169,7 +174,7 @@ function parseGuidance(route:any, pts:[number,number][]){
     for(const ins of guidance){
       const loc = ins.point || ins.maneuver?.point
       let location: [number,number] | undefined
-      if(loc && Number.isFinite(loc.longitude) && Number.isFinite(loc.latitude)) location = [loc.longitude, loc.latitude]
+      if(loc && Number.isFinite(Number(loc.longitude)) && Number.isFinite(Number(loc.latitude))) location = [Number(loc.longitude), Number(loc.latitude)]
       steps.push({
         maneuver: {
           instruction: ins.message || ins.maneuver || ins.combinedMessage || 'Continue',
@@ -184,7 +189,7 @@ function parseGuidance(route:any, pts:[number,number][]){
       for(const leg of route.legs){
         for(const ins of leg.guidance?.instructions || []){
           steps.push({
-            maneuver: { instruction: ins.message || ins.maneuver || 'Continue', maneuver: ins.maneuver || '', location: ins.point ? [ins.point.longitude, ins.point.latitude] : undefined },
+            maneuver: { instruction: ins.message || ins.maneuver || 'Continue', maneuver: ins.maneuver || '', location: ins.point ? [Number(ins.point.longitude), Number(ins.point.latitude)] : undefined },
             instruction: ins.message || ins.maneuver || 'Continue',
           })
         }
@@ -195,14 +200,13 @@ function parseGuidance(route:any, pts:[number,number][]){
 }
 
 // FIX: Never throw for route - always return a drawable route, even if TomTom fails / limit hits.
-// Old code threw, caller got no route, map drew nothing and looked like "polyline not working".
 function fallbackRoute(from:[number,number],to:[number,number]){
   const distM = Math.hypot((to[0]-from[0])*98000, (to[1]-from[1])*111000)
   return {
     geometry: { type: 'LineString', coordinates: [from, to] as [number,number][] },
     distance: distM,
     distanceKm: distM/1000,
-    duration: distM/11.11, // ~40km/h fallback
+    duration: distM/11.11,
     durationMin: (distM/11.11)/60,
     legs: [],
     steps: [],
@@ -212,22 +216,24 @@ function fallbackRoute(from:[number,number],to:[number,number]){
 }
 
 export async function getTomTomRoute(from:[number,number],to:[number,number]){
-  if(!from || !to || !from.every(Number.isFinite) || !to.every(Number.isFinite) || (from[0]===0 && from[1]===0) || (to[0]===0 && to[1]===0)){
+  // FIXED: Coerce strings to numbers first
+  const f: [number,number] = [toNum(from?.[0]), toNum(from?.[1])]
+  const t: [number,number] = [toNum(to?.[0]), toNum(to?.[1])]
+  if(!f || !t || !f.every(Number.isFinite) || !t.every(Number.isFinite) || (f[0]===0 && f[1]===0) || (t[0]===0 && t[1]===0)){
     throw new Error('Invalid route coords - GPS not ready yet')
   }
-  const fromLat = from[1], fromLng = from[0]
-  const toLat = to[1], toLng = to[0]
+  const fromLat = f[1], fromLng = f[0]
+  const toLat = t[1], toLng = t[0]
   if(Math.abs(fromLat) > 90 || Math.abs(toLat) > 90 || Math.abs(fromLng) > 180 || Math.abs(toLng) > 180){
-    throw new Error(`Coords swapped? from=${from} to=${to}`)
+    throw new Error(`Coords swapped? from=${f} to=${t}`)
   }
-  // FIX: Key was toFixed(4) - ~11m buckets, different streets collided. Use 5 decimals.
-  const routeKey = `${from[0].toFixed(5)},${from[1].toFixed(5)}>${to[0].toFixed(5)},${to[1].toFixed(5)}`
+  const routeKey = `${f[0].toFixed(5)},${f[1].toFixed(5)}>${t[0].toFixed(5)},${t[1].toFixed(5)}`
   const hit = routeCache.get(routeKey)
   if(hit && Date.now() - hit.at < 10*60*1000) return hit.data
   if(hit) routeCache.delete(routeKey)
   if(inflight.has('route_'+routeKey)) return inflight.get('route_'+routeKey)!
-  if(!isKeyOk()) return fallbackRoute(from, to)
-  if(!canCall('route')) { console.warn('[TomTom] daily route limit, using fallback straight line'); return fallbackRoute(from, to) }
+  if(!isKeyOk()) return fallbackRoute(f, t)
+  if(!canCall('route')) { console.warn('[TomTom] daily route limit, using fallback straight line'); return fallbackRoute(f, t) }
   const p = (async () => {
     try {
       await throttle('route')
@@ -237,19 +243,18 @@ export async function getTomTomRoute(from:[number,number],to:[number,number]){
         let detail = ''
         try{ const j = await r.json(); detail = j?.detailedError?.message || j?.error?.description || JSON.stringify(j).slice(0,300) }catch{ try{ detail = (await r.text()).slice(0,300) }catch{} }
         console.error('TomTom route failed', r.status, url, detail)
-        return fallbackRoute(from, to)
+        return fallbackRoute(f, t)
       }
-      const data=await r.json();const route=data.routes?.[0];if(!route) return fallbackRoute(from, to)
+      const data=await r.json();const route=data.routes?.[0];if(!route) return fallbackRoute(f, t)
       let pts: [number, number][] = []
       for (const leg of route.legs || []) {
-        const legPts = (leg?.points || []).map((p:any)=>[p.longitude, p.latitude] as [number, number])
+        const legPts = (leg?.points || []).map((p:any)=>[Number(p.longitude), Number(p.latitude)] as [number, number])
         if (pts.length && legPts.length && pts[pts.length-1][0] === legPts[0][0] && pts[pts.length-1][1] === legPts[0][1]) legPts.shift()
         pts.push(...legPts)
       }
-      if (pts.length < 2) pts = [from, to]
+      if (pts.length < 2) pts = [f, t]
       const steps = parseGuidance(route, pts)
-      // FIX: summary can be missing on some TomTom responses - was crashing with cannot read lengthInMeters
-      const lenM = route.summary?.lengthInMeters ?? Math.hypot((to[0]-from[0])*98000, (to[1]-from[1])*111000)
+      const lenM = route.summary?.lengthInMeters ?? Math.hypot((t[0]-f[0])*98000, (t[1]-f[1])*111000)
       const timeS = route.summary?.travelTimeInSeconds ?? (lenM/11.11)
       const out={geometry:{type:'LineString',coordinates:pts},distance:lenM,distanceKm:lenM/1000,duration:timeS,durationMin:timeS/60,legs:route.legs||[],steps,route,fallback:false}
       routeCache.set(routeKey,{at:Date.now(),data:out})
@@ -257,7 +262,7 @@ export async function getTomTomRoute(from:[number,number],to:[number,number]){
       return out
     } catch (e) {
       console.warn('[TomTom] route error, fallback', e)
-      return fallbackRoute(from, to)
+      return fallbackRoute(f, t)
     }
   })()
   inflight.set('route_'+routeKey, p)

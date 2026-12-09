@@ -2,6 +2,12 @@ import { supabase } from './supabase'
 
 const channels = new Map<string, ReturnType<typeof supabase.channel>>()
 
+function findInternalChannel(name: string) {
+  try {
+    return (supabase as any).getChannels?.()?.find((c: any) => c.topic === `realtime:${name}` || c.topic === name)
+  } catch { return undefined }
+}
+
 export function createRealtimeChannel(name: string) {
   const old = channels.get(name)
   if (old) {
@@ -9,7 +15,7 @@ export function createRealtimeChannel(name: string) {
     channels.delete(name)
   }
   try {
-    const existing = (supabase as any).getChannels?.()?.find((c: any) => c.topic === `realtime:${name}` || c.topic === name)
+    const existing = findInternalChannel(name)
     if (existing) void supabase.removeChannel(existing)
   } catch {}
   const channel = supabase.channel(name)
@@ -23,9 +29,8 @@ export function removeRealtimeChannel(name: string) {
     try { void supabase.removeChannel(channel) } catch {}
     channels.delete(name)
   }
-  // FIX: Also remove Supabase-internal channel with same topic - was leaking on fast unmount/remount
   try {
-    const existing = (supabase as any).getChannels?.()?.find((c: any) => c.topic === `realtime:${name}` || c.topic === name)
+    const existing = findInternalChannel(name)
     if (existing) void supabase.removeChannel(existing)
   } catch {}
 }
@@ -35,25 +40,56 @@ export function removeAllRealtimeChannels() {
     try { void supabase.removeChannel(channel) } catch {}
     channels.delete(name)
   }
+  // FIXED: Was only removing tracked channels - Supabase-internal channels created elsewhere leaked
+  try {
+    for (const c of (supabase as any).getChannels?.() ?? []) {
+      try { void supabase.removeChannel(c) } catch {}
+    }
+  } catch {}
+}
+
+function subscribeOnce(name: string, setup: (channel: ReturnType<typeof supabase.channel>) => void) {
+  removeRealtimeChannel(name)
+  const channel = createRealtimeChannel(name)
+  setup(channel)
+  // FIXED: Was fire-and-forget subscribe() - CHANNEL_ERROR / TIMED_OUT silently left map frozen. Now retry once.
+  channel.subscribe((status: string) => {
+    if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+      // Only retry if this is still the current channel for this name (not already cleaned up / replaced)
+      if (channels.get(name) === channel) {
+        try { void supabase.removeChannel(channel) } catch {}
+        channels.delete(name)
+        const retry = createRealtimeChannel(name)
+        setup(retry)
+        retry.subscribe()
+      }
+    }
+  })
+  let cleaned = false
+  return () => {
+    if (cleaned) return
+    cleaned = true
+    // FIXED: Was removing by name - if a new subscriber replaced this channel, cleanup killed the new one. Now only remove if it's still ours.
+    if (channels.get(name) === channel) removeRealtimeChannel(name)
+    else {
+      try { void supabase.removeChannel(channel) } catch {}
+    }
+  }
 }
 
 export function subscribeToRide(
   rideId: string,
   onUpdate: (payload: any) => void,
 ) {
-  // FIX: Empty rideId guard - was subscribing to "id=eq." and getting every ride update
   if (!rideId) return () => {}
   const name = `ride-${rideId}`
-  removeRealtimeChannel(name)
-  const channel = createRealtimeChannel(name)
-  channel.on(
-    'postgres_changes',
-    { event: 'UPDATE', schema: 'public', table: 'rides', filter: `id=eq.${rideId}` },
-    onUpdate,
-  )
-  channel.subscribe()
-  let cleaned = false
-  return () => { if (!cleaned) { cleaned = true; removeRealtimeChannel(name) } }
+  return subscribeOnce(name, (channel) => {
+    channel.on(
+      'postgres_changes',
+      { event: 'UPDATE', schema: 'public', table: 'rides', filter: `id=eq.${rideId}` },
+      onUpdate,
+    )
+  })
 }
 
 export function subscribeToDriverLocation(
@@ -62,34 +98,40 @@ export function subscribeToDriverLocation(
 ) {
   if (!driverId) return () => {}
   const name = `driver-location-${driverId}`
-  removeRealtimeChannel(name)
-  const channel = createRealtimeChannel(name)
-  channel.on(
-    'postgres_changes',
-    // FIX: Was listening to `profiles` - driver location lives in `driver_locations`, so map never moved
-    { event: '*', schema: 'public', table: 'driver_locations', filter: `driver_id=eq.${driverId}` },
-    onUpdate,
-  )
-  channel.subscribe()
-  let cleaned = false
-  return () => { if (!cleaned) { cleaned = true; removeRealtimeChannel(name) } }
+  return subscribeOnce(name, (channel) => {
+    channel.on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'driver_locations', filter: `driver_id=eq.${driverId}` },
+      onUpdate,
+    )
+  })
 }
 
-// FIX: New helper - was no way to listen for new ride requests, driver had to poll
 export function subscribeToDriverRequests(
   driverId: string,
   onInsert: (payload: any) => void,
 ) {
   if (!driverId) return () => {}
   const name = `driver-requests-${driverId}`
-  removeRealtimeChannel(name)
-  const channel = createRealtimeChannel(name)
-  channel.on(
-    'postgres_changes',
-    { event: 'INSERT', schema: 'public', table: 'rides', filter: `driver_id=eq.${driverId}` },
-    onInsert,
-  )
-  channel.subscribe()
-  let cleaned = false
-  return () => { if (!cleaned) { cleaned = true; removeRealtimeChannel(name) } }
+  // FIXED: Was filter `driver_id=eq.<driverId>` on INSERT - new requests are created with driver_id = NULL (unassigned), so driver NEVER got new requests and had to poll
+  // Now: listen to all new pending requests, caller filters by distance / category / vehicle type
+  return subscribeOnce(name, (channel) => {
+    channel.on(
+      'postgres_changes',
+      { event: 'INSERT', schema: 'public', table: 'rides', filter: 'status=eq.pending' },
+      onInsert,
+    )
+    // Also catch requests assigned directly to this driver (driver_id set at insert)
+    channel.on(
+      'postgres_changes',
+      { event: 'INSERT', schema: 'public', table: 'rides', filter: `driver_id=eq.${driverId}` },
+      onInsert,
+    )
+    // And requests that become pending/assigned via UPDATE (e.g. re-dispatched)
+    channel.on(
+      'postgres_changes',
+      { event: 'UPDATE', schema: 'public', table: 'rides', filter: `driver_id=eq.${driverId}` },
+      onInsert,
+    )
+  })
 }

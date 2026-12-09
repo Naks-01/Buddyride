@@ -9,6 +9,12 @@ const BLUE_DARK = '#0052CC'
 const TOTAL_EXPECTED = REQUIRED_DOCS.length
 const IDENTITY_TYPES = new Set(['profile_photo', 'selfie', 'sa_id', 'drivers_license'])
 
+// FIXED: Same approved list as useDocsCheck - was only 'APPROVED', missed VERIFIED / APPROVED_TO_DRIVE
+function isApprovedStatus(status: string) {
+  const s = String(status || '').toUpperCase().trim()
+  return s === 'VERIFIED' || s === 'APPROVED' || s === 'APPROVED_TO_DRIVE' || s === 'VERIFIED_APPROVED' || s === 'ACCEPTED'
+}
+
 type DocRow = { name: string, reason: string, status: string }
 
 export function DriverPendingPage({ onApproved }: { onApproved?: () => void }) {
@@ -59,7 +65,8 @@ export function DriverPendingPage({ onApproved }: { onApproved?: () => void }) {
         supabase.from('driver_documents').select('doc_type,document_type,status,rejection_reason,created_at,file_url,document_url,expiry_date').eq('driver_id', user.id).order('created_at', { ascending: false }),
         supabase.from('service_zones').select('id,name'),
         supabase.from('driver_vehicles').select('*').eq('driver_id', user.id).maybeSingle(),
-        supabase.from('driver_bundles').select('trips_remaining').eq('driver_id', user.id).eq('status', 'active').gt('trips_remaining', 0).gt('expires_at', new Date().toISOString()),
+        // FIXED: Include NULL expiry bundles - was .gt('expires_at', now) only
+        supabase.from('driver_bundles').select('trips_remaining').eq('driver_id', user.id).eq('status', 'active').gt('trips_remaining', 0).or(`expires_at.gt.${new Date().toISOString()},expires_at.is.null`),
       ])
       if (profileRes.error) throw new Error(`Profile: ${profileRes.error.message}`)
       if (docsRes.error) throw new Error(`Documents: ${docsRes.error.message}`)
@@ -94,7 +101,7 @@ export function DriverPendingPage({ onApproved }: { onApproved?: () => void }) {
       const licenseDoc = deduped.find(d => normalizeKey(d.doc_type) === 'drivers_license')
       setLicenseExpiryMissing(Boolean(licenseDoc && (licenseDoc.file_url || licenseDoc.document_url) && !licenseDoc.expiry_date))
       setMissingDocs(ALL_DOCS.filter(k => !latest.has(normalizeKey(k))).map(prettyName))
-      setApprovedCount(deduped.filter(d => String(d.status || '').toUpperCase() === 'APPROVED').length)
+      setApprovedCount(deduped.filter(d => isApprovedStatus(d.status)).length)
       setRejectedDocs(deduped.filter(d => String(d.status || '').toUpperCase() === 'REJECTED').map((d: any) => ({ name: prettyName(normalizeKey(d.doc_type || d.document_type || 'Document')), reason: d.rejection_reason || 'Please re-upload a clearer photo.', status: d.status })))
       setPendingDocs(deduped.filter(d => String(d.status || '').toUpperCase() === 'PENDING').map((d: any) => ({ name: prettyName(normalizeKey(d.doc_type || d.document_type || 'Document')), reason: 'Waiting for admin review', status: d.status })))
     } catch (e: any) { setError(e?.message || String(e)) } finally {
@@ -119,7 +126,6 @@ export function DriverPendingPage({ onApproved }: { onApproved?: () => void }) {
   }, [])
 
   const isRejected = status.toLowerCase() === 'rejected' || !!rejectionReason || rejectedDocs.length > 0
-  // FIX: Also respect localStorage flag - DB may still say pending_verification even though identity is done
   const hasLocalIdentityFlag = typeof window !== 'undefined' && localStorage.getItem('br_identity_complete') === '1'
   const isIdentityComplete = !isRejected && !licenseExpiryMissing && (status.toLowerCase() === 'identity_complete' || hasLocalIdentityFlag || (identityCount === 4 && uploadedCount >= 4 && hasIdNumbers))
   const isIdentityPhotosOnly = !isRejected && !isIdentityComplete && identityCount === 4 && uploadedCount >= 4 && (!hasIdNumbers || licenseExpiryMissing)
@@ -134,11 +140,9 @@ export function DriverPendingPage({ onApproved }: { onApproved?: () => void }) {
   if (!rideTypeComplete) missingVehicleItems.push('Ride Type')
   const goFixDocuments = () => { window.location.href = '/driver/onboarding' }
   const goViewDocuments = () => { window.location.href = '/driver/onboarding' }
-  // FIX: DO NOT call onApproved() - onApproved in App.tsx does refreshProfile() which fetches pending_verification from DB and bounces back to this page. Go direct to /driver, App.tsx will read br_identity_complete flag.
   const enterApp = () => {
     try {
       localStorage.setItem('br_identity_complete', '1')
-      // Background DB sync - fire and forget, never block / never refresh
       supabase.auth.getUser().then(({ data }) => {
         const id = data.user?.id
         if (id) supabase.from('profiles').update({ verification_status: 'identity_complete' } as any).eq('id', id).then(() => {})
@@ -174,7 +178,7 @@ export function DriverPendingPage({ onApproved }: { onApproved?: () => void }) {
               {rideTypeComplete && <div style={{ marginTop: 4, color: '#067647' }}>🚙 Ride Type: {selectedRideType}</div>}
               <div style={{ marginTop: 8, color: BLUE_DARK, fontWeight: 700 }}>Go Online is blocked until all {TOTAL_EXPECTED} docs + Vehicle + Zones + Ride Type + Admin approval + Bundle.</div>
             </div>
-            <button onClick={enterApp} style={{ marginTop: 20, width: '100%', padding: 14, border: 0, borderRadius: 12, background: '#16A34A', color: '#fff', fontWeight: 800, fontSize: 15, cursor: 'pointer', touchAction: 'manipulation' }}>🚀 Enter App - Finish Rest Inside →</button>
+            <button onClick={enterApp} style={{ marginTop: 20, width: '100%', padding: 14, border: 0, borderRadius: 12, background: BLUE, color: '#fff', fontWeight: 800, fontSize: 15, cursor: 'pointer', touchAction: 'manipulation' }}>🚀 Enter App - Finish Rest Inside →</button>
             <button onClick={goViewDocuments} style={{ marginTop: 10, width: '100%', padding: 14, border: '1px solid #d0d5dd', borderRadius: 12, background: '#fff', color: '#344054', fontWeight: 700, fontSize: 14, cursor: 'pointer' }}>Continue Uploading Docs</button>
           </>
         )}

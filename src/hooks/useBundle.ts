@@ -18,7 +18,6 @@ export function useBundle(driverId: string) {
   const reqIdRef = useRef(0)
 
   const load = useCallback(async () => {
-    // FIX: Guard empty driverId - was querying driver_id = '' and returning other drivers' bundles if RLS broken
     if (!driverId) { setCredits(0); setCount(0); setBundles([]); return 0 }
     const reqId = ++reqIdRef.current
     setLoading(true)
@@ -30,9 +29,9 @@ export function useBundle(driverId: string) {
         .eq('driver_id', driverId)
         .eq('status', 'active')
         .gt('trips_remaining', 0)
-        .gt('expires_at', now)
+        // FIXED: Include NULL expiry (never expires) - was .gt('expires_at', now) only, zeroed no-expiry bundles
+        .or(`expires_at.gt.${now},expires_at.is.null`)
         .order('expires_at', { ascending: true })
-      // FIX: Race guard - slow request must not overwrite newer one
       if (reqId !== reqIdRef.current) return 0
       if (qError) throw qError
       const valid = (data || []) as DriverBundle[]
@@ -55,7 +54,6 @@ export function useBundle(driverId: string) {
 
   useEffect(() => { void load() }, [load])
 
-  // FIX: Realtime - bundle credits now update when admin approves / trip consumes, was stale until remount
   useEffect(() => {
     if (!driverId) return
     const ch = supabase.channel(`bundle-${driverId}`)
@@ -64,7 +62,6 @@ export function useBundle(driverId: string) {
     return () => { void supabase.removeChannel(ch) }
   }, [driverId, load])
 
-  // FIX: Expiry helper - UI can warn "Expires in 2 days"
   const soonestExpiry = bundles.length > 0 ? bundles[0].expires_at : null
   const expiresSoon = soonestExpiry ? (new Date(soonestExpiry).getTime() - Date.now()) < 3 * 24 * 60 * 60 * 1000 : false
   const hasCredits = (credits ?? 0) > 0

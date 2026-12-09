@@ -2,14 +2,16 @@ import { useEffect, useState } from 'react'
 import { supabase } from '../lib/supabase'
 import { createDriverDocumentSignedUrl } from '../lib/driverDocuments'
 
+const BLUE = '#0066FF'
+const BLUE_DARK = '#0052CC'
+const BLUE_LIGHT = '#E6F0FF'
+
 type Passenger = { id: string, full_name: string | null, email: string | null, phone: string | null, is_banned?: boolean | null, verification_status?: string | null, is_verified?: boolean | null, id_verified?: boolean | null, created_at?: string, ride_count?: number, selfie_url?: string | null, id_document_url?: string | null, id_number?: string | null, verification_rejection_reason?: string | null, selfie_preview?: string | null, id_preview?: string | null }
 
 function norm(s?: string | null) { return (s || '').toLowerCase().trim() }
 function isPendingStatus(s?: string | null) { const n = norm(s); return n === 'pending' || n === 'pending_verification' }
-// FIX: Verified = BOTH is_verified true AND status verified/approved - was OR, hid stuck passengers
 function isVerifiedPassenger(p: Passenger) { return p.is_verified === true && (norm(p.verification_status) === 'verified' || norm(p.verification_status) === 'approved') }
 function isStuckPassenger(p: Passenger) {
-  // Status says verified but is_verified false, OR vice versa
   const statusVer = norm(p.verification_status) === 'verified' || norm(p.verification_status) === 'approved'
   return (statusVer && p.is_verified !== true) || (!statusVer && p.is_verified === true)
 }
@@ -50,7 +52,6 @@ export function AdminPassengers({ onBack }: { onBack: () => void }) {
       const { data: rides } = await supabase.from('rides').select('passenger_id').in('passenger_id', ids)
       rides?.forEach((r: any) => { if (r.passenger_id) counts[r.passenger_id] = (counts[r.passenger_id] || 0) + 1 })
     }
-    // FIX: Create signed URLs for private bucket - raw path = 403
     const withPreviews = await Promise.all((data || []).map(async (p: any) => {
       let selfie_preview = p.selfie_url || null
       let id_preview = p.id_document_url || null
@@ -63,7 +64,6 @@ export function AdminPassengers({ onBack }: { onBack: () => void }) {
   }
   useEffect(() => { void load() }, [])
 
-  // FIX: Admin-only approval - RPC + DIRECT, no SQL
   async function approvePassenger(passenger: Passenger) {
     if (!hasAllDocs(passenger)) { setError(`Cannot approve ${passenger.full_name || passenger.email} - Missing: ${missingDocs(passenger).join(', ')}. Ask them to re-upload.`); return }
     if (!confirm(`Approve ${passenger.full_name || passenger.email}?\n\nSelfie: ✅\nID Number: ${passenger.id_number}\nID Doc: ✅\n\nThey can request rides.`)) return
@@ -71,7 +71,6 @@ export function AdminPassengers({ onBack }: { onBack: () => void }) {
     try {
       try { await supabase.rpc('approve_passenger_safety', { p_passenger_id: passenger.id }) } catch {}
       try { await supabase.rpc('admin_set_passenger_verification', { p_user_id: passenger.id, p_approve: true, p_rejection_reason: null }) } catch {}
-      // FIX: Direct update - this is what passenger app checks
       const now = new Date().toISOString()
       const { error: e } = await supabase.from('profiles').update({ verification_status: 'verified', is_verified: true, id_verified: true, verification_rejection_reason: null, verified_at: now } as any).eq('id', passenger.id)
       if (e) throw e
@@ -81,7 +80,6 @@ export function AdminPassengers({ onBack }: { onBack: () => void }) {
     finally { setBusyId(null) }
   }
 
-  // FIX: Same direct fix for stuck passengers - one click in Admin
   async function fixPassengerApproval(passenger: Passenger) {
     if (!confirm(`FIX APPROVAL for ${passenger.full_name || passenger.email}?\n\nAdmin will set is_verified=true + verification_status=verified + id_verified=true.\nNo SQL.`)) return
     setBusyId(passenger.id); setError(''); setMsg('')
@@ -128,24 +126,24 @@ export function AdminPassengers({ onBack }: { onBack: () => void }) {
   const bannedCount = passengers.filter(p => p.is_banned).length
   const stuckCount = passengers.filter(p => isStuckPassenger(p)).length
 
-  return <main style={{ minHeight: '100vh', background: '#0f172a', color: 'white', padding: '16px' }}>
-    <button onClick={onBack} style={{ background: '#1e293b', color: 'white', border: '1px solid #334155', padding: '8px 14px', borderRadius: 8, cursor: 'pointer' }}>← Admin home</button><h1>Passengers ({passengers.length})</h1>
-    {error && <p role="alert" style={{ color: '#fca5a5', background: '#7f1d1d', padding: 10, borderRadius: 8 }}>{error}</p>}
-    {msg && <p style={{ color: '#86efac', background: '#14532d', padding: 10, borderRadius: 8, fontWeight: 700 }}>{msg}</p>}
-    {stuckCount > 0 && <div style={{ background: '#7f1d1d', padding: 12, borderRadius: 10, margin: '12px 0', border: '1px solid #991b1b' }}><strong>⚠️ {stuckCount} STUCK passenger(s) - status says verified but is_verified is false (or vice versa). Click 🔧 FIX APPROVAL - Admin only, no SQL.</strong></div>}
+  return <main style={{ minHeight: '100vh', background: '#F8F9FA', color: '#182230', padding: '16px', fontFamily: 'Inter, system-ui' }}>
+    <button onClick={onBack} style={{ background: '#fff', color: '#182230', border: '1px solid #EDF0F3', padding: '8px 14px', borderRadius: 8, cursor: 'pointer' }}>← Admin home</button><h1>Passengers ({passengers.length})</h1>
+    {error && <p role="alert" style={{ color: '#B42318', background: '#FEF3F2', padding: 10, borderRadius: 8 }}>{error}</p>}
+    {msg && <p style={{ color: '#067647', background: '#ECFDF3', padding: 10, borderRadius: 8, fontWeight: 700 }}>{msg}</p>}
+    {stuckCount > 0 && <div style={{ background: '#FEF3F2', padding: 12, borderRadius: 10, margin: '12px 0', border: '1px solid #FECDCA' }}><strong>⚠️ {stuckCount} STUCK passenger(s) - status says verified but is_verified is false (or vice versa). Click 🔧 FIX APPROVAL - Admin only, no SQL.</strong></div>}
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(120px,1fr))', gap: 8, margin: '12px 0' }}>
-      <div style={{ background: '#1e293b', padding: 12, borderRadius: 10 }}><div style={{ fontSize: 11, color: '#94a3b8' }}>Total</div><strong style={{ fontSize: 20 }}>{passengers.length}</strong></div>
-      <div style={{ background: '#1e293b', padding: 12, borderRadius: 10 }}><div style={{ fontSize: 11, color: '#94a3b8' }}>Verified</div><strong style={{ fontSize: 20, color: '#22c55e' }}>{verifiedCount}</strong></div>
-      <div style={{ background: '#1e293b', padding: 12, borderRadius: 10 }}><div style={{ fontSize: 11, color: '#94a3b8' }}>Pending</div><strong style={{ fontSize: 20, color: '#f59e0b' }}>{pendingCount}</strong></div>
-      <div style={{ background: '#1e293b', padding: 12, borderRadius: 10 }}><div style={{ fontSize: 11, color: '#94a3b8' }}>Banned</div><strong style={{ fontSize: 20, color: '#ef4444' }}>{bannedCount}</strong></div>
-      <div style={{ background: '#7f1d1d', padding: 12, borderRadius: 10 }}><div style={{ fontSize: 11, color: '#fca5a5' }}>Stuck</div><strong style={{ fontSize: 20, color: '#fecaca' }}>{stuckCount}</strong></div>
+      <div style={{ background: '#fff', padding: 12, borderRadius: 10, border: '1px solid #EDF0F3' }}><div style={{ fontSize: 11, color: '#667085' }}>Total</div><strong style={{ fontSize: 20 }}>{passengers.length}</strong></div>
+      <div style={{ background: '#fff', padding: 12, borderRadius: 10, border: '1px solid #EDF0F3' }}><div style={{ fontSize: 11, color: '#667085' }}>Verified</div><strong style={{ fontSize: 20, color: BLUE_DARK }}>{verifiedCount}</strong></div>
+      <div style={{ background: '#fff', padding: 12, borderRadius: 10, border: '1px solid #EDF0F3' }}><div style={{ fontSize: 11, color: '#667085' }}>Pending</div><strong style={{ fontSize: 20, color: '#B54708' }}>{pendingCount}</strong></div>
+      <div style={{ background: '#fff', padding: 12, borderRadius: 10, border: '1px solid #EDF0F3' }}><div style={{ fontSize: 11, color: '#667085' }}>Banned</div><strong style={{ fontSize: 20, color: '#B42318' }}>{bannedCount}</strong></div>
+      <div style={{ background: '#FEF3F2', padding: 12, borderRadius: 10, border: '1px solid #FECDCA' }}><div style={{ fontSize: 11, color: '#B42318' }}>Stuck</div><strong style={{ fontSize: 20, color: '#B42318' }}>{stuckCount}</strong></div>
     </div>
-    <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search name, email, phone, ID number..." style={{ width: '100%', boxSizing: 'border-box', padding: 10, borderRadius: 8, background: '#1e293b', color: 'white', border: '1px solid #334155', marginBottom: 10 }} />
+    <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search name, email, phone, ID number..." style={{ width: '100%', boxSizing: 'border-box', padding: 10, borderRadius: 8, background: '#fff', color: '#182230', border: '1px solid #D0D5DD', marginBottom: 10 }} />
     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
       {(['all', 'verified', 'pending', 'banned', 'stuck'] as const).map(f => (
-        <button key={f} onClick={() => setFilter(f)} style={{ padding: '6px 14px', borderRadius: 20, border: 0, background: filter === f ? 'white' : '#334155', color: filter === f ? 'black' : 'white', fontWeight: 700, textTransform: 'capitalize', cursor: 'pointer' }}>{f}{f === 'stuck' && stuckCount > 0 ? ` (${stuckCount})` : ''}</button>
+        <button key={f} onClick={() => setFilter(f)} style={{ padding: '6px 14px', borderRadius: 20, border: '1px solid #EDF0F3', background: filter === f ? BLUE : '#fff', color: filter === f ? 'white' : '#344054', fontWeight: 700, textTransform: 'capitalize', cursor: 'pointer' }}>{f}{f === 'stuck' && stuckCount > 0 ? ` (${stuckCount})` : ''}</button>
       ))}
-      <button onClick={() => load()} style={{ padding: '6px 14px', borderRadius: 20, border: 0, background: '#0ea5e9', color: 'white', fontWeight: 700 }}>↻ Refresh</button>
+      <button onClick={() => load()} style={{ padding: '6px 14px', borderRadius: 20, border: 0, background: BLUE, color: 'white', fontWeight: 700 }}>↻ Refresh</button>
     </div>
     {loading && <p>Loading passengers...</p>}
     {filtered.map(passenger => {
@@ -155,34 +153,34 @@ export function AdminPassengers({ onBack }: { onBack: () => void }) {
       const idPhoto = passenger.id_preview || passenger.id_document_url
       const docsOk = hasAllDocs(passenger)
       const stuck = isStuckPassenger(passenger)
-      return <section key={passenger.id} style={{ background: passenger.is_banned ? '#7f1d1d' : stuck ? '#450a0a' : '#1e293b', padding: '12px', borderRadius: '10px', marginTop: '10px', border: stuck ? '2px solid #ef4444' : !docsOk && isPendingStatus(passenger.verification_status) ? '2px solid #ef4444' : 'none' }}>
+      return <section key={passenger.id} style={{ background: passenger.is_banned ? '#FEF3F2' : stuck ? '#FEF3F2' : '#fff', padding: '12px', borderRadius: '10px', marginTop: '10px', border: stuck ? '2px solid #FECDCA' : !docsOk && isPendingStatus(passenger.verification_status) ? '2px solid #FECDCA' : '1px solid #EDF0F3' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
           <div>
             <strong>{passenger.full_name || 'Unnamed passenger'}</strong>
-            {stuck && <span style={{ marginLeft: 8, fontSize: 11, padding: '2px 8px', borderRadius: 10, background: '#991b1b', color: '#fecaca' }}>⚠️ STUCK - Fix Approval</span>}
-            <span style={{ marginLeft: 8, fontSize: 11, padding: '2px 8px', borderRadius: 10, background: passenger.is_banned ? '#991b1b' : isVerifiedPassenger(passenger) ? '#14532d' : '#78350f', color: isVerifiedPassenger(passenger) ? '#86efac' : '#fcd34d' }}>{passenger.is_banned ? 'BANNED' : isVerifiedPassenger(passenger) ? 'VERIFIED ✓' : (passenger.verification_status || 'pending').replace(/_/g, ' ').toUpperCase()}</span>
-            <div style={{ fontSize: 13, color: '#cbd5e1' }}>{passenger.email}</div><div style={{ fontSize: 13, color: '#cbd5e1' }}>{passenger.phone || 'No phone'}</div>
-            <div style={{ fontSize: 13, color: passenger.id_number ? '#86efac' : '#fca5a5' }}>ID Number: {passenger.id_number || '❌ MISSING'}</div>
-            <div style={{ fontSize: 12, color: docsOk ? '#86efac' : '#fca5a5' }}>Docs: {docsOk ? '✅ Selfie + ID Number + ID Doc' : `❌ Missing: ${missingDocs(passenger).join(', ')}`}</div>
-            <div style={{ fontSize: 12, color: '#94a3b8' }}>{passenger.ride_count} rides • Joined {passenger.created_at ? new Date(passenger.created_at).toLocaleDateString() : '—'}</div>
-            {passenger.verification_rejection_reason && <div style={{ fontSize: 12, color: '#fca5a5' }}>Rejection: {passenger.verification_rejection_reason}</div>}
+            {stuck && <span style={{ marginLeft: 8, fontSize: 11, padding: '2px 8px', borderRadius: 10, background: '#FECDCA', color: '#B42318' }}>⚠️ STUCK - Fix Approval</span>}
+            <span style={{ marginLeft: 8, fontSize: 11, padding: '2px 8px', borderRadius: 10, background: passenger.is_banned ? '#FECDCA' : isVerifiedPassenger(passenger) ? '#ECFDF3' : '#FFFAEB', color: passenger.is_banned ? '#B42318' : isVerifiedPassenger(passenger) ? '#067647' : '#B54708' }}>{passenger.is_banned ? 'BANNED' : isVerifiedPassenger(passenger) ? 'VERIFIED ✓' : (passenger.verification_status || 'pending').replace(/_/g, ' ').toUpperCase()}</span>
+            <div style={{ fontSize: 13, color: '#667085' }}>{passenger.email}</div><div style={{ fontSize: 13, color: '#667085' }}>{passenger.phone || 'No phone'}</div>
+            <div style={{ fontSize: 13, color: passenger.id_number ? '#067647' : '#B42318' }}>ID Number: {passenger.id_number || '❌ MISSING'}</div>
+            <div style={{ fontSize: 12, color: docsOk ? '#067647' : '#B42318' }}>Docs: {docsOk ? '✅ Selfie + ID Number + ID Doc' : `❌ Missing: ${missingDocs(passenger).join(', ')}`}</div>
+            <div style={{ fontSize: 12, color: '#667085' }}>{passenger.ride_count} rides • Joined {passenger.created_at ? new Date(passenger.created_at).toLocaleDateString() : '—'}</div>
+            {passenger.verification_rejection_reason && <div style={{ fontSize: 12, color: '#B42318' }}>Rejection: {passenger.verification_rejection_reason}</div>}
           </div>
           <div style={{ display: 'flex', gap: 6, flexDirection: 'column' }}>
-            <button onClick={() => setExpandedId(expanded ? null : passenger.id)} style={{ padding: '8px 12px', background: '#334155', color: 'white', border: 0, borderRadius: '6px', fontWeight: 700, cursor: 'pointer' }}>{expanded ? 'Hide ID' : 'View Selfie / ID'}</button>
-            {stuck && <button disabled={busyId === passenger.id} onClick={() => void fixPassengerApproval(passenger)} style={{ padding: '8px 12px', background: '#16a34a', color: 'white', border: 0, borderRadius: '6px', fontWeight: 800, cursor: 'pointer' }}>{busyId === passenger.id ? '...' : '🔧 FIX APPROVAL'}</button>}
+            <button onClick={() => setExpandedId(expanded ? null : passenger.id)} style={{ padding: '8px 12px', background: '#F2F4F7', color: '#344054', border: '1px solid #EDF0F3', borderRadius: '6px', fontWeight: 700, cursor: 'pointer' }}>{expanded ? 'Hide ID' : 'View Selfie / ID'}</button>
+            {stuck && <button disabled={busyId === passenger.id} onClick={() => void fixPassengerApproval(passenger)} style={{ padding: '8px 12px', background: BLUE, color: 'white', border: 0, borderRadius: '6px', fontWeight: 800, cursor: 'pointer' }}>{busyId === passenger.id ? '...' : '🔧 FIX APPROVAL'}</button>}
             {(isPendingStatus(passenger.verification_status) || stuck) && <>
-              <button disabled={busyId === passenger.id || !docsOk} title={!docsOk ? `Missing: ${missingDocs(passenger).join(', ')}` : 'Approve'} onClick={() => void approvePassenger(passenger)} style={{ padding: '8px 12px', background: docsOk ? '#22c55e' : '#555', color: docsOk ? 'black' : 'white', border: 0, borderRadius: '6px', fontWeight: 800, cursor: docsOk ? 'pointer' : 'not-allowed' }}>{busyId === passenger.id ? '...' : docsOk ? '✅ Approve' : '❌ Missing Docs'}</button>
-              <button disabled={busyId === passenger.id} onClick={() => void rejectPassenger(passenger)} style={{ padding: '8px 12px', background: '#ef4444', color: 'white', border: 0, borderRadius: '6px', fontWeight: 700, cursor: 'pointer' }}>{busyId === passenger.id ? '...' : '❌ Reject'}</button>
+              <button disabled={busyId === passenger.id || !docsOk} title={!docsOk ? `Missing: ${missingDocs(passenger).join(', ')}` : 'Approve'} onClick={() => void approvePassenger(passenger)} style={{ padding: '8px 12px', background: docsOk ? BLUE : '#98A2B3', color: 'white', border: 0, borderRadius: '6px', fontWeight: 800, cursor: docsOk ? 'pointer' : 'not-allowed' }}>{busyId === passenger.id ? '...' : docsOk ? '✅ Approve' : '❌ Missing Docs'}</button>
+              <button disabled={busyId === passenger.id} onClick={() => void rejectPassenger(passenger)} style={{ padding: '8px 12px', background: '#DC2626', color: 'white', border: 0, borderRadius: '6px', fontWeight: 700, cursor: 'pointer' }}>{busyId === passenger.id ? '...' : '❌ Reject'}</button>
             </>}
-            {isVerifiedPassenger(passenger) && <button disabled={busyId === passenger.id} onClick={() => void rejectPassenger(passenger)} style={{ padding: '8px 12px', background: '#f59e0b', color: 'black', border: 0, borderRadius: '6px', fontWeight: 700, cursor: 'pointer' }}>Revoke</button>}
-            <button onClick={() => window.open(`https://wa.me/${wa}`, '_blank')} disabled={!wa} style={{ padding: '8px 12px', background: '#22c55e', color: 'black', border: 0, borderRadius: '6px', fontWeight: 700, cursor: 'pointer' }}>WhatsApp</button>
-            <button disabled={busyId === passenger.id} onClick={() => void toggleBan(passenger)} style={{ padding: '8px 12px', background: passenger.is_banned ? '#15803d' : '#b91c1c', color: 'white', border: 0, borderRadius: '6px', cursor: 'pointer' }}>{busyId === passenger.id ? '...' : passenger.is_banned ? 'Unban' : 'Ban'}</button>
+            {isVerifiedPassenger(passenger) && <button disabled={busyId === passenger.id} onClick={() => void rejectPassenger(passenger)} style={{ padding: '8px 12px', background: '#F59E0B', color: 'white', border: 0, borderRadius: '6px', fontWeight: 700, cursor: 'pointer' }}>Revoke</button>}
+            <button onClick={() => window.open(`https://wa.me/${wa}`, '_blank')} disabled={!wa} style={{ padding: '8px 12px', background: BLUE, color: 'white', border: 0, borderRadius: '6px', fontWeight: 700, cursor: 'pointer' }}>WhatsApp</button>
+            <button disabled={busyId === passenger.id} onClick={() => void toggleBan(passenger)} style={{ padding: '8px 12px', background: passenger.is_banned ? BLUE : '#DC2626', color: 'white', border: 0, borderRadius: '6px', cursor: 'pointer' }}>{busyId === passenger.id ? '...' : passenger.is_banned ? 'Unban' : 'Ban'}</button>
           </div>
         </div>
         {expanded && <div style={{ display: 'flex', gap: 12, marginTop: 12, flexWrap: 'wrap' }}>
-          <div><div style={{ fontSize: 12, color: '#94a3b8', marginBottom: 4 }}>Selfie {passenger.selfie_url ? '✅' : '❌'}</div>{selfie ? <img src={selfie} alt="Selfie" style={{ width: 140, height: 140, objectFit: 'cover', borderRadius: 8 }} onError={(e) => { (e.target as HTMLImageElement).style.display = 'none' }} /> : <div style={{ fontSize: 12, color: '#fca5a5' }}>No selfie uploaded</div>}</div>
-          <div><div style={{ fontSize: 12, color: '#94a3b8', marginBottom: 4 }}>SA ID Document {passenger.id_document_url ? '✅' : '❌'}</div>{idPhoto ? <img src={idPhoto} alt="ID" style={{ width: 220, height: 140, objectFit: 'cover', borderRadius: 8 }} onError={(e) => { (e.target as HTMLImageElement).style.display = 'none' }} /> : <div style={{ fontSize: 12, color: '#fca5a5' }}>No ID document uploaded</div>}</div>
-          <div style={{ fontSize: 12, color: '#cbd5e1' }}><div>ID Number: <strong>{passenger.id_number || 'MISSING'}</strong></div><div style={{ marginTop: 6 }}>Check: Does ID number match photo?<br />Does selfie face match ID photo face?</div><a href={idPhoto || undefined} target="_blank" rel="noreferrer" style={{ color: '#38bdf8' }}>Open ID full size ↗</a></div>
+          <div><div style={{ fontSize: 12, color: '#667085', marginBottom: 4 }}>Selfie {passenger.selfie_url ? '✅' : '❌'}</div>{selfie ? <img src={selfie} alt="Selfie" style={{ width: 140, height: 140, objectFit: 'cover', borderRadius: 8 }} onError={(e) => { (e.target as HTMLImageElement).style.display = 'none' }} /> : <div style={{ fontSize: 12, color: '#B42318' }}>No selfie uploaded</div>}</div>
+          <div><div style={{ fontSize: 12, color: '#667085', marginBottom: 4 }}>SA ID Document {passenger.id_document_url ? '✅' : '❌'}</div>{idPhoto ? <img src={idPhoto} alt="ID" style={{ width: 220, height: 140, objectFit: 'cover', borderRadius: 8 }} onError={(e) => { (e.target as HTMLImageElement).style.display = 'none' }} /> : <div style={{ fontSize: 12, color: '#B42318' }}>No ID document uploaded</div>}</div>
+          <div style={{ fontSize: 12, color: '#344054' }}><div>ID Number: <strong>{passenger.id_number || 'MISSING'}</strong></div><div style={{ marginTop: 6 }}>Check: Does ID number match photo?<br />Does selfie face match ID photo face?</div><a href={idPhoto || undefined} target="_blank" rel="noreferrer" style={{ color: BLUE }}>Open ID full size ↗</a></div>
         </div>}
       </section>
     })}

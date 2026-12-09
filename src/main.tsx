@@ -11,10 +11,6 @@ const SUPPORT_WA = '27641018991'
 const THEME_KEY = 'buddyride-theme'
 export type BuddyTheme = 'light'
 
-function getSavedTheme(): BuddyTheme {
-  return 'light'
-}
-
 function applyTheme() {
   try {
     localStorage.setItem(THEME_KEY, 'light')

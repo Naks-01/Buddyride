@@ -50,7 +50,6 @@ export default function PassengerProfile({ onBack }: { onBack: () => void }) {
       setLoading(true)
       const { data: { user } } = await supabase.auth.getUser()
       if (!user) { setLoading(false); return }
-      // FIX: Explicit columns, not select('*') - was breaking if column added
       const { data, error } = await supabase.from('profiles').select('full_name,avatar_url,phone,phone_number,city,verification_status,is_verified,verification_rejection_reason,selfie_url,id_document_url,id_number').eq('id', user.id).single()
       if (error) setProfile(p => ({ ...p, email: user.email || '' }))
       else if (data) {
@@ -100,7 +99,6 @@ export default function PassengerProfile({ onBack }: { onBack: () => void }) {
       const publicUrl = data.publicUrl
       const { error: dbErr } = await supabase.from('profiles').update({ avatar_url: publicUrl } as any).eq('id', user.id)
       if (dbErr) throw dbErr
-      // FIX: Delete old avatar to avoid storage bloat - was keeping every old photo
       const old = profile.avatar
       if (old && old.includes('profile-photos/')) { const oldPath = old.split('profile-photos/')[1]?.split('?')[0]; if (oldPath) void supabase.storage.from('profile-photos').remove([decodeURIComponent(oldPath)]) }
       setAvatarBroken(false); setProfile(p => ({ ...p, avatar: publicUrl })); setMsg('Photo updated ✅ - This is profile photo only, not verification selfie'); setTimeout(() => setMsg(''), 3000)
@@ -112,15 +110,15 @@ export default function PassengerProfile({ onBack }: { onBack: () => void }) {
     const file = event.target.files?.[0]
     event.target.value = ''
     if (!file) return
-    if (kind === 'selfie') setVerificationSelfie(null)
-    else setVerificationIdPhoto(null)
+    // FIXED: Don't clear previous photo before validation - was wiping valid photo on bad file
     const extension = file.name.split('.').pop()?.toLowerCase() || ''
     if (['heic', 'heif', 'avif'].includes(extension) || ['image/heic', 'image/heif', 'image/avif'].includes(file.type)) {
       setVerificationMessage('Please choose a JPG, PNG, or WebP photo.')
       return
     }
-    if ((file.type && file.type !== 'image/jpeg') || !['jpg', 'jpeg'].includes(extension)) {
-      setVerificationMessage('Please choose a JPG photo.')
+    // FIXED: Allow JPG/PNG/WebP - was JPG-only despite message saying PNG/WebP allowed
+    if ((file.type && !['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) || !['jpg', 'jpeg', 'png', 'webp'].includes(extension)) {
+      setVerificationMessage('Please choose a JPG, PNG, or WebP photo.')
       return
     }
     if (file.size > 20 * 1024 * 1024) {
@@ -266,7 +264,6 @@ export default function PassengerProfile({ onBack }: { onBack: () => void }) {
     && ['pending', 'pending_verification'].includes(verificationStatus)
     && hasSubmittedVerification
   const currentFullName = (profile.name.trim() + ' ' + profile.lastName.trim()).trim()
-  // FIX: Compare normalized phones - was raw vs normalized, hasChanges always true
   const hasChanges = currentFullName !== originalFullName || normalizeSAPhone(profile.phone) !== normalizeSAPhone(originalPhone) || profile.city.trim() !== originalCity
 
   return (
@@ -309,12 +306,12 @@ export default function PassengerProfile({ onBack }: { onBack: () => void }) {
           <div role="status" style={{ fontWeight: 800, color: isVerified ? '#15803d' : isPendingApproval ? '#b45309' : '#dc2626' }}>
             {isVerified ? '✅ Verified Passenger' : isPendingApproval ? '⏳ Pending Approval' : '❌ Not Verified'}
           </div>
-          {!isVerified && (
+          {!isVerified && !isPendingApproval && (
             <button type="button" onClick={() => { setVerificationFormOpen(true); setVerificationMessage('') }} style={{ width: '100%', marginTop: 10, padding: 13, borderRadius: 12, border: 'none', background: BLUE, color: 'white', fontWeight: 800, fontSize: 14, cursor: 'pointer' }}>
               Get Verified - Upload Selfie + ID
             </button>
           )}
-          {verificationFormOpen && !isVerified && (
+          {verificationFormOpen && !isVerified && !isPendingApproval && (
             <form onSubmit={submitVerification} style={{ display: 'grid', gap: 10, marginTop: 12 }}>
               <label style={{ display: 'grid', gap: 6, fontSize: 13, fontWeight: 700 }}>
                 SA ID Number
@@ -339,7 +336,7 @@ export default function PassengerProfile({ onBack }: { onBack: () => void }) {
               <button type="button" disabled={verificationUploading} onClick={() => idPhotoInputRef.current?.click()} style={{ minHeight: 44, padding: 12, borderRadius: 10, border: `1px solid ${BLUE}`, background: '#fff', color: BLUE, fontWeight: 800 }}>
                 {verificationIdPhoto ? `✅ ID photo selected: ${verificationIdPhoto.name}` : '🪪 Take ID Card Photo'}
               </button>
-              <button type="submit" disabled={verificationUploading} style={{ minHeight: 46, padding: 12, borderRadius: 10, border: 'none', background: verificationUploading ? '#98A2B3' : '#16a34a', color: '#fff', fontWeight: 800 }}>
+              <button type="submit" disabled={verificationUploading} style={{ minHeight: 46, padding: 12, borderRadius: 10, border: 'none', background: verificationUploading ? '#98A2B3' : BLUE, color: '#fff', fontWeight: 800 }}>
                 {verificationUploading ? 'Submitting…' : 'Submit for Verification'}
               </button>
               {verificationMessage && <p role="status" style={{ margin: 0, color: verificationMessage.startsWith('Submission failed') ? '#B42318' : '#067647', fontSize: 13 }}>{verificationMessage}</p>}

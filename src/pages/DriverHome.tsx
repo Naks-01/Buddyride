@@ -16,11 +16,12 @@ import { useGlobalTheme } from '../hooks/useGlobalTheme'
 import { REQUIRED_DOCS, normalizeDocType } from '../lib/driverDocuments'
 import compressImageFile from '../lib/compressImageFile'
 import { startIncomingLoop } from '../lib/sounds'
-import { getRemainingRouteMetrics } from '../lib/routePolyline'
+import { getRemainingRouteMetrics, parseRouteCoordinates } from '../lib/routePolyline'
 import { useTripFlow } from '../hooks/useTripFlow'
 
 const EXPIRE = 25
 const BLUE = '#0066FF'
+const BLUE_DARK = '#0052CC'
 const CATEGORIES = [
   { id: 'buddy_lite', name: 'Buddy Lite', seats: '2 seats', desc: 'Small car • Cheapest • Base 20 / R6 per km' },
   { id: 'buddy_plus', name: 'Buddy Plus', seats: '4 seats', desc: 'Standard • Most rides • Base 25 / R8 per km' },
@@ -75,13 +76,14 @@ async function getCachedRoute(from: [number, number], to: [number, number]) {
   if (driverRouteCache.size > 100) driverRouteCache.delete(driverRouteCache.keys().next().value as string)
   return data
 }
+// FIXED: Decode encoded polyline + validate coords - was returning empty/invalid Feature before
 function toDriverRouteFeature(r: any) {
   if (!r) return undefined
-  const coords = r.geometry?.coordinates || r.coordinates || (Array.isArray(r) ? r : null)
+  const coords = parseRouteCoordinates(r)
   if (!coords || coords.length < 2) return undefined
   const distanceKm = r.distanceKm ?? (typeof r.distance === 'number' ? r.distance / 1000 : undefined)
   const durationMin = r.durationMin ?? (typeof r.duration === 'number' ? r.duration / 60 : undefined)
-  return { type: 'Feature', geometry: { type: 'LineString', coordinates: coords }, distanceKm, durationMin, distance: r.distance ?? (distanceKm ? distanceKm * 1000 : undefined), duration: r.duration ?? (durationMin ? durationMin * 60 : undefined), steps: r.steps || [] }
+  return { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: coords }, distanceKm, durationMin, distance: r.distance ?? (distanceKm ? distanceKm * 1000 : undefined), duration: r.duration ?? (durationMin ? durationMin * 60 : undefined), steps: r.steps || [] }
 }
 function makeStraightRoute(from: [number, number], to: [number, number]) {
   const distanceKm = getDistanceKm(from[1], from[0], to[1], to[0])
@@ -170,7 +172,8 @@ export function DriverHome({ profile }: { profile: Profile }) {
   const location = gpsLoc && gpsLoc[0] !== 0 && gpsLoc[1] !== 0 ? gpsLoc : lastLoc.current
   const locationRef = useRef<[number, number] | null>(null)
   useEffect(() => { locationRef.current = location }, [location?.[0], location?.[1]])
-  const driverApproved = profile.role === 'driver' && profile.is_verified === true && profile.verification_status === 'approved' && profile.is_banned !== true
+  // FIXED: Must match App.tsx - approved OR verified OR active OR identity_complete OR verified_driver
+  const driverApproved = profile.role === 'driver' && profile.is_verified === true && ['approved','verified','active','identity_complete','verified_driver'].includes(String(profile.verification_status || '').toLowerCase()) && profile.is_banned !== true
   const hasGpsFix = Boolean(location && Number.isFinite(location[0]) && Number.isFinite(location[1]) && location[0] !== 0 && location[1] !== 0 && (gpsAccuracy === null || gpsAccuracy <= 100))
   const [activeStepIndex, setActiveStepIndex] = useState(0)
   const [voiceOn, setVoiceOn] = useState(true)
@@ -369,7 +372,8 @@ export function DriverHome({ profile }: { profile: Profile }) {
         const failedQuery = [profileResult, vehicleResult, bundlesResult].find(result => result.error)
         if (failedQuery?.error) throw failedQuery.error
         const currentProfile = profileResult.data
-        if (currentProfile.role !== 'driver' || currentProfile.is_verified !== true || currentProfile.verification_status !== 'approved' || currentProfile.is_banned) { notifyError('Your driver account is waiting for admin approval.'); return }
+        // FIXED: Same 5 statuses as App.tsx - was only 'approved' before
+        if (currentProfile.role !== 'driver' || currentProfile.is_verified !== true || !['approved','verified','active','identity_complete','verified_driver'].includes(String(currentProfile.verification_status || '').toLowerCase()) || currentProfile.is_banned) { notifyError('Your driver account is waiting for admin approval.'); return }
         const categoryRaw = vehicleResult.data?.ride_type || currentProfile.ride_type || selectedRideType
         const category = CATEGORIES.find(item => item.id === categoryRaw || item.name.toLowerCase() === String(categoryRaw).toLowerCase())?.id
         const currentCredits = (bundlesResult.data || []).filter(bundle => bundle.category === category).reduce((sum, bundle) => sum + Number(bundle.trips_remaining || 0), 0)
@@ -583,8 +587,8 @@ export function DriverHome({ profile }: { profile: Profile }) {
     <div style={{ height: '100dvh', position: 'relative', overflow: 'hidden', background: THEME_BG }}>
       <input ref={fileRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={handlePhoto} />
       <div style={{ position: 'absolute', top: 56, left: 0, right: 0, bottom: 0 }}>
-        <DriverTomTomMap center={location} driverLocation={location || undefined} accuracy={gpsAccuracy} route={route} followDriver={Boolean(ride)} routeColor="#2563eb" routeDashed={normalizeRideStatus(ride?.status) === 'accepted'} theme={theme} />
-        {ride && <div role="status" style={{ position: 'absolute', top: 12, left: 12, right: 68, zIndex: 4, padding: '12px 14px', borderRadius: 16, background: '#2563eb', color: 'white', boxShadow: '0 4px 16px #0004', display: 'flex', gap: 12, alignItems: 'center' }}>
+        <DriverTomTomMap center={location} driverLocation={location || undefined} accuracy={gpsAccuracy} route={route} followDriver={Boolean(ride)} routeColor={BLUE} routeDashed={normalizeRideStatus(ride?.status) === 'accepted'} theme={theme} />
+        {ride && <div role="status" style={{ position: 'absolute', top: 12, left: 12, right: 68, zIndex: 4, padding: '12px 14px', borderRadius: 16, background: BLUE, color: 'white', boxShadow: '0 4px 16px #0004', display: 'flex', gap: 12, alignItems: 'center' }}>
           <div style={{ width: 42, height: 42, flex: 'none', borderRadius: 12, background: 'rgba(255,255,255,0.2)', display: 'grid', placeItems: 'center', fontSize: 26 }}>{turnArrow}</div>
           <div style={{ minWidth: 0 }}>
             <div style={{ fontWeight: 800, fontSize: 15, lineHeight: 1.25 }}>{distanceLabel ? `${distanceLabel} — ` : ''}{instruction}</div>
@@ -596,7 +600,7 @@ export function DriverHome({ profile }: { profile: Profile }) {
       <header style={{ position: 'relative', zIndex: 300, display: 'flex', gap: 10, padding: 12, background: THEME_BG, borderBottom: `1px solid ${THEME_BORDER}`, alignItems: 'center' }}>
         <button onClick={() => setShowMenu(true)} style={{ width: 44, height: 44, borderRadius: '50%', border: `1px solid ${THEME_BORDER}`, background: isDark ? '#1e293b' : '#fff', display: 'grid', placeItems: 'center', fontSize: 20, fontWeight: 800, color: THEME_TEXT, cursor: 'pointer', flexShrink: 0 }}>☰</button>
         <button onClick={() => go('/driver/bundle')} style={{ flex: 1, borderRadius: 16, padding: '10px 12px', border: `1px solid ${isDark ? '#334155' : '#DBEAFE'}`, background: isDark ? '#1e293b' : '#EFF6FF', cursor: 'pointer', textAlign: 'left' }}>
-          <div style={{ fontSize: 12, fontWeight: 800, color: THEME_TEXT }}>📍 {selectedZones.length ? allZones.find(z => z.id === selectedZones[0])?.name || 'Evaton' : 'Evaton, Sebokeng'}</div>
+          <div style={{ fontSize: 12, fontWeight: 800, color: THEME_TEXT }}>📍 {selectedZones.length ? allZones.find(z => z.id === selectedZones[0])?.name || 'Polokwane' : 'Polokwane'}</div>
           <div style={{ fontSize: 11, fontWeight: 700, color: BLUE, marginTop: 2 }}>{bundleCredits ?? 0} trips left • {bundleCount} bundles • {CATEGORIES.find(c => c.id === selectedRideType)?.name || 'Buddy Plus'}</div>
         </button>
         <button onClick={() => setTheme(isDark ? 'light' : 'dark')} style={{ width: 44, height: 44, borderRadius: '50%', border: `1px solid ${THEME_BORDER}`, background: isDark ? '#1e293b' : '#fff', display: 'grid', placeItems: 'center', fontSize: 18, cursor: 'pointer', flexShrink: 0 }}>{isDark ? '☀️' : '🌙'}</button>

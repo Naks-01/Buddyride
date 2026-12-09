@@ -26,9 +26,11 @@ export const DEFAULT_FARE_CONFIG: FareConfig = {
 
 function normalizeCategory(category: string): string {
   const c = String(category || 'buddy_go').toLowerCase().trim().replace(/[\s-]+/g, '_')
-  if (c === 'go' || c === 'buddygo') return 'buddy_go'
-  if (c === 'comfort' || c === 'buddycomfort') return 'buddy_comfort'
-  if (c === 'xl' || c === 'buddyxl' || c === 'buddy_xl') return 'buddy_xl'
+  // FIXED: App uses buddy_lite / buddy_plus / buddy_max, config uses buddy_go / buddy_comfort / buddy_xl
+  // Was: buddy_plus fell back to buddy_go (R8/km instead of R10/km), buddy_max fell back to buddy_go (R8/km instead of R12/km) - Plus/Max undercharged
+  if (['go', 'buddygo', 'buddy_go', 'buddy', 'buddy_lite', 'lite', 'economy', 'buddy_economy'].includes(c)) return 'buddy_go'
+  if (['comfort', 'buddycomfort', 'buddy_comfort', 'buddy_plus', 'plus', 'buddyplus'].includes(c)) return 'buddy_comfort'
+  if (['xl', 'buddyxl', 'buddy_xl', 'buddy_max', 'max', 'buddymax', 'buddy_family', 'family', 'buddy_xl_family'].includes(c)) return 'buddy_xl'
   return c
 }
 
@@ -42,10 +44,8 @@ export function calculateFare(
   const normalized = normalizeCategory(category)
   const rates = config.categories[normalized] || config.categories.buddy_go
 
-  // FIX: Clamp insane inputs - was NaN -> 0, 9999km -> R80k fare shown to passenger
   const safeKm = Number.isFinite(distanceKm) && distanceKm > 0 ? Math.min(distanceKm, 500) : 0
   const safeMin = Number.isFinite(durationMin) && durationMin > 0 ? Math.min(durationMin, 600) : 5
-  // FIX: Surge clamped 1.0 - 2.0 - was no param, any future caller could pass 10x
   const surge = Number.isFinite(opts.surgeMultiplier) ? Math.min(Math.max(opts.surgeMultiplier || 1, 1), 2) : 1
 
   let calcFare = (rates.base + (safeKm * rates.perKm) + (safeMin * rates.perMin)) * surge

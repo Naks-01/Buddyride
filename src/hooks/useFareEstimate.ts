@@ -77,15 +77,21 @@ export function useFareEstimate() {
         body: { pickup: { lng: pCoords[0], lat: pCoords[1] }, dropoff: { lng: dCoords[0], lat: dCoords[1] }, category: normalizedCat },
       })
       if (error) throw new Error(error.message || 'Fare service unavailable')
-      if (!quote?.quote_id || !Number.isFinite(Number(quote.total_fare)) || Number(quote.total_fare) <= 0) throw new Error(quote?.error || 'Could not obtain a verified fare quote.')
+      // FIXED: Accept total_fare OR fare - edge function returns one or the other
+      const totalFare = Number(quote?.total_fare ?? quote?.fare)
+      const distKm = Number(quote?.distance_km ?? quote?.distance ?? 0)
+      const durMin = Number(quote?.duration_min ?? quote?.duration ?? 5)
+      if (!quote?.quote_id || !Number.isFinite(totalFare) || totalFare <= 0) throw new Error(quote?.error || 'Could not obtain a verified fare quote.')
       let roadRoute: Awaited<ReturnType<typeof getTomTomRoute>> | null = null
       try { roadRoute = await getTomTomRoute(pCoords, dCoords) } catch (e) { console.warn('TomTom route unavailable; showing the quote route.', e) }
-      const quoteWithRoute = { ...quote, pickup: pCoords, dropoff: dCoords, category: normalizedCat, routeGeometry: roadRoute?.geometry || quote.geometry, routeDistanceMeters: roadRoute?.distance, routeDurationSeconds: roadRoute?.duration }
+      const routeGeometry = (quote as any)?.routeGeometry || roadRoute?.geometry || (quote as any)?.geometry || (quote as any)?.route_polyline
+      const quoteWithRoute = { ...quote, total_fare: totalFare, fare: totalFare, distance_km: distKm, duration_min: durMin, pickup: pCoords, dropoff: dCoords, category: normalizedCat, routeGeometry, routeDistanceMeters: roadRoute?.distance, routeDurationSeconds: roadRoute?.duration }
       setFareQuote(quoteWithRoute)
-      setRoute(toRouteFeature(roadRoute) || toRouteFeature(quote.geometry) || makeStraightFeature(pCoords, dCoords))
-      setDistance(Number(quote.distance_km))
-      setDuration(Number(quote.duration_min))
-      setPrice(Number(quote.total_fare))
+      // FIXED: Try roadRoute, then quote geometry / polyline, then straight blue line - never undefined
+      setRoute(toRouteFeature(roadRoute) || toRouteFeature(routeGeometry) || makeStraightFeature(pCoords, dCoords))
+      setDistance(distKm)
+      setDuration(durMin)
+      setPrice(totalFare)
       setShowEstimate(true)
       return quoteWithRoute
     } catch (e) {

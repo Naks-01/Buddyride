@@ -2,6 +2,10 @@ import { useEffect, useState } from 'react'
 import { supabase, type Profile } from '../lib/supabase'
 import { createDriverDocumentSignedUrl, REQUIRED_DOCS, normalizeDriverDocType, hasRealDocument as hasRealFile } from '../lib/driverDocuments'
 
+const BLUE = '#0066FF'
+const BLUE_DARK = '#0052CC'
+const BLUE_LIGHT = '#E6F0FF'
+
 const CATEGORIES: Record<string, { label: string, seats: string, icon: string }> = {
   buddy_lite: { label: 'Buddy Lite', seats: '2 seats', icon: '🛺' },
   buddy_plus: { label: 'Buddy Plus', seats: '3 seats', icon: '🚗' },
@@ -42,20 +46,20 @@ function hasRealDocument(doc?: any) {
   return hasRealFile(p)
 }
 function safeStatus(s?: string | null) { return (s || 'PENDING').trim().toLowerCase() }
-// FIX: VERIFIED + APPROVED both = VERIFIED
 function displayStatus(doc?: any, optional = false) {
   if (!doc) return optional ? 'OPTIONAL' : 'MISSING'
   if (!hasRealDocument(doc)) return 'MISSING'
   if (safeStatus(doc.status) === 'expired' || isExpired(doc.expiry_date)) return 'EXPIRED'
   const req = DRIVER_DOCUMENTS.find(r => r.id === fixPdp(doc.document_type || doc.doc_type))
   if (req?.expiryRequired && !doc.expiry_date) return 'EXPIRY MISSING'
+  // FIXED: Check VERIFIED before EXPIRING SOON - was returning EXPIRING SOON first, blocking approval for still-valid docs
+  const status = safeStatus(doc.status).toUpperCase()
+  const vStatus = safeStatus(doc.verification_status).toUpperCase()
+  if (status === 'APPROVED' || status === 'VERIFIED' || vStatus === 'APPROVED' || vStatus === 'VERIFIED') return 'VERIFIED'
   if (doc.expiry_date) {
     const days = Math.ceil((new Date(`${String(doc.expiry_date).slice(0, 10)}T00:00:00`).getTime() - new Date(new Date().toDateString()).getTime()) / 86_400_000)
     if (days < 30) return 'EXPIRING SOON'
   }
-  const status = safeStatus(doc.status).toUpperCase()
-  const vStatus = safeStatus(doc.verification_status).toUpperCase()
-  if (status === 'APPROVED' || status === 'VERIFIED' || vStatus === 'APPROVED' || vStatus === 'VERIFIED') return 'VERIFIED'
   return status === 'REJECTED' || vStatus === 'REJECTED' ? 'REJECTED' : 'PENDING'
 }
 function findDriverRequirementDocument(docs: any[], type: string) {
@@ -163,18 +167,17 @@ export function AdminDocuments({ profile: _profile, onBack, driverId }: { profil
     if (!confirm(`Approve this driver to Go Online? All ${DRIVER_DOCUMENTS.length} docs + Vehicle Details + Service Area + Ride Type must already be VERIFIED. Driver still needs to buy a Bundle to go online.`)) return
     setLoadingId(`approval:${driverIdParam}`); setError('')
     try {
-      // FIX: Try RPC but ALWAYS do direct updates - RPC was not setting profiles.is_verified
       try {
         const { error: rpcError } = await supabase.rpc('admin_set_driver_verification', { p_driver_id: driverIdParam, p_approve: true, p_rejection_reason: null })
         if (rpcError) console.warn('RPC warn:', rpcError.message)
       } catch {}
 
-      // FIX: Direct updates - this is what driver app checks for GO ONLINE
       const now = new Date().toISOString()
       const [p1, p2, p3] = await Promise.all([
         supabase.from('profiles').update({ is_verified: true, verification_status: 'verified', is_approved: true, verified_at: now } as any).eq('id', driverIdParam),
         supabase.from('driver_vehicles').update({ is_approved: true, verification_status: 'verified', approved_at: now } as any).eq('driver_id', driverIdParam),
-        supabase.from('driver_documents').update({ status: 'VERIFIED', verification_status: 'VERIFIED', reviewed_at: now, reviewed_by: _profile.id } as any).eq('driver_id', driverIdParam).neq('status', 'REJECTED'),
+        // FIXED: Only normalize already-approved docs - was mass-approving pending docs
+        supabase.from('driver_documents').update({ status: 'VERIFIED', verification_status: 'VERIFIED', reviewed_at: now, reviewed_by: _profile.id } as any).eq('driver_id', driverIdParam).in('status', ['VERIFIED', 'APPROVED', 'verified', 'approved']),
       ])
       if (p1.error) throw new Error(`Profiles update failed: ${errMsg(p1.error)}`)
       await load()
@@ -231,15 +234,15 @@ export function AdminDocuments({ profile: _profile, onBack, driverId }: { profil
     const year = v?.vehicle_year; const make = v?.make_model || v?.vehicle_make_model; const colour = v?.colour || v?.vehicle_colour; const reg = v?.registration || v?.vehicle_registration
     const zones = v?.service_zones || []; const rideType = v?.ride_type; const cat = categoryForRideType(rideType)
     const complete = Boolean(year && make?.trim() && colour?.trim() && reg?.trim()) && zones.length > 0 && Boolean(rideType)
-    return <div style={{ marginTop: 12, padding: 12, borderRadius: 10, background: complete ? '#14532d' : '#7f1d1d', border: '1px solid #333' }}>
+    return <div style={{ marginTop: 12, padding: 12, borderRadius: 10, background: complete ? '#ECFDF3' : '#FEF3F2', border: `1px solid ${complete ? '#ABEFC6' : '#FECDCA'}` }}>
       <h3 style={{ margin: '0 0 8px', fontSize: 15 }}>🚗 Vehicle Details - {complete ? '✅ COMPLETE' : '❌ INCOMPLETE - DO NOT APPROVE'}</h3>
       <div style={{ fontSize: 13, lineHeight: 1.8 }}>
         <div>Year: <strong>{year || '❌ MISSING'}</strong> • Make/Model: <strong>{make || '❌ MISSING'}</strong></div>
         <div>Colour: <strong>{colour || '❌ MISSING'}</strong> • Registration: <strong style={{ fontSize: 15, letterSpacing: 1 }}>{reg || '❌ MISSING'}</strong></div>
         <div>Service Area: <strong>{zones.length ? zones.map((z: string) => zoneNames[z] || z).join(', ') : '❌ MISSING - driver picked no zone'}</strong></div>
-        <div>Ride Type: {rideType ? <strong style={{ background: '#0066FF', color: 'white', padding: '3px 10px', borderRadius: 999, fontSize: 12 }}>{cat.icon} {cat.label} • {cat.seats} <span style={{ opacity: 0.7, fontWeight: 400 }}>({rideType})</span></strong> : <strong>❌ MISSING</strong>}</div>
+        <div>Ride Type: {rideType ? <strong style={{ background: BLUE, color: 'white', padding: '3px 10px', borderRadius: 999, fontSize: 12 }}>{cat.icon} {cat.label} • {cat.seats} <span style={{ opacity: 0.7, fontWeight: 400 }}>({rideType})</span></strong> : <strong>❌ MISSING</strong>}</div>
       </div>
-      <p style={{ fontSize: 12, color: '#fcd34d', margin: '8px 0 0' }}>⚠️ CHECK: Does Registration match Licence Disk + Vehicle Papers below? Does Colour/Make match Exterior photos? If not, Reject.</p>
+      <p style={{ fontSize: 12, color: '#B54708', margin: '8px 0 0' }}>⚠️ CHECK: Does Registration match Licence Disk + Vehicle Papers below? Does Colour/Make match Exterior photos? If not, Reject.</p>
     </div>
   }
 
@@ -247,58 +250,58 @@ export function AdminDocuments({ profile: _profile, onBack, driverId }: { profil
     const status = displayStatus(doc); const docUrl = getDocumentUrl(doc)
     const req = DRIVER_DOCUMENTS.find(i => i.id === id); const expired = isExpired(doc?.expiry_date); const expiryMissing = Boolean(req?.expiryRequired && !doc?.expiry_date)
     const canView = status !== 'MISSING' && status !== 'EXPIRY MISSING' && hasRealDocument(doc); const canApprove = Boolean(doc && canView && !expiryMissing && !expired); const isSaving = loadingId === doc?.id
-    const badgeColors: Record<string, any> = { VERIFIED: { color: '#86efac', background: '#14532d' }, MISSING: { color: '#fde68a', background: '#713f12' }, PENDING: { color: '#93c5fd', background: '#1e3a8a' }, REJECTED: { color: '#fca5a5', background: '#7f1d1d' }, EXPIRED: { color: '#fca5a5', background: '#7f1d1d' }, 'EXPIRING SOON': { color: '#fcd34d', background: '#78350f' }, 'EXPIRY MISSING': { color: '#fca5a5', background: '#7f1d1d' } }
+    const badgeColors: Record<string, any> = { VERIFIED: { color: '#067647', background: '#ECFDF3' }, MISSING: { color: '#B54708', background: '#FFFAEB' }, PENDING: { color: BLUE_DARK, background: BLUE_LIGHT }, REJECTED: { color: '#B42318', background: '#FEF3F2' }, EXPIRED: { color: '#B42318', background: '#FEF3F2' }, 'EXPIRING SOON': { color: '#B54708', background: '#FFFAEB' }, 'EXPIRY MISSING': { color: '#B42318', background: '#FEF3F2' } }
     const badge = badgeColors[status] || badgeColors.PENDING
-    return <div key={id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', padding: '10px 0', borderTop: '1px solid #333' }}>
+    return <div key={id} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', padding: '10px 0', borderTop: '1px solid #EDF0F3' }}>
       <div style={{ minWidth: 0 }}>
-        <strong>{label}</strong>{!required && <span style={{ fontSize: '11px', color: '#9ca3af' }}> (Optional)</span>}
-        <span style={{ display: 'inline-block', marginTop: '4px', padding: '3px 8px', borderRadius: '999px', fontSize: '11px', fontWeight: 700, color: badge.color, background: badge.background }}>{status}</span>
-        <div style={{ fontSize: '12px', color: '#d1d5db', marginTop: 4 }}>{req?.expiryRequired ? `Expires: ${doc?.expiry_date || '—'}` : 'No expiry - no date needed'}</div>
-        {expiryMissing && <div style={{ fontSize: '12px', color: '#fca5a5', fontWeight: 700 }}>EXPIRY DATE MISSING - Reject</div>}
-        {expired && <div style={{ fontSize: '12px', color: '#fca5a5', fontWeight: 700 }}>EXPIRED</div>}
-        {doc?.rejection_reason && <div style={{ fontSize: '12px', color: '#ff6b6b' }}>Reason: {doc.rejection_reason}</div>}
+        <strong>{label}</strong>{!required && <span style={{ fontSize: '11px', color: '#667085' }}> (Optional)</span>}
+        <span style={{ display: 'inline-block', marginTop: '4px', marginLeft: 8, padding: '3px 8px', borderRadius: '999px', fontSize: '11px', fontWeight: 700, color: badge.color, background: badge.background }}>{status}</span>
+        <div style={{ fontSize: '12px', color: '#667085', marginTop: 4 }}>{req?.expiryRequired ? `Expires: ${doc?.expiry_date || '—'}` : 'No expiry - no date needed'}</div>
+        {expiryMissing && <div style={{ fontSize: '12px', color: '#B42318', fontWeight: 700 }}>EXPIRY DATE MISSING - Reject</div>}
+        {expired && <div style={{ fontSize: '12px', color: '#B42318', fontWeight: 700 }}>EXPIRED</div>}
+        {doc?.rejection_reason && <div style={{ fontSize: '12px', color: '#B42318' }}>Reason: {doc.rejection_reason}</div>}
       </div>
       <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: '6px' }}>
-        <button disabled={!canView} onClick={() => void viewDriverDocument(docUrl)} style={{ background: canView ? '#333' : '#4b5563', color: 'white', padding: '7px 9px', borderRadius: '6px', border: 'none', cursor: canView ? 'pointer' : 'not-allowed', opacity: canView ? 1 : 0.5 }}>Preview</button>
-        <button disabled={!canApprove || isSaving} onClick={() => doc && void updateDocumentStatus(doc, 'approved')} style={{ background: isSaving ? '#4b5563' : '#00a86b', color: 'white', padding: '7px 9px', borderRadius: '6px', border: 'none', cursor: isSaving ? 'wait' : 'pointer' }}>{isSaving ? 'Saving...' : 'Approve'}</button>
-        <button disabled={!doc || isSaving} onClick={() => doc && setRejectModal({ id: doc.id, kind: 'driver-document' })} style={{ background: '#c62828', color: 'white', padding: '7px 9px', borderRadius: '6px', border: 'none', cursor: isSaving ? 'wait' : 'pointer' }}>Reject</button>
+        <button disabled={!canView} onClick={() => void viewDriverDocument(docUrl)} style={{ background: canView ? '#F2F4F7' : '#EDF0F3', color: '#344054', padding: '7px 9px', borderRadius: '6px', border: '1px solid #EDF0F3', cursor: canView ? 'pointer' : 'not-allowed', opacity: canView ? 1 : 0.5 }}>Preview</button>
+        <button disabled={!canApprove || isSaving} onClick={() => doc && void updateDocumentStatus(doc, 'approved')} style={{ background: isSaving ? '#98A2B3' : BLUE, color: 'white', padding: '7px 9px', borderRadius: '6px', border: 'none', cursor: isSaving ? 'wait' : 'pointer' }}>{isSaving ? 'Saving...' : 'Approve'}</button>
+        <button disabled={!doc || isSaving} onClick={() => doc && setRejectModal({ id: doc.id, kind: 'driver-document' })} style={{ background: '#DC2626', color: 'white', padding: '7px 9px', borderRadius: '6px', border: 'none', cursor: isSaving ? 'wait' : 'pointer' }}>Reject</button>
       </div>
     </div>
   }
 
   function renderPassengerSafetyCard(p: any, allowReview: boolean) {
     const isSaving = loadingId === `passenger-safety:${p.id}`
-    return <section key={p.id} style={{ border: '1px solid #333', padding: 14, borderRadius: 12, marginTop: 10, background: '#18181b' }}>
+    return <section key={p.id} style={{ border: '1px solid #EDF0F3', padding: 14, borderRadius: 12, marginTop: 10, background: '#fff' }}>
       <div style={{ fontWeight: 700 }}>{p.full_name || p.email || 'Passenger'}</div>
-      <div style={{ marginTop: 4, fontSize: 13, opacity: 0.8 }}>{p.email || 'No email'}{p.phone ? ` - ${p.phone}` : ''}</div>
-      <div style={{ marginTop: 4, fontSize: 11, opacity: 0.55 }}>{p.id}</div>
+      <div style={{ marginTop: 4, fontSize: 13, color: '#667085' }}>{p.email || 'No email'}{p.phone ? ` - ${p.phone}` : ''}</div>
+      <div style={{ marginTop: 4, fontSize: 11, color: '#98A2B3' }}>{p.id}</div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12, marginTop: 14 }}>
-        <div><strong style={{ display: 'block', marginBottom: 6 }}>Selfie</strong>{p.selfie_preview_url ? <a href={p.selfie_preview_url} target="_blank" rel="noreferrer"><img src={p.selfie_preview_url} alt="Selfie" style={{ width: '100%', maxHeight: 240, objectFit: 'contain', background: '#09090b', borderRadius: 8 }} /></a> : <span style={{ color: 'red' }}>FAIL - No selfie</span>}</div>
-        <div><strong style={{ display: 'block', marginBottom: 6 }}>ID</strong>{p.id_photo_preview_url ? <a href={p.id_photo_preview_url} target="_blank" rel="noreferrer"><img src={p.id_photo_preview_url} alt="ID" style={{ width: '100%', maxHeight: 240, objectFit: 'contain', background: '#09090b', borderRadius: 8 }} /></a> : <span>ID Number: {p.id_number || 'Not provided'}</span>}</div>
+        <div><strong style={{ display: 'block', marginBottom: 6 }}>Selfie</strong>{p.selfie_preview_url ? <a href={p.selfie_preview_url} target="_blank" rel="noreferrer"><img src={p.selfie_preview_url} alt="Selfie" style={{ width: '100%', maxHeight: 240, objectFit: 'contain', background: '#F8F9FA', borderRadius: 8 }} /></a> : <span style={{ color: '#B42318' }}>FAIL - No selfie</span>}</div>
+        <div><strong style={{ display: 'block', marginBottom: 6 }}>ID</strong>{p.id_photo_preview_url ? <a href={p.id_photo_preview_url} target="_blank" rel="noreferrer"><img src={p.id_photo_preview_url} alt="ID" style={{ width: '100%', maxHeight: 240, objectFit: 'contain', background: '#F8F9FA', borderRadius: 8 }} /></a> : <span>ID Number: {p.id_number || 'Not provided'}</span>}</div>
       </div>
       <div style={{ marginTop: 5 }}><strong>Method:</strong> {p.id_verification_method || 'Not recorded'}</div>
       {allowReview && <div style={{ display: 'flex', gap: 8, marginTop: 14 }}>
-        <button disabled={isSaving} onClick={() => void approvePassengerSafety(p.id)} style={{ flex: 1, padding: 11, border: 0, borderRadius: 8, background: isSaving ? '#4b5563' : '#15803d', color: 'white', fontWeight: 700 }}>{isSaving ? 'Saving…' : 'Approve'}</button>
-        <button disabled={isSaving} onClick={() => setRejectModal({ id: p.id, kind: 'passenger-safety' })} style={{ flex: 1, padding: 11, border: 0, borderRadius: 8, background: '#b91c1c', color: 'white', fontWeight: 700 }}>Reject</button>
+        <button disabled={isSaving} onClick={() => void approvePassengerSafety(p.id)} style={{ flex: 1, padding: 11, border: 0, borderRadius: 8, background: isSaving ? '#98A2B3' : BLUE, color: 'white', fontWeight: 700 }}>{isSaving ? 'Saving…' : 'Approve'}</button>
+        <button disabled={isSaving} onClick={() => setRejectModal({ id: p.id, kind: 'passenger-safety' })} style={{ flex: 1, padding: 11, border: 0, borderRadius: 8, background: '#DC2626', color: 'white', fontWeight: 700 }}>Reject</button>
       </div>}
     </section>
   }
 
-  return <div style={{ padding: '16px', background: '#0e0e10', minHeight: '100vh', color: 'white' }}>
-    <button onClick={onBack} style={{ background: '#242428', color: 'white', border: '1px solid #333', padding: '8px 12px', borderRadius: '8px', cursor: 'pointer' }}>⬅ Back</button>
+  return <div style={{ padding: '16px', background: '#F8F9FA', minHeight: '100vh', color: '#182230', fontFamily: 'Inter, system-ui' }}>
+    <button onClick={onBack} style={{ background: '#fff', color: '#182230', border: '1px solid #EDF0F3', padding: '8px 12px', borderRadius: '8px', cursor: 'pointer' }}>⬅ Back</button>
     <h2>👑 Admin Docs {driverId ? '- Single Driver' : ''}</h2>
-    <label style={{ display: 'block', margin: '12px 0 8px', color: '#d1d5db', fontSize: 14 }}>Search drivers by name, email, phone, or user ID
-      <input value={search} onChange={e => setSearch(e.target.value)} placeholder="e.g. MR NAKAMPE T" style={{ display: 'block', width: '100%', boxSizing: 'border-box', marginTop: 6, padding: 10, borderRadius: 8, border: '1px solid #444', background: '#242428', color: 'white' }} />
+    <label style={{ display: 'block', margin: '12px 0 8px', color: '#344054', fontSize: 14 }}>Search drivers by name, email, phone, or user ID
+      <input value={search} onChange={e => setSearch(e.target.value)} placeholder="e.g. MR NAKAMPE T" style={{ display: 'block', width: '100%', boxSizing: 'border-box', marginTop: 6, padding: 10, borderRadius: 8, border: '1px solid #D0D5DD', background: '#fff', color: '#182230' }} />
     </label>
     <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', margin: '12px 0' }}>
-      <button onClick={() => setTab('driver')} style={{ flex: 1, minWidth: 140, padding: '12px', background: tab === 'driver' ? '#ff7a00' : '#333', color: 'white', borderRadius: '8px', border: 'none', cursor: 'pointer' }}>Drivers Pending ({pendingDrivers.length}; {pendingDriverDocumentCount} documents)</button>
-      <button onClick={() => setTab('passenger-safety')} style={{ flex: 1, minWidth: 140, padding: '12px', background: tab === 'passenger-safety' ? '#ff7a00' : '#333', color: 'white', borderRadius: '8px', border: 'none', cursor: 'pointer' }}>Passenger Safety ({pendingPassengers.length})</button>
-      <button onClick={() => setTab('approved-passengers')} style={{ flex: 1, minWidth: 140, padding: '12px', background: tab === 'approved-passengers' ? '#ff7a00' : '#333', color: 'white', borderRadius: '8px', border: 'none', cursor: 'pointer' }}>Approved Passengers ({approvedPassengers.length})</button>
+      <button onClick={() => setTab('driver')} style={{ flex: 1, minWidth: 140, padding: '12px', background: tab === 'driver' ? BLUE : '#fff', color: tab === 'driver' ? 'white' : '#344054', borderRadius: '8px', border: '1px solid #EDF0F3', cursor: 'pointer', fontWeight: 700 }}>Drivers Pending ({pendingDrivers.length}; {pendingDriverDocumentCount} documents)</button>
+      <button onClick={() => setTab('passenger-safety')} style={{ flex: 1, minWidth: 140, padding: '12px', background: tab === 'passenger-safety' ? BLUE : '#fff', color: tab === 'passenger-safety' ? 'white' : '#344054', borderRadius: '8px', border: '1px solid #EDF0F3', cursor: 'pointer', fontWeight: 700 }}>Passenger Safety ({pendingPassengers.length})</button>
+      <button onClick={() => setTab('approved-passengers')} style={{ flex: 1, minWidth: 140, padding: '12px', background: tab === 'approved-passengers' ? BLUE : '#fff', color: tab === 'approved-passengers' ? 'white' : '#344054', borderRadius: '8px', border: '1px solid #EDF0F3', cursor: 'pointer', fontWeight: 700 }}>Approved Passengers ({approvedPassengers.length})</button>
     </div>
-    {error && <p role="alert" style={{ color: '#ff6b6b' }}>{error}</p>}
-    {loadingDocs && <p style={{ color: '#9ca3af' }}>Loading documents...</p>}
+    {error && <p role="alert" style={{ color: '#B42318' }}>{error}</p>}
+    {loadingDocs && <p style={{ color: '#667085' }}>Loading documents...</p>}
     {tab === 'driver' ? <div>
-      <label style={{ display: 'flex', alignItems: 'center', gap: '8px', margin: '8px 0 12px', color: '#d1d5db', fontSize: '14px' }}><input type="checkbox" checked={showUnapprovedOnly} onChange={e => setShowUnapprovedOnly(e.target.checked)} />Show only drivers who are not yet approved</label>
+      <label style={{ display: 'flex', alignItems: 'center', gap: '8px', margin: '8px 0 12px', color: '#344054', fontSize: '14px' }}><input type="checkbox" checked={showUnapprovedOnly} onChange={e => setShowUnapprovedOnly(e.target.checked)} />Show only drivers who are not yet approved</label>
       {visibleDrivers.map(([driverIdKey, docs]) => {
         const driverProfile = docs[0]?.profiles || driverProfileById.get(driverIdKey)
         const fullName = driverProfile?.full_name || driverProfile?.email || 'Unknown Driver'
@@ -324,36 +327,35 @@ export function AdminDocuments({ profile: _profile, onBack, driverId }: { profil
         const allVerified = verifiedCount === DRIVER_DOCUMENTS.length
         const canApprove = blocking.length === 0 && allVerified && vehicleComplete && zonesComplete && rideComplete
         const progressPercent = Math.round(verifiedCount / DRIVER_DOCUMENTS.length * 100)
-        // FIX: isApproved = OR not AND - matches driver hook
         const isApproved = (driverProfile as any)?.is_verified === true || ['approved', 'verified'].includes(String((driverProfile as any)?.verification_status || '').toLowerCase())
         const vCat = categoryForRideType(v?.ride_type)
-        return <section key={driverIdKey} style={{ border: '1px solid #333', padding: '12px', borderRadius: '12px', marginTop: '10px', background: '#18181b' }}>
-          <div><div style={{ fontWeight: 700 }}>{fullName} {v?.ride_type ? <span style={{ marginLeft: 6, background: '#0066FF', color: 'white', padding: '3px 10px', borderRadius: 999, fontSize: 11, fontWeight: 800 }}>{vCat.icon} {vCat.label} • {vCat.seats}</span> : null}</div>
-            <div style={{ fontSize: 13, opacity: 0.8 }}>{email || 'No email'}{driverProfile?.phone ? ` - ${driverProfile.phone}` : ''}</div>
-            <div style={{ fontSize: 11, opacity: 0.8, marginTop: 5 }}>Documents: {verifiedCount}/{DRIVER_DOCUMENTS.length} verified, {pendingCount} pending, {expiredReqs.length} expired</div></div>
-          <div style={{ height: '10px', background: '#333', borderRadius: '999px', overflow: 'hidden', margin: '8px 0 12px' }}><div style={{ width: `${progressPercent}%`, height: '100%', background: canApprove ? '#22c55e' : '#f59e0b' }} /></div>
-          {missingReq.length > 0 && <div style={{ padding: 10, margin: '8px 0', borderRadius: 8, background: '#7f1d1d', color: '#fecaca', fontWeight: 700 }}>MISSING: {missingReq.map(d => d.label).join(', ')}</div>}
+        return <section key={driverIdKey} style={{ border: '1px solid #EDF0F3', padding: '12px', borderRadius: '12px', marginTop: '10px', background: '#fff' }}>
+          <div><div style={{ fontWeight: 700 }}>{fullName} {v?.ride_type ? <span style={{ marginLeft: 6, background: BLUE, color: 'white', padding: '3px 10px', borderRadius: 999, fontSize: 11, fontWeight: 800 }}>{vCat.icon} {vCat.label} • {vCat.seats}</span> : null}</div>
+            <div style={{ fontSize: 13, color: '#667085' }}>{email || 'No email'}{driverProfile?.phone ? ` - ${driverProfile.phone}` : ''}</div>
+            <div style={{ fontSize: 11, color: '#667085', marginTop: 5 }}>Documents: {verifiedCount}/{DRIVER_DOCUMENTS.length} verified, {pendingCount} pending, {expiredReqs.length} expired</div></div>
+          <div style={{ height: '10px', background: '#EDF0F3', borderRadius: '999px', overflow: 'hidden', margin: '8px 0 12px' }}><div style={{ width: `${progressPercent}%`, height: '100%', background: canApprove ? BLUE : '#F59E0B' }} /></div>
+          {missingReq.length > 0 && <div style={{ padding: 10, margin: '8px 0', borderRadius: 8, background: '#FEF3F2', color: '#B42318', fontWeight: 700 }}>MISSING: {missingReq.map(d => d.label).join(', ')}</div>}
           {renderVehicleCheck(driverIdKey)}
           {(['Driver Identity', 'Vehicle Papers', 'Vehicle Exterior', 'Vehicle Interior', 'Safety'] as const).map(section => (
             <div key={section} style={{ marginTop: 12 }}><h3 style={{ margin: '0 0 4px', fontSize: 15 }}>{section}</h3>{DRIVER_DOCUMENTS.filter(r => r.section === section).map(r => renderDocumentRow(findDriverRequirementDocument(docs, r.id), r.id, r.label, true))}</div>
           ))}
-          <div style={{ borderTop: '1px solid #333', marginTop: '8px', paddingTop: '12px' }}>
-            <button disabled={!canApprove || loadingId === `approval:${driverIdKey}` || isApproved} onClick={() => driverIdKey && void approveToDrive(driverIdKey)} title={!canApprove ? blocking.join(' · ') : undefined} style={{ width: '100%', padding: '14px', borderRadius: '9px', border: 'none', color: 'white', fontWeight: 700, fontSize: '15px', background: canApprove ? '#15803d' : '#4b5563', cursor: canApprove && !isApproved ? 'pointer' : 'not-allowed' }}>{loadingId === `approval:${driverIdKey}` ? 'Approving…' : isApproved ? 'Approved to Drive' : 'Approve to Drive - Go Online'}</button>
-            {!canApprove && <div style={{ fontSize: '12px', color: '#fca5a5', marginTop: '6px' }}>{blocking.join(' · ')}</div>}
+          <div style={{ borderTop: '1px solid #EDF0F3', marginTop: '8px', paddingTop: '12px' }}>
+            <button disabled={!canApprove || loadingId === `approval:${driverIdKey}` || isApproved} onClick={() => driverIdKey && void approveToDrive(driverIdKey)} title={!canApprove ? blocking.join(' · ') : undefined} style={{ width: '100%', padding: '14px', borderRadius: '9px', border: 'none', color: 'white', fontWeight: 700, fontSize: '15px', background: canApprove ? BLUE : '#98A2B3', cursor: canApprove && !isApproved ? 'pointer' : 'not-allowed' }}>{loadingId === `approval:${driverIdKey}` ? 'Approving…' : isApproved ? 'Approved to Drive' : 'Approve to Drive - Go Online'}</button>
+            {!canApprove && <div style={{ fontSize: '12px', color: '#B42318', marginTop: '6px' }}>{blocking.join(' · ')}</div>}
           </div>
         </section>
       })}
-      {visibleDrivers.length === 0 && !loadingDocs && <p style={{ color: '#9ca3af' }}>No drivers are waiting for verification.</p>}
-    </div> : tab === 'passenger-safety' ? <div>{pendingPassengers.map(p => renderPassengerSafetyCard(p, true))}{pendingPassengers.length === 0 && !loadingDocs && <p style={{ color: '#9ca3af' }}>No passengers waiting.</p>}</div> : <div><p style={{ fontSize: 12, color: '#9ca3af' }}>Showing latest 50 approved passengers.</p>{approvedPassengers.map(p => renderPassengerSafetyCard(p, false))}{approvedPassengers.length === 0 && !loadingDocs && <p style={{ color: '#9ca3af' }}>No approved passengers found.</p>}</div>}
-    {rejectModal && <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.8)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
-      <div style={{ background: '#1e1e1e', padding: '20px', borderRadius: '12px', width: '90%', maxWidth: '380px', border: '1px solid #333' }}>
+      {visibleDrivers.length === 0 && !loadingDocs && <p style={{ color: '#667085' }}>No drivers are waiting for verification.</p>}
+    </div> : tab === 'passenger-safety' ? <div>{pendingPassengers.map(p => renderPassengerSafetyCard(p, true))}{pendingPassengers.length === 0 && !loadingDocs && <p style={{ color: '#667085' }}>No passengers waiting.</p>}</div> : <div><p style={{ fontSize: 12, color: '#667085' }}>Showing latest 50 approved passengers.</p>{approvedPassengers.map(p => renderPassengerSafetyCard(p, false))}{approvedPassengers.length === 0 && !loadingDocs && <p style={{ color: '#667085' }}>No approved passengers found.</p>}</div>}
+    {rejectModal && <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000 }}>
+      <div style={{ background: '#fff', padding: '20px', borderRadius: '12px', width: '90%', maxWidth: '380px', border: '1px solid #EDF0F3' }}>
         <h3 style={{ margin: '0 0 8px' }}>Reject Reason</h3>
-        <select value={rejectionCategory} onChange={e => setRejectionCategory(e.target.value)} style={{ display: 'block', width: '100%', padding: 10, borderRadius: 8, background: '#242428', color: 'white', border: '1px solid #444', marginTop: 6 }}><option value="">Choose a reason (optional)</option><option>ID blurry</option><option>Selfie not clear</option><option>ID number mismatch</option><option>Wrong document</option><option>Other</option></select>
-        <textarea value={rejectionReason} onChange={e => { setRejectionReason(e.target.value); setError('') }} autoFocus placeholder="Enter at least 10 characters" rows={3} style={{ display: 'block', width: '100%', padding: '10px', borderRadius: '8px', background: '#242428', color: 'white', border: '1px solid #444', marginTop: '12px', boxSizing: 'border-box' }} />
-        {rejectionReason.trim().length < 10 && <p style={{ fontSize: 12, color: '#fca5a5' }}>Enter at least 10 characters.</p>}
+        <select value={rejectionCategory} onChange={e => setRejectionCategory(e.target.value)} style={{ display: 'block', width: '100%', padding: 10, borderRadius: 8, background: '#fff', color: '#182230', border: '1px solid #D0D5DD', marginTop: 6 }}><option value="">Choose a reason (optional)</option><option>ID blurry</option><option>Selfie not clear</option><option>ID number mismatch</option><option>Wrong document</option><option>Other</option></select>
+        <textarea value={rejectionReason} onChange={e => { setRejectionReason(e.target.value); setError('') }} autoFocus placeholder="Enter at least 10 characters" rows={3} style={{ display: 'block', width: '100%', padding: '10px', borderRadius: '8px', background: '#fff', color: '#182230', border: '1px solid #D0D5DD', marginTop: '12px', boxSizing: 'border-box' }} />
+        {rejectionReason.trim().length < 10 && <p style={{ fontSize: 12, color: '#B42318' }}>Enter at least 10 characters.</p>}
         <div style={{ display: 'flex', gap: '8px', marginTop: '12px' }}>
-          <button onClick={() => { setRejectModal(null); setRejectionReason(''); setRejectionCategory(''); setError('') }} style={{ flex: 1, background: '#333', color: 'white', padding: '10px', borderRadius: '8px', border: 'none', cursor: 'pointer' }}>Cancel</button>
-          <button disabled={rejectionReason.trim().length < 10} onClick={() => void doReject()} style={{ flex: 1, background: '#ff3b30', color: 'white', padding: '10px', borderRadius: '8px', border: 'none', opacity: rejectionReason.trim().length < 10 ? 0.5 : 1, cursor: 'pointer' }}>Confirm Reject</button>
+          <button onClick={() => { setRejectModal(null); setRejectionReason(''); setRejectionCategory(''); setError('') }} style={{ flex: 1, background: '#F2F4F7', color: '#344054', padding: '10px', borderRadius: '8px', border: '1px solid #EDF0F3', cursor: 'pointer' }}>Cancel</button>
+          <button disabled={rejectionReason.trim().length < 10} onClick={() => void doReject()} style={{ flex: 1, background: '#DC2626', color: 'white', padding: '10px', borderRadius: '8px', border: 'none', opacity: rejectionReason.trim().length < 10 ? 0.5 : 1, cursor: 'pointer' }}>Confirm Reject</button>
         </div>
       </div>
     </div>}

@@ -48,7 +48,9 @@ export function DriverDashboardGuard({ profile, onRequireOnboarding, children }:
         supabase.from('driver_documents').select('doc_type,document_type,status,rejection_reason,created_at,file_url,document_url,storage_path,file_path,expiry_date').eq('driver_id', ownerId).order('created_at', { ascending: false }),
         supabase.from('driver_vehicles').select('*').eq('driver_id', ownerId).maybeSingle(),
         supabase.from('service_zones').select('id,name'),
-        supabase.from('driver_bundles').select('trips_remaining').eq('driver_id', ownerId).eq('status', 'active').gt('trips_remaining', 0).gt('expires_at', new Date().toISOString()),
+        supabase.from('driver_bundles').select('trips_remaining').eq('driver_id', ownerId).eq('status', 'active').gt('trips_remaining', 0)
+          // FIXED: Include NULL expiry - was .gt('expires_at', now) only, zeroed no-expiry bundles
+          .or(`expires_at.gt.${new Date().toISOString()},expires_at.is.null`),
       ])
       if (documentsRes.error) { setError(`Could not check your driver documents: ${documentsRes.error.message}`); return }
       if (zonesRes.data) setZoneNames(Object.fromEntries((zonesRes.data as any).map((z: any) => [z.id, z.name])))
@@ -67,7 +69,8 @@ export function DriverDashboardGuard({ profile, onRequireOnboarding, children }:
       const rejected = requiredDocuments.filter((d): d is DocRow => Boolean(d && statusOf(d) === 'REJECTED'))
       const pending = requiredDocuments.filter((d): d is DocRow => Boolean(d && ['PENDING', 'PENDING_VERIFICATION'].includes(statusOf(d))))
       const approvedList = requiredDocuments.filter((d, index): d is DocRow => {
-        if (!d || statusOf(d) !== 'APPROVED') return false
+        // FIXED: Count VERIFIED too - admin sets VERIFIED, was only counting APPROVED so showed 0/15
+        if (!d || !['APPROVED', 'VERIFIED'].includes(statusOf(d))) return false
         if (!hasRealDocument(d.file_url || d.document_url || d.storage_path || d.file_path)) return false
         if (REQUIRED_DOCS[index].expiryRequired) {
           if (!d.expiry_date) return false
@@ -81,28 +84,18 @@ export function DriverDashboardGuard({ profile, onRequireOnboarding, children }:
       const vStatus = String(profileData.verification_status || '').toLowerCase()
       const profileApproved = profileData.is_verified === true && ['approved', 'verified'].includes(vStatus)
 
-      // FIX - YOUR RULE: After Identity, user MUST get inside App.
-      // Identity = Selfie + SA ID + Drivers License + ID Numbers (4/4) = Enter App
-      // Vehicle + Zones + Ride Type + remaining 11 docs = finish INSIDE. Only Go Online is blocked in DriverHome.
       const localFlag = typeof window !== 'undefined' && localStorage.getItem('br_identity_complete') === '1'
       const identityKeys = ['profile_photo', 'selfie', 'sa_id', 'drivers_license']
       const identityCount = identityKeys.filter(k => latest.has(normalizeKey(k)) && hasRealDocument((latest.get(normalizeKey(k)) as any)?.file_url || (latest.get(normalizeKey(k)) as any)?.document_url || (latest.get(normalizeKey(k)) as any)?.storage_path || (latest.get(normalizeKey(k)) as any)?.file_path)).length
       const hasIdentityDocs = identityCount >= 4
 
-      // 1. Fully approved -> inside
       if (profileApproved) { setAccess('approved'); return }
-      // 2. Identity complete in DB -> inside (THE FIX - was pending)
       if (vStatus === 'identity_complete') { setAccess('approved'); return }
-      // 3. Local flag from Enter App -> inside, even if DB still says pending_verification
       if (localFlag) { setAccess('approved'); return }
-      // 4. Has 4 identity docs uploaded -> inside, even if status is pending_verification
       if (hasIdentityDocs && ['pending', 'pending_verification', 'submitted', 'under_review', 'in_review'].includes(vStatus)) { setAccess('approved'); return }
-      // 5. Rejected docs -> still show pending screen to fix (but App.tsx already lets identity users in, this is for non-identity users)
       if (rejected.length > 0) { setAccess('pending'); return }
       if (['pending', 'pending_verification', 'submitted', 'under_review', 'in_review'].includes(vStatus)) { setAccess('pending'); return }
       if (docs.length === 0 || !vStatus || vStatus === 'not_started') { if (!onboardingSentRef.current) { onboardingSentRef.current = true; onRequireOnboarding() } return }
-      // FIX: Don't bounce back to onboarding if docs are missing - user should finish INSIDE DriverHome
-      // Old code: if (pending.length===0 && approved < total) -> onboarding. Removed.
       setAccess('pending')
     } finally {
       checkingRef.current = false; setChecking(false)

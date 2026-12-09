@@ -18,7 +18,7 @@ type PassengerSafetyModalProps = {
   onClose: () => void
 }
 
-// FIX: Real SA ID validation - Luhn + date + citizenship digit. Was only trim() check, so "123" passed.
+// FIXED: Full date check - was only mm 1-12 / dd 1-31, so 32 Feb + future dates passed
 export function isValidSAId(id: string): boolean {
   const clean = id.trim().replace(/\s/g, '')
   if (!/^\d{13}$/.test(clean)) return false
@@ -26,7 +26,11 @@ export function isValidSAId(id: string): boolean {
   const mm = Number(clean.slice(2, 4))
   const dd = Number(clean.slice(4, 6))
   if (mm < 1 || mm > 12 || dd < 1 || dd > 31) return false
-  // Luhn checksum
+  const currentYear = new Date().getFullYear()
+  const year = yy <= currentYear % 100 ? 2000 + yy : 1900 + yy
+  const birthDate = new Date(year, mm - 1, dd)
+  if (birthDate.getFullYear() !== year || birthDate.getMonth() !== mm - 1 || birthDate.getDate() !== dd || birthDate > new Date()) return false
+  // Luhn checksum - double indices 1,3,5,7,9,11
   let sum = 0
   for (let i = 0; i < 13; i++) {
     let d = Number(clean[i])
@@ -40,8 +44,8 @@ export function isValidIdNumber(id: string): boolean {
   const clean = id.trim().replace(/\s/g, '')
   if (!clean) return false
   if (/^\d{13}$/.test(clean)) return isValidSAId(clean)
-  // Passport: 6-12 alphanumeric
-  return /^[A-Za-z0-9]{6,12}$/.test(clean)
+  // FIXED: Passport 6-15 chars - was 6-12, rejected 13-char passports
+  return /^[A-Za-z0-9]{6,15}$/.test(clean)
 }
 
 export function PassengerSafetyModal({
@@ -67,7 +71,6 @@ export function PassengerSafetyModal({
   const BLUE = '#0066FF'
 
   const hasSelfie = !!avatarUrl
-  // FIX: ID number must be VALID, not just non-empty. "123" no longer passes.
   const idValid = isValidIdNumber(idNumber)
   const hasIdNumber = !!idNumber.trim() && idValid
   const hasIdDoc = !!idDocumentUrl
@@ -110,7 +113,7 @@ export function PassengerSafetyModal({
           SA ID Number / Passport Number
           <input value={idNumber} onChange={event => onIdNumberChange(event.target.value.replace(/[^A-Za-z0-9]/g, '').slice(0, 32))} autoComplete="off" maxLength={32} placeholder="13-digit SA ID or passport number" inputMode="text" style={{ width: '100%', height: 44, minHeight: 44, marginTop: 0, padding: '10px 12px', borderRadius: 10, border: `1px solid ${idNumber.trim() ? (hasIdNumber ? '#15803d' : '#dc2626') : border}`, background: bg2, color: text, boxSizing: 'border-box' }} />
         </label>
-        {idNumber.trim() && !hasIdNumber && <p role="alert" style={{ margin: 0, color: '#dc2626', fontSize: 12 }}>Invalid SA ID - must be 13 digits with valid date + checksum, or 6-12 char passport.</p>}
+        {idNumber.trim() && !hasIdNumber && <p role="alert" style={{ margin: 0, color: '#dc2626', fontSize: 12 }}>Invalid SA ID - must be 13 digits with valid date + checksum, or 6-15 char passport.</p>}
         <p style={{ margin: 0, color: muted, fontSize: 13 }}>Must be valid 13-digit SA ID or passport. Admin will check it.</p>
       </section>
 
@@ -130,7 +133,7 @@ export function PassengerSafetyModal({
         </p>
       )}
       {error && <p role="alert" style={{ margin: '0 0 12px', color: '#dc2626', fontSize: 13 }}>{error}</p>}
-      <button type="submit" disabled={!canSubmit} style={{ width: '100%', minHeight: 50, padding: 12, borderRadius: 12, border: 0, background: !canSubmit ? '#9ca3af' : loading || uploading ? '#555' : '#16a34a', color: '#fff', fontWeight: 800, opacity: !canSubmit ? 0.7 : 1, cursor: !canSubmit ? 'not-allowed' : 'pointer' }}>
+      <button type="submit" disabled={!canSubmit} style={{ width: '100%', minHeight: 50, padding: 12, borderRadius: 12, border: 0, background: !canSubmit ? '#9ca3af' : loading || uploading ? '#555' : BLUE, color: '#fff', fontWeight: 800, opacity: !canSubmit ? 0.7 : 1, cursor: !canSubmit ? 'not-allowed' : 'pointer' }}>
         {loading ? 'Submitting…' : !canSubmit ? `Complete All 3 First (${missing.join(', ')})` : 'Submit for Admin Approval'}
       </button>
       <p style={{ margin: '10px 0 0', color: muted, fontSize: 11, textAlign: 'center' }}>Admin (buddyride@outlook.com) must approve with correct documents. No auto-approval.</p>

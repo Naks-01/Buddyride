@@ -61,13 +61,18 @@ export function useVehicleCheck(driverId: string) {
       const rawZones = v.service_zones ?? p.service_zones ?? null
       const zonesArray: string[] = Array.isArray(rawZones) ? rawZones
         : typeof rawZones === 'string' && rawZones.length ? [rawZones] : []
-      const makeModelRaw = v.make_model || v.vehicle_make_model || p.vehicle_make_model || p.make_model || ''
-      const [makeFromModel, ...modelRest] = String(makeModelRaw).split(' ').filter(Boolean)
+      const makeModelRaw = String(v.make_model || v.vehicle_make_model || p.vehicle_make_model || p.make_model || '').trim()
+      const makeParts = makeModelRaw.split(' ').filter(Boolean)
+      // FIXED: Single-word make_model ("Polo") was split to make="Polo", model=null -> falsely blocked driver as "missing model"
+      // FIXED: "Land Rover Defender" was split to make="Land", model="Rover Defender" - wrong make
+      // Now: if no separate make/model columns, use full string as model, first word as make only when 2+ words
+      const makeFromModel = makeParts.length >= 2 ? makeParts[0] : null
+      const modelFromModel = makeParts.length >= 2 ? makeParts.slice(1).join(' ') : (makeParts.length === 1 ? makeParts[0] : null)
       const merged: VehicleInfo = {
         service_zones: zonesArray.length ? zonesArray : null,
         ride_type: v.ride_type || p.ride_type || null,
-        vehicle_make: v.vehicle_make || p.vehicle_make || makeFromModel || null,
-        vehicle_model: v.vehicle_model || p.vehicle_model || modelRest.join(' ') || null,
+        vehicle_make: v.vehicle_make || p.vehicle_make || makeFromModel || modelFromModel || null,
+        vehicle_model: v.vehicle_model || p.vehicle_model || modelFromModel || null,
         vehicle_year: v.vehicle_year || v.year || p.vehicle_year || p.year || null,
         vehicle_color: v.vehicle_color || v.vehicle_colour || v.colour || v.color || p.vehicle_color || p.vehicle_colour || p.colour || p.color || null,
         vehicle_registration: v.vehicle_registration || v.registration || p.vehicle_registration || p.registration || null,

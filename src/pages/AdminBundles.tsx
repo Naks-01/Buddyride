@@ -10,6 +10,9 @@ type Bundle = {
   is_active: boolean
 }
 
+const BLUE = '#0066FF'
+const BLUE_LIGHT = '#E6F0FF'
+
 const LABELS: Record<Bundle['category'], string> = {
   buddy_lite: 'Buddy Lite (2 seats)',
   buddy_plus: 'Buddy (4 seats) - POPULAR',
@@ -41,6 +44,8 @@ export default function AdminBundles() {
         valid_days: Number(row.valid_days),
         is_active: Boolean(row.is_active),
       }))
+      // FIXED: Filter invalid rows - was showing "0 trips • 0 days • R0" for null rows
+      .filter(b => Number.isFinite(b.id) && b.trips > 0 && b.price > 0 && b.valid_days > 0)
       setBundles(loaded)
     }
     setLoading(false)
@@ -48,31 +53,32 @@ export default function AdminBundles() {
 
   useEffect(() => { void load() }, [])
 
-  if (loading) return <div className="p-4">Loading bundles...</div>
+  if (loading) return <div style={{ padding: 16, background: '#F8F9FA', minHeight: '100dvh', color: '#667085' }}>Loading bundles...</div>
 
   return (
-    <div className="p-4 bg-zinc-950 text-white min-h-screen">
-      <h1 className="text-2xl font-black mb-2">Locked Bundle Catalog</h1>
-      <p className="text-gray-400 text-sm mb-4">The 30-day prices and trip tiers are locked and cannot be edited in this app.</p>
-      {error && <div role="alert" className="bg-red-900/50 text-red-200 p-3 rounded-xl mb-4 text-sm">{error}</div>}
-      {message && <div role="status" className="bg-green-900/50 text-green-200 p-3 rounded-xl mb-4 text-sm">{message}</div>}
+    <div style={{ padding: 16, background: '#F8F9FA', color: '#182230', minHeight: '100dvh', fontFamily: 'Inter, system-ui' }}>
+      <h1 style={{ fontSize: 24, fontWeight: 900, margin: '0 0 8px' }}>Locked Bundle Catalog</h1>
+      <p style={{ color: '#667085', fontSize: 14, margin: '0 0 16px' }}>The 30-day prices and trip tiers are locked and cannot be edited in this app.</p>
+      {error && <div role="alert" style={{ background: '#FEF3F2', color: '#B42318', padding: 12, borderRadius: 12, marginBottom: 16, fontSize: 14 }}>{error}</div>}
+      {message && <div role="status" style={{ background: '#ECFDF3', color: '#067647', padding: 12, borderRadius: 12, marginBottom: 16, fontSize: 14 }}>{message}</div>}
 
-      <div className="grid gap-3">
+      <div style={{ display: 'grid', gap: 12 }}>
         {bundles.map(bundle => (
-          <div key={bundle.id} className="bg-zinc-900 p-3 rounded-xl flex items-center justify-between gap-3 flex-wrap">
+          <div key={bundle.id} style={{ background: '#fff', padding: 14, borderRadius: 14, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', border: '1px solid #EDF0F3' }}>
             <div>
-              <div className="font-bold">{LABELS[bundle.category]}</div>
-              <div className="text-xs text-gray-500">{bundle.trips} trips • {bundle.valid_days} days • R{bundle.price}</div>
+              {/* FIXED: Fallback for unknown category - was blank */}
+              <div style={{ fontWeight: 800 }}>{LABELS[bundle.category] || bundle.category}</div>
+              <div style={{ fontSize: 12, color: '#667085' }}>{bundle.trips} trips • {bundle.valid_days} days • R{bundle.price}</div>
             </div>
-            <span className={bundle.is_active ? 'px-3 py-1 rounded-full text-xs bg-green-600' : 'px-3 py-1 rounded-full text-xs bg-red-600'}>
+            <span style={{ padding: '6px 12px', borderRadius: 99, fontSize: 12, fontWeight: 800, background: bundle.is_active ? BLUE_LIGHT : '#FEF3F2', color: bundle.is_active ? BLUE : '#B42318' }}>
               {bundle.is_active ? 'Locked Active' : 'Locked Off'}
             </span>
           </div>
         ))}
       </div>
 
-      {bundles.length === 0 && !error && <p className="text-gray-500 text-sm mt-4">No bundles found. Check `bundle_prices` table.</p>}
-      <div className="mt-6 text-xs text-gray-500">Catalog updates require a new Supabase migration and are blocked by database trigger.</div>
+      {bundles.length === 0 && !error && <p style={{ color: '#667085', fontSize: 14, marginTop: 16 }}>No bundles found. Check `bundle_prices` table.</p>}
+      <div style={{ marginTop: 24, fontSize: 12, color: '#98A2B3' }}>Catalog updates require a new Supabase migration and are blocked by database trigger.</div>
     </div>
   )
 }

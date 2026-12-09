@@ -131,7 +131,6 @@ export function DriverDocuments({ driverId, onBack }: { driverId: string, onBack
     const [docsRes, profileRes, zonesRes, faresRes, vehicleRes] = await Promise.all([
       supabase.from('driver_documents').select('id,doc_type,document_type,status,file_url,document_url,file_path,storage_path,expiry_date,created_at').eq('driver_id', effectiveId).order('created_at', { ascending: false }),
       supabase.from('profiles').select('avatar_url,id_number,licence_number,driver_licence_number,vehicle_year,vehicle_make_model,vehicle_colour,vehicle_registration,service_zones,ride_type').eq('id', effectiveId).single(),
-      // FIX: Column is is_active, not active - was .eq('active', true) = 0 zones
       supabase.from('service_zones').select('id,name').eq('is_active', true).order('name'),
       supabase.from('fare_rules').select('category').eq('active', true).order('category'),
       supabase.from('driver_vehicles').select('*').eq('driver_id', effectiveId).maybeSingle(),
@@ -208,7 +207,6 @@ export function DriverDocuments({ driverId, onBack }: { driverId: string, onBack
       await saveIdNumbers(driverIdNumber, licenceNumber)
       const path = `${ownerId}/${meta.folder}/${cKey}_${safeUUID()}.${isImage ? 'jpg' : (extFromName === 'pdf' ? 'pdf' : 'jpg')}`
       uploadedPath = path
-      // FIX: upsert false - was upsert true, overwrote previous doc with same path pattern
       const { error: upErr } = await supabase.storage.from(meta.bucket).upload(path, blob, { contentType: outputType, upsert: false })
       if (upErr) throw upErr
       const storageRef = `${meta.bucket}:${path}`
@@ -328,7 +326,10 @@ export function DriverDocuments({ driverId, onBack }: { driverId: string, onBack
         </div>
         <div style={{ display: 'grid', gap: 12, marginTop: 16 }}>
           {DOC_TYPES.map(t => {
-            const status = getStatus(t.key); const isApproved = String(status).toLowerCase() === 'approved'; const isExpiring = EXPIRING_DOCS.has(canonicalKey(t.key)); const doc = getDoc(t.key); const uploaded = Boolean(doc?.file_url || doc?.document_url); const preview = previewUrls[canonicalKey(t.key)]; const expiryMissing = isExpiring && uploaded && !doc?.expiry_date && !getExpiryForType(expiryDates, t.key); const isoVal = getExpiryForType(expiryDates, t.key) || ''; const displayVal = expiryDisplay[canonicalKey(t.key)] ?? expiryDisplay[t.key] ?? formatISOToDDMMYYYY(isoVal)
+            const status = getStatus(t.key)
+            // FIXED: Admin sets VERIFIED - was only checking APPROVED, so verified docs looked un-verified
+            const isApproved = ['approved', 'verified'].includes(String(status).toLowerCase())
+            const isExpiring = EXPIRING_DOCS.has(canonicalKey(t.key)); const doc = getDoc(t.key); const uploaded = Boolean(doc?.file_url || doc?.document_url); const preview = previewUrls[canonicalKey(t.key)]; const expiryMissing = isExpiring && uploaded && !doc?.expiry_date && !getExpiryForType(expiryDates, t.key); const isoVal = getExpiryForType(expiryDates, t.key) || ''; const displayVal = expiryDisplay[canonicalKey(t.key)] ?? expiryDisplay[t.key] ?? formatISOToDDMMYYYY(isoVal)
             return (
               <div key={t.key} style={{ padding: 16, border: `1px solid ${isApproved ? '#B2CCFF' : '#EDF0F3'}`, borderRadius: 16, background: isApproved ? BLUE_LIGHT : '#fff', display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>

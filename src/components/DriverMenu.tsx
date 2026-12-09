@@ -28,7 +28,6 @@ type Props = {
   setTheme: (t: any) => void
   go: (path: string) => void
   bundleCredits: number | null
-  // Docs
   IDENTITY_DOCS: any[]
   REST_DOCS: any[]
   getDocStatus: (id: string) => string
@@ -40,7 +39,6 @@ type Props = {
   restDoneCount: number
   totalVerified: number
   totalCount: number
-  // Fix
   allZones: { id: string, name: string }[]
   selectedZones: string[]
   setSelectedZones: (fn: any) => void
@@ -60,6 +58,18 @@ type Props = {
 }
 
 const BLUE = '#0066FF'
+
+function docLabel(status: string) {
+  if (status === 'verified') return '✓ Verified'
+  if (status === 'pending') return '⏳ Pending'
+  if (status === 'rejected') return '✕ Rejected — re-upload'
+  return '✕ Missing'
+}
+function docColor(status: string) {
+  if (status === 'verified') return '#12B76A'
+  if (status === 'pending') return '#F79009'
+  return '#EF4444'
+}
 
 export function DriverMenu(p: Props) {
   const { isDark, THEME_BG, THEME_BORDER, THEME_TEXT, THEME_SUB } = p
@@ -134,10 +144,10 @@ export function DriverMenu(p: Props) {
                   const status = p.getDocStatus(doc.id)
                   return (
                     <div key={doc.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px', background: status === 'verified' ? '#ECFDF3' : isDark ? '#0b1120' : '#F8FAFC', borderRadius: 12, border: `1px solid ${status === 'verified' ? '#ABEFC6' : THEME_BORDER}` }}>
-                      <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}><span>{p.getDocIcon(doc.id)}</span><div><div style={{ fontWeight: 700, fontSize: 13, color: THEME_TEXT }}>{doc.label}</div><div style={{ fontSize: 11, color: status === 'verified' ? '#12B76A' : status === 'pending' ? '#F79009' : '#EF4444', fontWeight: 700 }}>{status === 'verified' ? '✓ Verified' : status === 'pending' ? '⏳ Pending' : '✕ Missing'}</div></div></div>
+                      <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}><span>{p.getDocIcon(doc.id)}</span><div><div style={{ fontWeight: 700, fontSize: 13, color: THEME_TEXT }}>{doc.label}</div><div style={{ fontSize: 11, color: docColor(status), fontWeight: 700 }}>{docLabel(status)}</div></div></div>
                       <div>
-                        <input type="file" accept="image/*,.pdf" ref={(el: any) => { p.docInputRefs.current[doc.id] = el }} style={{ display: 'none' }} onChange={e => { const f = e.target.files?.[0]; if (f) p.uploadDoc(doc.id, f) }} />
-                        <button onClick={() => p.docInputRefs.current[doc.id]?.click()} disabled={p.uploadingDoc === doc.id} style={{ padding: '6px 12px', borderRadius: 999, border: 0, background: status === 'missing' ? BLUE : '#EFF6FF', color: status === 'missing' ? '#fff' : BLUE, fontWeight: 800, fontSize: 12 }}>{p.uploadingDoc === doc.id ? '...' : status === 'missing' ? 'Upload' : 'Update'}</button>
+                        <input type="file" accept="image/*,.pdf" ref={(el: any) => { p.docInputRefs.current[doc.id] = el }} style={{ display: 'none' }} onChange={e => { const f = e.target.files?.[0]; if (f) p.uploadDoc(doc.id, f); e.target.value = '' }} />
+                        <button onClick={() => p.docInputRefs.current[doc.id]?.click()} disabled={p.uploadingDoc === doc.id} style={{ padding: '6px 12px', borderRadius: 999, border: 0, background: status === 'missing' || status === 'rejected' ? BLUE : '#EFF6FF', color: status === 'missing' || status === 'rejected' ? '#fff' : BLUE, fontWeight: 800, fontSize: 12 }}>{p.uploadingDoc === doc.id ? '...' : status === 'missing' || status === 'rejected' ? 'Upload' : 'Update'}</button>
                       </div>
                     </div>
                   )
@@ -154,10 +164,10 @@ export function DriverMenu(p: Props) {
                   const status = p.getDocStatus(doc.id)
                   return (
                     <div key={doc.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px', background: status === 'verified' ? '#ECFDF3' : isDark ? '#0b1120' : '#F8FAFC', borderRadius: 12, border: `1px solid ${status === 'verified' ? '#ABEFC6' : THEME_BORDER}` }}>
-                      <div style={{ display: 'flex', gap: 10, alignItems: 'center', flex: 1 }}><span>{p.getDocIcon(doc.id)}</span><div style={{ flex: 1 }}><div style={{ fontWeight: 700, fontSize: 13, color: THEME_TEXT }}>{doc.label}</div><div style={{ fontSize: 11, color: status === 'verified' ? '#12B76A' : status === 'pending' ? '#F79009' : '#EF4444', fontWeight: 700 }}>{status === 'verified' ? '✓ Verified' : status === 'pending' ? '⏳ Pending review' : '✕ Missing'}</div></div></div>
+                      <div style={{ display: 'flex', gap: 10, alignItems: 'center', flex: 1 }}><span>{p.getDocIcon(doc.id)}</span><div style={{ flex: 1 }}><div style={{ fontWeight: 700, fontSize: 13, color: THEME_TEXT }}>{doc.label}</div><div style={{ fontSize: 11, color: docColor(status), fontWeight: 700 }}>{docLabel(status)}</div></div></div>
                       <div style={{ marginLeft: 8 }}>
-                        <input type="file" accept="image/*,.pdf" ref={(el: any) => { p.docInputRefs.current[doc.id] = el }} style={{ display: 'none' }} onChange={e => { const f = e.target.files?.[0]; if (f) p.uploadDoc(doc.id, f) }} />
-                        <button onClick={() => p.docInputRefs.current[doc.id]?.click()} disabled={p.uploadingDoc === doc.id} style={{ padding: '6px 12px', borderRadius: 999, border: 0, background: status === 'missing' ? BLUE : isDark ? '#1e293b' : '#EFF6FF', color: status === 'missing' ? '#fff' : BLUE, fontWeight: 800, fontSize: 12 }}>{p.uploadingDoc === doc.id ? '...' : status === 'missing' ? 'Upload' : 'Update'}</button>
+                        <input type="file" accept="image/*,.pdf" ref={(el: any) => { p.docInputRefs.current[doc.id] = el }} style={{ display: 'none' }} onChange={e => { const f = e.target.files?.[0]; if (f) p.uploadDoc(doc.id, f); e.target.value = '' }} />
+                        <button onClick={() => p.docInputRefs.current[doc.id]?.click()} disabled={p.uploadingDoc === doc.id} style={{ padding: '6px 12px', borderRadius: 999, border: 0, background: status === 'missing' || status === 'rejected' ? BLUE : isDark ? '#1e293b' : '#EFF6FF', color: status === 'missing' || status === 'rejected' ? '#fff' : BLUE, fontWeight: 800, fontSize: 12 }}>{p.uploadingDoc === doc.id ? '...' : status === 'missing' || status === 'rejected' ? 'Upload' : 'Update'}</button>
                       </div>
                     </div>
                   )

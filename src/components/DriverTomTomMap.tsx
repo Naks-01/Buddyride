@@ -3,6 +3,9 @@ import * as maplibregl from 'maplibre-gl'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import { parseRouteCoordinates } from '../lib/routePolyline'
 
+const BLUE = '#0066FF'
+const BLUE_DARK = '#0052CC'
+
 type Props = {
   center?: [number, number] | null
   driverLocation?: [number, number]
@@ -27,17 +30,24 @@ function lerpAngle(a: number, b: number, t: number) {
 }
 
 function isValidLocation(location?: [number, number] | null): location is [number, number] {
-  return Boolean(location && Number.isFinite(location[0]) && Number.isFinite(location[1])
-    && location[0] >= -180 && location[0] <= 180 && location[1] >= -90 && location[1] <= 90
-    && location[0] !== 0 && location[1] !== 0)
+  if (!location) return false
+  const lng = Number(location[0])
+  const lat = Number(location[1])
+  return Number.isFinite(lng) && Number.isFinite(lat)
+    && lng >= -180 && lng <= 180 && lat >= -90 && lat <= 90
+    && lng !== 0 && lat !== 0
 }
 
 function extractCoords(route: any): [number, number][] {
   if (!route) return []
-  if (route.type === 'Feature' && route.geometry?.coordinates?.length) return route.geometry.coordinates as [number, number][]
-  if (route.geometry?.coordinates?.length) return route.geometry.coordinates as [number, number][]
-  if (Array.isArray(route) && Array.isArray(route[0])) return route as [number, number][]
-  try { return parseRouteCoordinates(route) } catch { return [] }
+  try {
+    const parsed = parseRouteCoordinates(route)
+    if (parsed.length >= 2) return parsed
+    if (route.type === 'Feature' && route.geometry?.coordinates?.length) return route.geometry.coordinates.map((c: any) => [Number(c[0]), Number(c[1])] as [number, number]).filter(c => Number.isFinite(c[0]) && Number.isFinite(c[1]))
+    if (route.geometry?.coordinates?.length) return route.geometry.coordinates.map((c: any) => [Number(c[0]), Number(c[1])] as [number, number]).filter(c => Number.isFinite(c[0]) && Number.isFinite(c[1]))
+    if (Array.isArray(route) && Array.isArray(route[0])) return route.map((c: any) => [Number(c[0]), Number(c[1])] as [number, number]).filter(c => Number.isFinite(c[0]) && Number.isFinite(c[1]))
+    return parsed
+  } catch { return [] }
 }
 
 function getRouteKey(route: any): string {
@@ -47,7 +57,8 @@ function getRouteKey(route: any): string {
   const first = coords[0]
   const last = coords[coords.length - 1]
   const mid = coords[Math.floor(coords.length / 2)]
-  return `${coords.length}|${first[0].toFixed(4)},${first[1].toFixed(4)}|${mid[0].toFixed(4)},${mid[1].toFixed(4)}|${last[0].toFixed(4)},${last[1].toFixed(4)}`
+  const fmt = (c: [number, number]) => `${Number(c[0]).toFixed(4)},${Number(c[1]).toFixed(4)}`
+  return `${coords.length}|${fmt(first)}|${fmt(mid)}|${fmt(last)}`
 }
 
 function snapToRoute(pos: [number, number], coords: [number, number][]): { snapped: [number, number], heading: number } {
@@ -126,19 +137,21 @@ function drawRoute(map: maplibregl.Map, route: any, isDark: boolean, routeColor:
   }
   const geo = { type: 'Feature', geometry: { type: 'LineString', coordinates: coords }, properties: {} } as any
   try {
+    const effectiveColor = routeColor || BLUE
     if (map.getSource(routeId) && map.getSource(outlineId)) {
       ;(map.getSource(routeId) as any).setData(geo)
       ;(map.getSource(outlineId) as any).setData(geo)
       try {
-        map.setPaintProperty(routeId, 'line-color', routeColor)
-        map.setPaintProperty(routeId, 'line-dasharray', routeDashed ? [2, 1.5] : null)
+        map.setPaintProperty(routeId, 'line-color', effectiveColor)
+        if (routeDashed) map.setPaintProperty(routeId, 'line-dasharray', [2, 1.5])
+        else { try { map.setPaintProperty(routeId, 'line-dasharray', undefined as any) } catch {} }
       } catch {}
     } else {
       remove()
       map.addSource(outlineId, { type: 'geojson', data: geo })
       map.addSource(routeId, { type: 'geojson', data: geo })
       map.addLayer({ id: outlineId, type: 'line', source: outlineId, layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': isDark ? '#0e0e10' : 'white', 'line-width': 10 } })
-      map.addLayer({ id: routeId, type: 'line', source: routeId, layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': routeColor, 'line-width': 6, ...(routeDashed ? { 'line-dasharray': [2, 1.5] } : {}) } })
+      map.addLayer({ id: routeId, type: 'line', source: routeId, layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': effectiveColor, 'line-width': 6, ...(routeDashed ? { 'line-dasharray': [2, 1.5] } : {}) } })
     }
     console.log('[DriverMap] drew route', coords.length, 'points')
     if (shouldFit) {
@@ -153,7 +166,7 @@ function drawRoute(map: maplibregl.Map, route: any, isDark: boolean, routeColor:
   }
 }
 
-export function DriverTomTomMap({ center, driverLocation, accuracy, route, bearing = 0, followDriver = true, onMapMove, theme = 'light', routeColor = '#2563eb', routeDashed = false, bottomOffset = 0 }: Props) {
+export function DriverTomTomMap({ center, driverLocation, accuracy, route, bearing = 0, followDriver = true, onMapMove, theme = 'light', routeColor = BLUE, routeDashed = false, bottomOffset = 0 }: Props) {
   const [mapFailed, setMapFailed] = useState(false)
   const [mapFallbackReason, setMapFallbackReason] = useState('')
   const mapRef = useRef<maplibregl.Map | null>(null)
@@ -189,7 +202,7 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
   function tryDraw(shouldFit: boolean) {
     const map = mapRef.current
     if (!map) { pendingDrawRef.current = true; return }
-    const ok = drawRoute(map, routeRef.current, theme === 'dark', routeColor, routeDashed, shouldFit)
+    const ok = drawRoute(map, routeRef.current, theme === 'dark', routeColor || BLUE, routeDashed, shouldFit)
     if (!ok) pendingDrawRef.current = true
     else pendingDrawRef.current = false
   }
@@ -197,8 +210,8 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return
     try {
-      const start: [number, number] = isValidLocation(driverLocation) ? driverLocation
-        : isValidLocation(center) ? center
+      const start: [number, number] = isValidLocation(driverLocation) ? [Number(driverLocation[0]), Number(driverLocation[1])]
+        : isValidLocation(center) ? [Number(center![0]), Number(center![1])]
         : [29.4689, -23.9045] as any
       const initial: [number, number] = [start[0], start[1]]
       setMapFailed(false)
@@ -272,7 +285,7 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
     if (!map || !isValidLocation(driverLocation)) return
     const now = Date.now()
     if (now - lastGPSAt.current < 1000) return
-    const raw: [number, number] = [driverLocation[0], driverLocation[1]]
+    const raw: [number, number] = [Number(driverLocation[0]), Number(driverLocation[1])]
     const { snapped, heading } = snapToRoute(raw, routeCoordsRef.current)
     const offRoute = routeCoordsRef.current.length < 2 ? true : Math.hypot(raw[0] - snapped[0], raw[1] - snapped[1]) * 111000 > 40
     const lngLat: [number, number] = offRoute ? raw : snapped
@@ -285,7 +298,7 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
     lastGPSAt.current = now
     if (!markerRef.current) {
       const el = document.createElement('div')
-      el.style.width = '48px'; el.style.height = '48px'; el.style.background = '#0066FF'; el.style.borderRadius = '14px'; el.style.border = '3px solid white'; el.style.boxShadow = '0 6px 20px rgba(0,0,0,0.4)'; el.style.display = 'grid'; el.style.placeItems = 'center'; el.style.transform = `rotate(${useBearing}deg)`
+      el.style.width = '48px'; el.style.height = '48px'; el.style.background = BLUE; el.style.borderRadius = '14px'; el.style.border = '3px solid white'; el.style.boxShadow = '0 6px 20px rgba(0,0,0,0.4)'; el.style.display = 'grid'; el.style.placeItems = 'center'; el.style.transform = `rotate(${useBearing}deg)`
       const arrow = document.createElement('div')
       arrow.textContent = '▲'
       arrow.style.color = 'white'

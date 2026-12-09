@@ -17,6 +17,10 @@ export const LIMPOPO_ZONE_KEYWORDS: Record<string, string[]> = {
   'Lephalale': ['lephalale', 'ellisras', 'marapong'],
 }
 
+function normalizeName(s: string) {
+  return String(s || '').toLowerCase().trim().replace(/[^a-z0-9]+/g, ' ').trim()
+}
+
 export async function findZoneForPickup(pickupText: string) {
   if (!pickupText?.trim()) return null
   const lower = pickupText.toLowerCase().trim()
@@ -30,19 +34,28 @@ export async function findZoneForPickup(pickupText: string) {
   let best: typeof zones[0] | null = null
   let bestLen = 0
   for (const z of zones) {
-    const keywords = LIMPOPO_ZONE_KEYWORDS[z.name] || []
+    // FIXED: Was exact key lookup LIMPOPO_ZONE_KEYWORDS[z.name] - DB name "Polokwane" != key "Polokwane CBD", so keywords never matched and zone returned null. Now normalized / partial key match.
+    const normZone = normalizeName(z.name)
+    let keywords: string[] = LIMPOPO_ZONE_KEYWORDS[z.name] || []
+    if (!keywords.length) {
+      for (const [key, kws] of Object.entries(LIMPOPO_ZONE_KEYWORDS)) {
+        const normKey = normalizeName(key)
+        if (normZone === normKey || normZone.includes(normKey) || normKey.includes(normZone)) { keywords = kws; break }
+      }
+    }
     for (const kw of keywords) {
-      if (lower.includes(kw) && kw.length > bestLen) {
+      // FIXED: Was lower.includes(kw) - "giyani" matched inside "magiyani street" etc. Now word-boundary match.
+      const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+      if (new RegExp(`\\b${escaped}\\b`).test(lower) && kw.length > bestLen) {
         best = z
         bestLen = kw.length
       }
     }
   }
-  // FIX: No silent Polokwane fallback - was sending Seshego riders to Polokwane drivers, 40km away
   return best
 }
 
-export async function getDriversInZone(zoneId: string) {
+export async function getDriversInZone(zoneId: string, rideType?: string) {
   if (!zoneId) return []
   let { data: vehicles, error } = await supabase
     .from('driver_vehicles')
@@ -62,17 +75,25 @@ export async function getDriversInZone(zoneId: string) {
   }
 
   if (!vehicles?.length) return []
+
+  // FIXED: Was ignoring rideType - XL request could get a Go hatchback. Now filter when rideType given, fallback to all if no exact match (don't return 0 drivers).
+  if (rideType) {
+    const norm = String(rideType).toLowerCase().trim()
+    const matched = (vehicles as any[]).filter(v => String(v.ride_type || '').toLowerCase().trim() === norm)
+    if (matched.length) vehicles = matched as any
+  }
+
   const driverIds = [...new Set(vehicles.map(v => v.driver_id))]
 
   const { data: profiles } = await supabase
     .from('profiles')
     .select('id, full_name, avatar_url, verification_status')
     .in('id', driverIds)
-    .eq('verification_status', 'approved')
+    // FIXED: Was only 'approved' - drivers with 'verified' / 'active' / 'verified_driver' (all valid per driverRouting) were excluded, "No drivers online" even with drivers online
+    .in('verification_status', ['approved', 'verified', 'active', 'verified_driver'])
 
   if (!profiles?.length) return []
 
-  // FIX: Single query for online - was 2 queries (online + count), wasted + race
   const { data: online } = await supabase
     .from('driver_locations')
     .select('driver_id')
@@ -80,7 +101,6 @@ export async function getDriversInZone(zoneId: string) {
     .eq('is_online', true)
 
   const onlineIds = new Set(online?.map(o => o.driver_id) || [])
-  // FIX: If driver_locations empty (no one ever published), don't block all drivers - fall back to approved list
   const shouldFilterOnline = (online?.length || 0) > 0 || (await supabase.from('driver_locations').select('driver_id', { count: 'exact', head: true })).count! > 0
 
   return vehicles
@@ -106,7 +126,7 @@ export async function requestRideInZone(params: {
   const zone = await findZoneForPickup(params.pickupText)
   if (!zone) throw new Error('We do not serve this pickup area yet. Try Polokwane CBD.')
 
-  const drivers = await getDriversInZone(zone.id)
+  const drivers = await getDriversInZone(zone.id, params.rideType)
   if (drivers.length === 0) {
     throw new Error(`No drivers online in ${zone.name} right now. Try again in a few minutes.`)
   }
@@ -119,8 +139,8 @@ export async function requestRideInZone(params: {
     pickup_zone_name: zone.name,
     ride_type: params.rideType,
     fare: params.fare,
-    // FIX: 'requesting' -> 'requested' - your realtime + updateRide only listen for 'requested', 'requesting' rides were invisible
-    status: 'requested',
+    // FIXED: Was 'requested' - realtime subscribeToDriverRequests listens for status=eq.pending, and updateRide/acceptRideAtomic treat 'pending' as the new-ride state. 'requested' rides were invisible to drivers.
+    status: 'pending',
   }).select().single()
 
   if (error) throw error

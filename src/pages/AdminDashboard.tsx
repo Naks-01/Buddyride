@@ -53,14 +53,14 @@ export function AdminDashboard({ onBack, onDocs, onAdminModule }: { onBack: () =
   const loadingRef = useRef(false)
 
   const [bundles, setBundles] = useState<BundlePrice[]>([])
-  const [bundleSaving, setBundleSaving] = useState<string | null>(null)
 
-  const bg = '#0e0e10'
-  const bgCard = '#121214'
-  const bg2 = '#242428'
-  const text = 'white'
-  const subText = '#9ca3af'
-  const border = 'rgba(255,255,255,0.08)'
+  // Light theme - was dark #0e0e10, fights rest of app
+  const bg = '#F8F9FA'
+  const bgCard = '#fff'
+  const bg2 = '#F2F4F7'
+  const text = '#182230'
+  const subText = '#667085'
+  const border = '#EDF0F3'
 
   useEffect(() => {
     let active = true
@@ -116,29 +116,19 @@ export function AdminDashboard({ onBack, onDocs, onAdminModule }: { onBack: () =
       is_active: Boolean(bundle.is_active),
     })))
   }
-  async function updateBundle(id: number, field: 'price' | 'is_active', value: number | boolean) {
-    setBundleSaving(String(id))
-    const { error } = await supabase.from('bundle_prices').update({ [field]: value }).eq('id', id)
-    if (error) setMsg(`Bundle update failed: ${error.message}`)
-    else setMsg('Bundle updated - driver app will see new price instantly.')
-    await loadBundles()
-    setBundleSaving(null)
-  }
+  // FIXED: Bundle prices are LOCKED - removed updateBundle(). Was editable here but AdminBundles says blocked by trigger.
 
-  // FIX: Admin-only approval - NO SQL needed. Direct update + RPC fallback.
-  // This is what fixes Nakampe: old RPC did not set profiles.is_verified
   async function fixDriverApproval(driverId: string, name: string) {
-    if (!confirm(`FIX APPROVAL for ${name}?\n\nThis will set in Admin (no SQL):\n- profiles.is_verified = true\n- verification_status = verified\n- driver_vehicles.is_approved = true\n- driver_documents = VERIFIED\n\nDriver will then see GO ONLINE.`)) return
+    if (!confirm(`FIX APPROVAL for ${name}?\n\nThis will set in Admin (no SQL):\n- profiles.is_verified = true\n- verification_status = verified\n- driver_vehicles.is_approved = true\n\nPending docs are NOT auto-approved.`)) return
     setProcessing(driverId); setMsg('')
     try {
-      // Try RPC first (may fail)
       try { await supabase.rpc('admin_set_driver_verification', { p_driver_id: driverId, p_approve: true, p_rejection_reason: null }) } catch {}
-      // Direct - this is what driver app checks
       const now = new Date().toISOString()
       const [p1, p2, p3] = await Promise.all([
         supabase.from('profiles').update({ is_verified: true, verification_status: 'verified', is_approved: true, verified_at: now } as any).eq('id', driverId),
         supabase.from('driver_vehicles').update({ is_approved: true, verification_status: 'verified' } as any).eq('driver_id', driverId),
-        supabase.from('driver_documents').update({ status: 'VERIFIED', verification_status: 'VERIFIED' } as any).eq('driver_id', driverId).neq('status', 'REJECTED'),
+        // FIXED: Only normalize already-approved docs - was mass-approving PENDING docs
+        supabase.from('driver_documents').update({ status: 'VERIFIED', verification_status: 'VERIFIED' } as any).eq('driver_id', driverId).in('status', ['VERIFIED', 'APPROVED', 'verified', 'approved']),
       ])
       if (p1.error) throw p1.error
       setMsg(`✅ ${name} FIXED in Admin - driver can now Go Online (after bundle).`)
@@ -159,7 +149,6 @@ export function AdminDashboard({ onBack, onDocs, onAdminModule }: { onBack: () =
           .eq('role', 'driver')
           .in('verification_status', ['pending', 'pending_verification'])
           .order('created_at', { ascending: true }),
-        // FIX: Load ALL drivers so stuck driver (Nakampe) is visible for Fix Approval
         supabase.from('profiles')
           .select('id,full_name,email,phone_number,verification_status,avatar_url,created_at,role,ride_type,is_verified')
           .eq('role', 'driver')
@@ -265,7 +254,7 @@ export function AdminDashboard({ onBack, onDocs, onAdminModule }: { onBack: () =
   if (authorization === 'unauthorized') return <main role="alert" style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', background: bg, color: text }}>Unauthorized</main>
   if (authorization !== 'authorized') return <main role="status" style={{ minHeight: '100vh', display: 'grid', placeItems: 'center', background: bg, color: subText }}>Verifying admin access…</main>
 
-  const card = { background: bgCard, borderRadius: '16px', padding: '16px', border: `1px solid ${border}`, boxShadow: '0 5px 18px rgba(0,0,0,0.3)' }
+  const card = { background: bgCard, borderRadius: '16px', padding: '16px', border: `1px solid ${border}`, boxShadow: '0 5px 18px rgba(20,33,50,.05)' }
 
   const showDrivers = filter === 'all' || filter === 'drivers' || filter === 'with-phone'
   const showPassengers = filter === 'all' || filter === 'passengers' || filter === 'with-phone'
@@ -283,19 +272,19 @@ export function AdminDashboard({ onBack, onDocs, onAdminModule }: { onBack: () =
     <div key={d.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '12px 0', borderBottom: `1px solid ${border}`, flexWrap: 'wrap' }}>
       <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
         {d.avatar_url && <img src={d.avatar_url} alt="avatar" style={{ width: 44, height: 44, borderRadius: 22, objectFit: 'cover' }} />}
-        <div><div style={{ fontWeight: 700, color: text }}>{d.full_name || d.email} {isStuck ? <span style={{ background: '#7f1d1d', color: '#fecaca', fontSize: 11, padding: '2px 8px', borderRadius: 999 }}>⚠️ STUCK - Fix Approval</span> : ''}</div><div style={{ fontSize: 12, color: subText }}>{d.phone_number || 'No phone'} • {d.email} • {d.verification_status} • verified={String((d as any).is_verified)}</div>{!isPassenger && <div style={{ marginTop: 4, display: 'inline-block', padding: '3px 10px', borderRadius: 999, background: BLUE, color: 'white', fontSize: 11, fontWeight: 800 }}>{cat.icon} {cat.name} • {cat.seats}</div>}</div>
+        <div><div style={{ fontWeight: 700, color: text }}>{d.full_name || d.email} {isStuck ? <span style={{ background: '#FEF3F2', color: '#B42318', fontSize: 11, padding: '2px 8px', borderRadius: 999 }}>⚠️ STUCK - Fix Approval</span> : ''}</div><div style={{ fontSize: 12, color: subText }}>{d.phone_number || 'No phone'} • {d.email} • {d.verification_status} • verified={String((d as any).is_verified)}</div>{!isPassenger && <div style={{ marginTop: 4, display: 'inline-block', padding: '3px 10px', borderRadius: 999, background: BLUE, color: 'white', fontSize: 11, fontWeight: 800 }}>{cat.icon} {cat.name} • {cat.seats}</div>}</div>
       </div>
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
         <button onClick={() => onDocs(d.id)} style={{ padding: '8px 12px', borderRadius: 8, background: bg2, color: text, border: `1px solid ${border}`, cursor: 'pointer', fontWeight: 700 }}>View Documents</button>
         {isPassenger ? (
           <>
-            <button disabled={processing === d.id} onClick={() => approvePassenger(d.id, false, d.full_name || d.email)} style={{ padding: '8px 12px', borderRadius: 8, background: '#7f1d1d', color: '#fecaca', border: '1px solid #991b1b', cursor: 'pointer', fontWeight: 700 }}>Reject</button>
+            <button disabled={processing === d.id} onClick={() => approvePassenger(d.id, false, d.full_name || d.email)} style={{ padding: '8px 12px', borderRadius: 8, background: '#FEF3F2', color: '#B42318', border: '1px solid #FECDCA', cursor: 'pointer', fontWeight: 700 }}>Reject</button>
             <button disabled={processing === d.id} onClick={() => approvePassenger(d.id, true, d.full_name || d.email)} style={{ padding: '8px 12px', borderRadius: 8, background: BLUE, color: 'white', border: 0, fontWeight: 700, cursor: 'pointer' }}>{processing === d.id ? '...' : 'Approve ✅'}</button>
           </>
         ) : (
           <>
             <button onClick={() => onDocs(d.id)} style={{ padding: '8px 12px', borderRadius: 8, background: BLUE, color: 'white', border: 0, fontWeight: 700, cursor: 'pointer' }}>Check Docs & Approve →</button>
-            <button disabled={processing === d.id} onClick={() => fixDriverApproval(d.id, d.full_name || d.email)} style={{ padding: '8px 12px', borderRadius: 8, background: '#16a34a', color: 'white', border: 0, fontWeight: 800, cursor: 'pointer' }}>{processing === d.id ? 'Fixing...' : '🔧 FIX APPROVAL'}</button>
+            <button disabled={processing === d.id} onClick={() => fixDriverApproval(d.id, d.full_name || d.email)} style={{ padding: '8px 12px', borderRadius: 8, background: BLUE, color: 'white', border: 0, fontWeight: 800, cursor: 'pointer' }}>{processing === d.id ? 'Fixing...' : '🔧 FIX APPROVAL'}</button>
           </>
         )}
       </div>
@@ -308,24 +297,24 @@ export function AdminDashboard({ onBack, onDocs, onAdminModule }: { onBack: () =
     ? [mapCars[0].lng, mapCars[0].lat]
     : serviceZoneCenter
 
-  return <main style={{ minHeight: '100vh', background: bg, color: text, padding: '16px' }}>
+  return <main style={{ minHeight: '100vh', background: bg, color: text, padding: '16px', fontFamily: 'Inter, system-ui' }}>
     <button onClick={onBack} style={{ marginBottom: '12px', background: bg2, color: text, border: `1px solid ${border}`, padding: '8px 14px', borderRadius: 999, fontWeight: 700, cursor: 'pointer' }}>← Admin home</button>
     <h1 style={{ margin: '8px 0 16px', color: text }}>Admin Command Center - Bundle Model</h1>
-    {error && <p role="alert" style={{ color: '#fca5a5', background: '#7f1d1d', padding: 10, borderRadius: 10 }}>{error}</p>}
-    {msg && <p style={{ background: '#1e293b', color: '#93c5fd', padding: 10, borderRadius: 10, fontWeight: 700, border: `1px solid ${border}` }}>{msg}</p>}
+    {error && <p role="alert" style={{ color: '#B42318', background: '#FEF3F2', padding: 10, borderRadius: 10 }}>{error}</p>}
+    {msg && <p style={{ background: '#E6F0FF', color: BLUE_DARK, padding: 10, borderRadius: 10, fontWeight: 700, border: `1px solid ${border}` }}>{msg}</p>}
 
     {(sosCount > 0 || complaintCount > 0) && (
-      <div style={{ marginBottom: 12, padding: 12, borderRadius: 12, background: '#7f1d1d', border: '1px solid #991b1b', display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
+      <div style={{ marginBottom: 12, padding: 12, borderRadius: 12, background: '#FEF3F2', border: '1px solid #FECDCA', display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
         <strong>🚨 URGENT:</strong>
-        {sosCount > 0 && <button onClick={() => goModule('admin-support')} style={{ background: '#fff', color: '#7f1d1d', border: 0, padding: '8px 12px', borderRadius: 8, fontWeight: 800, cursor: 'pointer' }}>{sosCount} Open SOS →</button>}
-        {complaintCount > 0 && <button onClick={() => goModule('admin-support')} style={{ background: '#fff', color: '#7f1d1d', border: 0, padding: '8px 12px', borderRadius: 8, fontWeight: 800, cursor: 'pointer' }}>{complaintCount} Complaints →</button>}
+        {sosCount > 0 && <button onClick={() => goModule('admin-support')} style={{ background: '#fff', color: '#B42318', border: '1px solid #FECDCA', padding: '8px 12px', borderRadius: 8, fontWeight: 800, cursor: 'pointer' }}>{sosCount} Open SOS →</button>}
+        {complaintCount > 0 && <button onClick={() => goModule('admin-support')} style={{ background: '#fff', color: '#B42318', border: '1px solid #FECDCA', padding: '8px 12px', borderRadius: 8, fontWeight: 800, cursor: 'pointer' }}>{complaintCount} Complaints →</button>}
       </div>
     )}
 
     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))', gap: '10px' }}>
       <section style={card}><div style={{ fontSize: 12, color: subText }}>Today Rides</div><strong style={{ fontSize: '26px', color: text }}>{stats.todayRides}</strong><div style={{ fontSize: 11, color: subText, marginTop: 4 }}>{CATEGORIES.map(c => `${c.icon} ${c.name}: ${ridesByCat[c.id] || 0}`).join(' • ')}</div></section>
       <section style={card}><div style={{ fontSize: 12, color: subText }}>Active Drivers</div><strong style={{ fontSize: '26px', color: text }}>{stats.activeDrivers}</strong></section>
-      <section style={{ ...card, background: '#22c55e', border: '1px solid #16a34a' }}><div style={{ fontSize: 12, color: '#dcfce7' }}>Bundle Sales Today (Your Profit)</div><strong style={{ fontSize: '26px', color: 'white' }}>R{stats.revenue.toFixed(2)}</strong><div style={{ fontSize: 10, color: '#dcfce7' }}>Driver keeps 100% of fare</div></section>
+      <section style={{ ...card, background: BLUE, border: `1px solid ${BLUE}` }}><div style={{ fontSize: 12, color: '#B2CCFF' }}>Bundle Sales Today (Your Profit)</div><strong style={{ fontSize: '26px', color: 'white' }}>R{stats.revenue.toFixed(2)}</strong><div style={{ fontSize: 10, color: '#B2CCFF' }}>Driver keeps 100% of fare</div></section>
       <section style={{ ...card, background: stats.pendingDrivers > 0 ? BLUE : bgCard, border: `1px solid ${stats.pendingDrivers > 0 ? BLUE : border}` }}><div style={{ fontSize: 12, color: stats.pendingDrivers > 0 ? '#B2CCFF' : subText }}>Pending Approval</div><strong style={{ fontSize: '26px', color: stats.pendingDrivers > 0 ? 'white' : text }}>{stats.pendingDrivers}</strong></section>
     </div>
 
@@ -351,15 +340,14 @@ export function AdminDashboard({ onBack, onDocs, onAdminModule }: { onBack: () =
       </section>
     )}
 
-    {/* FIX: All Drivers - so stuck driver is visible even if not pending */}
-    <section style={{ ...card, marginTop: '14px', border: '1px solid #14532d' }}>
-      <h2 style={{ marginTop: 0, color: '#bbf7d0' }}>All Drivers - Fix Stuck Approvals ({allDrivers.length})</h2>
+    <section style={{ ...card, marginTop: '14px', border: '1px solid #ABEFC6' }}>
+      <h2 style={{ marginTop: 0, color: '#067647' }}>All Drivers - Fix Stuck Approvals ({allDrivers.length})</h2>
       <p style={{ fontSize: 12, color: subText }}>If driver says WAITING APPROVAL but docs are 15/15 VERIFIED, click 🔧 FIX APPROVAL - Admin only, no SQL.</p>
       {allDrivers.length === 0 ? <p style={{ color: subText }}>No drivers.</p> : allDrivers.map(d => renderRow(d, false))}
     </section>
 
-    <section style={{ ...card, marginTop: '14px', background: '#1c1500', border: '1px solid #78350f' }}>
-      <h2 style={{ marginTop: 0, color: '#fde68a' }}>Identity Done - Inside App Finishing 11 Docs ({identityDrivers.length}) - Do NOT Approve Yet</h2>
+    <section style={{ ...card, marginTop: '14px', background: '#FFFAEB', border: '1px solid #FEDF89' }}>
+      <h2 style={{ marginTop: 0, color: '#B54708' }}>Identity Done - Inside App Finishing 11 Docs ({identityDrivers.length}) - Do NOT Approve Yet</h2>
       {identityDrivers.length === 0 ? <p style={{ color: subText }}>No identity drivers.</p> : identityDrivers.map(d => {
         const cat = categoryFor((d as any).ride_type)
         return (
@@ -376,15 +364,15 @@ export function AdminDashboard({ onBack, onDocs, onAdminModule }: { onBack: () =
         <span style={{ padding: '6px 12px', borderRadius: 20, background: BLUE, color: 'white', fontSize: 12, fontWeight: 700 }}>Live Ride Monitoring</span>
         <span style={{ padding: '6px 12px', borderRadius: 20, background: bg2, color: subText, fontSize: 12, border: `1px solid ${border}` }}>{locations.length} online • {locations.length ? 'live driver center' : 'active service area center'}</span>
       </div>
-      <div style={{ height: '420px', overflow: 'hidden', borderRadius: '10px', background: '#000', border: `1px solid ${border}` }}>
-        <PassengerTomTomMap center={mapCenter} availableCars={mapCars} theme="dark" />
+      <div style={{ height: '420px', overflow: 'hidden', borderRadius: '10px', background: '#F2F4F7', border: `1px solid ${border}` }}>
+        <PassengerTomTomMap center={mapCenter} availableCars={mapCars} theme="light" />
       </div>
       <p style={{ fontSize: '12px', color: subText }}>Showing {locations.length} online driver location(s). The map centers on a live driver or a configured active service area. Driver bundle usage is determined by the active bundle model.</p>
     </section>
 
-    <section style={{ ...card, marginTop: '14px', background: '#0a1a0a', border: '1px solid #14532d' }}>
-      <h2 style={{ marginTop: 0, color: '#bbf7d0' }}>💰 Bundle Prices - Edit Live ({bundles.length} bundles)</h2>
-      <p style={{ fontSize: 12, color: subText }}>Change price → click outside → saved instantly to Supabase. Driver app sees new price.</p>
+    <section style={{ ...card, marginTop: '14px' }}>
+      <h2 style={{ marginTop: 0, color: '#067647' }}>💰 Bundle Prices - Locked ({bundles.length} bundles)</h2>
+      <p style={{ fontSize: 12, color: subText }}>Locked catalog — prices cannot be edited in this app. Updates require a Supabase migration.</p>
       {bundles.length === 0 ? <p style={{ color: subText }}>No bundles found. Check bundle_prices table.</p> : (
         <div style={{ display: 'grid', gap: 8 }}>
           {CATEGORIES.map(cat => (
@@ -393,13 +381,7 @@ export function AdminDashboard({ onBack, onDocs, onAdminModule }: { onBack: () =
               {bundles.filter(b => b.category === cat.id).map(b => (
                 <div key={b.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, padding: '10px 0', borderBottom: `1px solid ${border}`, flexWrap: 'wrap' }}>
                   <div><div style={{ fontWeight: 700 }}>{BUNDLE_LABELS[b.category] || b.category}</div><div style={{ fontSize: 12, color: subText }}>{b.trips} trips • {b.valid_days} days • R{b.price}</div></div>
-                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                    <span style={{ color: subText }}>R</span>
-                    <input type="number" min="0.01" step="0.01" defaultValue={b.price} key={`${b.id}-${b.price}`}
-                      onBlur={e => { const v = parseFloat(e.target.value); if (!isNaN(v) && v > 0 && v !== b.price) void updateBundle(b.id, 'price', v) }}
-                      style={{ width: 90, background: '#000', color: 'white', border: `1px solid ${border}`, borderRadius: 8, padding: '8px' }} />
-                    <button disabled={bundleSaving === String(b.id)} onClick={() => void updateBundle(b.id, 'is_active', !b.is_active)} style={{ padding: '8px 12px', borderRadius: 8, background: b.is_active ? '#16a34a' : '#7f1d1d', color: 'white', border: 0, fontWeight: 700, cursor: 'pointer', fontSize: 12 }}>{b.is_active ? 'Active' : 'Off'}</button>
-                  </div>
+                  <span style={{ padding: '6px 12px', borderRadius: 999, fontSize: 12, fontWeight: 800, background: b.is_active ? '#E6F0FF' : '#FEF3F2', color: b.is_active ? BLUE_DARK : '#B42318' }}>{b.is_active ? 'Locked Active' : 'Locked Off'}</span>
                 </div>
               ))}
             </div>
@@ -417,10 +399,10 @@ export function AdminDashboard({ onBack, onDocs, onAdminModule }: { onBack: () =
         <button onClick={() => goModule('admin-rides')} style={{ padding: '8px 14px', borderRadius: 8, background: bg2, color: subText, border: `1px solid ${border}`, fontSize: 12, cursor: 'pointer' }}>Rides</button>
         <button onClick={() => goModule('admin-passengers')} style={{ padding: '8px 14px', borderRadius: 8, background: bg2, color: subText, border: `1px solid ${border}`, fontSize: 12, cursor: 'pointer' }}>Passengers</button>
         <button onClick={() => goModule('admin-finance')} style={{ padding: '8px 14px', borderRadius: 8, background: bg2, color: subText, border: `1px solid ${border}`, fontSize: 12, cursor: 'pointer' }}>Finance</button>
-        <button onClick={() => goModule('admin-support')} style={{ padding: '8px 14px', borderRadius: 8, background: sosCount > 0 ? '#dc2626' : bg2, color: sosCount > 0 ? 'white' : subText, border: `1px solid ${border}`, fontSize: 12, cursor: 'pointer', fontWeight: 700 }}>SOS Support {sosCount > 0 ? `(${sosCount})` : ''}</button>
+        <button onClick={() => goModule('admin-support')} style={{ padding: '8px 14px', borderRadius: 8, background: sosCount > 0 ? '#DC2626' : bg2, color: sosCount > 0 ? 'white' : subText, border: `1px solid ${border}`, fontSize: 12, cursor: 'pointer', fontWeight: 700 }}>SOS Support {sosCount > 0 ? `(${sosCount})` : ''}</button>
         <button onClick={() => goModule('admin-zones')} style={{ padding: '8px 14px', borderRadius: 8, background: bg2, color: subText, border: `1px solid ${border}`, fontSize: 12, cursor: 'pointer' }}>Zones</button>
         <button onClick={() => goModule('admin-settings')} style={{ padding: '8px 14px', borderRadius: 8, background: bg2, color: subText, border: `1px solid ${border}`, fontSize: 12, cursor: 'pointer' }}>Settings</button>
-        <button onClick={() => goModule('admin-bundles')} style={{ padding: '8px 14px', borderRadius: 8, background: '#16a34a', color: 'white', border: 'none', fontSize: 12, fontWeight: 700, cursor: 'pointer' }}>💰 Bundles ({bundles.length})</button>
+        <button onClick={() => goModule('admin-bundles')} style={{ padding: '8px 14px', borderRadius: 8, background: BLUE, color: 'white', border: 'none', fontSize: 12, fontWeight: 700, cursor: 'pointer' }}>💰 Bundles ({bundles.length})</button>
       </div>
     </section>
   </main>

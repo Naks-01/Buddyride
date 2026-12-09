@@ -6,7 +6,7 @@ import { cleanAddress } from '../lib/passengerHelpers'
 
 const TOMTOM_KEY = import.meta.env.VITE_TOMTOM_API_KEY as string
 
-async function searchPlaces(query: string, setter: any, setShow: any, bias?: [number, number] | null) {
+async function searchPlaces(query: string, setter: any, setShow: any, bias?: [number, number] | null, seqRef?: { current: number } | null, seqId?: number) {
   if (!query || query.trim().length < 2) { setter([]); setShow(false); return }
   try {
     const params = new URLSearchParams({
@@ -19,6 +19,8 @@ async function searchPlaces(query: string, setter: any, setShow: any, bias?: [nu
     const res = await fetch(`https://api.tomtom.com/search/2/search/${encodeURIComponent(query.trim())}.json?${params.toString()}`)
     if (!res.ok) throw new Error(`Search ${res.status}`)
     const json = await res.json()
+    // FIXED: Search race - slow older response was overwriting newer suggestions
+    if (seqRef && seqId !== undefined && seqId !== seqRef.current) return
     const places = (json.results || []).slice(0, 8).map((r: any) => ({
       text: cleanAddress(r.poi?.name || r.address?.freeformAddress || ''),
       place_name: cleanAddress(r.address?.freeformAddress || r.poi?.name || ''),
@@ -28,6 +30,7 @@ async function searchPlaces(query: string, setter: any, setShow: any, bias?: [nu
     setShow(places.length > 0)
   } catch (e) {
     console.log('[Search] failed', e)
+    if (seqRef && seqId !== undefined && seqId !== seqRef.current) return
     setter([])
     setShow(false)
   }
@@ -63,6 +66,12 @@ export function usePlaceSearch(location: [number, number] | null) {
   const pickupAddressRequest = useRef(0)
   const dropoffAddressRequest = useRef(0)
   const mapAddressTimeout = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const pickupSearchRef = useRef(0)
+  const dropoffSearchRef = useRef(0)
+
+  // FIXED: Stale closure - map lib holds first onMapMove, pinTarget never updated
+  const pinTargetRef = useRef(pinTarget)
+  useEffect(() => { pinTargetRef.current = pinTarget }, [pinTarget])
 
   const dropoffRef = useRef('')
   dropoffRef.current = dropoff
@@ -80,7 +89,8 @@ export function usePlaceSearch(location: [number, number] | null) {
     setPickup(val)
     setPickupCoords(null)
     if (pickupDebounce.current) clearTimeout(pickupDebounce.current)
-    pickupDebounce.current = setTimeout(() => searchPlaces(val, setPickupSuggestions, setShowPickupSug, location), 300)
+    const id = ++pickupSearchRef.current
+    pickupDebounce.current = setTimeout(() => searchPlaces(val, setPickupSuggestions, setShowPickupSug, location, pickupSearchRef, id), 300)
   }, [location])
 
   const onDropoffChange = useCallback((val: string, onReset?: () => void) => {
@@ -88,7 +98,8 @@ export function usePlaceSearch(location: [number, number] | null) {
     setDropoff(val)
     setDropoffCoords(null)
     if (dropoffDebounce.current) clearTimeout(dropoffDebounce.current)
-    dropoffDebounce.current = setTimeout(() => searchPlaces(val, setDropoffSuggestions, setShowDropoffSug, location), 300)
+    const id = ++dropoffSearchRef.current
+    dropoffDebounce.current = setTimeout(() => searchPlaces(val, setDropoffSuggestions, setShowDropoffSug, location, dropoffSearchRef, id), 300)
   }, [location])
 
   const selectPickupSuggestion = useCallback((item: any) => {
@@ -110,7 +121,8 @@ export function usePlaceSearch(location: [number, number] | null) {
 
   const onMapMove = useCallback((coords: [number, number]) => {
     setIsMapMoving(true)
-    if (pinTarget === 'pickup') {
+    const target = pinTargetRef.current
+    if (target === 'pickup') {
       setPickupCoords(coords)
       setShowPickupSug(false)
       if (mapAddressTimeout.current) clearTimeout(mapAddressTimeout.current)
@@ -135,15 +147,17 @@ export function usePlaceSearch(location: [number, number] | null) {
         } catch { setIsMapMoving(false) }
       }, 600) as any
     }
-  }, [pinTarget])
+  }, [])
 
   const ensureCoords = useCallback(async () => {
     let pCoords = pickupCoords
     let dCoords = dropoffCoords
     if (!pCoords && pickup.trim()) { pCoords = await geocodeAddress(pickup); if (pCoords) setPickupCoords(pCoords) }
     if (!dCoords && dropoff.trim()) { dCoords = await geocodeAddress(dropoff); if (dCoords) setDropoffCoords(dCoords) }
-    if (!pCoords && /my location/i.test(pickup)) { pCoords = location; setPickupCoords(pCoords) }
-    if (!pCoords) { pCoords = location; setPickupCoords(pCoords) }
+    // FIXED: Was silently using current location when geocode failed - wrong pickup booked.
+    // Only fall back to location if pickup is empty / "my location" / "current location".
+    // If typed pickup failed to geocode, return null - caller must show "could not find pickup".
+    if (!pCoords && (!pickup.trim() || /my location|current location/i.test(pickup))) { pCoords = location; setPickupCoords(pCoords) }
     return { pCoords, dCoords }
   }, [pickupCoords, dropoffCoords, pickup, dropoff, location])
 

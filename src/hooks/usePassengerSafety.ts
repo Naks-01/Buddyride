@@ -90,6 +90,14 @@ export function usePassengerSafety(profile: Profile) {
     return () => { active = false; cameraStreamRef.current?.getTracks().forEach(t => t.stop()); cameraStreamRef.current = null }
   }, [cameraDocument])
 
+  // FIXED: Video may mount AFTER stream arrives - was only attached once, preview stayed black
+  useEffect(() => {
+    if (cameraReady && cameraStreamRef.current && cameraVideoRef.current && !cameraVideoRef.current.srcObject) {
+      cameraVideoRef.current.srcObject = cameraStreamRef.current
+      void cameraVideoRef.current.play().catch(() => {})
+    }
+  }, [cameraReady, cameraDocument])
+
   const uploadPassengerVerification = useCallback(async (document: PassengerSafetyCapture, photo: Blob) => {
     setVerificationUploadType(document.type); setVerificationError('')
     let uploadedPath: string | null = null
@@ -107,10 +115,9 @@ export function usePassengerSafety(profile: Profile) {
       const { error: uploadError } = await supabase.storage.from(bucket).upload(path, blobToUpload, { contentType: 'image/jpeg', upsert: true })
       if (uploadError) throw new Error(uploadError.message)
       const storageRef = `${bucket}:${path}`
-      const { data: urlData } = supabase.storage.from(bucket).getPublicUrl(path)
-      const publicUrl = urlData.publicUrl
-      const savedValue = publicUrl && publicUrl.startsWith('https://') ? publicUrl : storageRef
-      const idSavedValue = document.type === 'passenger_id' ? storageRef : savedValue
+      // FIXED: Was publicUrl for selfie, storageRef for ID - one of them always broke. Both now storageRef, resolve via signed URL in UI.
+      const savedValue = storageRef
+      const idSavedValue = storageRef
       const profileField = document.type === 'passenger_selfie' ? { selfie_url: savedValue } : { id_document_url: idSavedValue }
       const { error: saveError } = await supabase.from('profiles').update(profileField).eq('id', ownerId)
       if (saveError) { await supabase.storage.from(bucket).remove([path]).catch(() => {}); throw new Error(saveError.message) }
@@ -164,11 +171,21 @@ export function usePassengerSafety(profile: Profile) {
     try {
       const { error } = await supabase.rpc('verify_passenger_safety', { p_method: 'id_both', p_id_number: trimmed, p_id_document_url: idDocUrl })
       if (error) throw error
-      setSafetyProfile(cur => ({ ...cur, id_number: trimmed, id_document_url: idDocUrl, id_verified: false, is_verified: false }))
-      setVerificationStatus('pending_verification'); setVerificationLoaded(true); setShowSafetyModal(false)
+      // FIXED: Was hard-setting false - if RPC verified, UI lied until reload. Re-fetch real status.
+      const { data: { user } } = await supabase.auth.getUser()
+      const effectiveId = user?.id || profile.id
+      const { data: fresh } = await supabase.from('profiles').select('id_number,id_document_url,id_verified,is_verified,verification_status').eq('id', effectiveId).single()
+      if (fresh) {
+        setSafetyProfile(cur => ({ ...cur, id_number: fresh.id_number, id_document_url: fresh.id_document_url, id_verified: fresh.id_verified, is_verified: fresh.is_verified }))
+        setVerificationStatus(fresh.verification_status || 'pending_verification')
+      } else {
+        setSafetyProfile(cur => ({ ...cur, id_number: trimmed, id_document_url: idDocUrl }))
+        setVerificationStatus('pending_verification')
+      }
+      setVerificationLoaded(true); setShowSafetyModal(false)
       onVerified?.()
     } catch (e) { setVerificationError('Could not verify: ' + errMsg(e)) } finally { setLoading(false) }
-  }, [safetyProfile, safetyIdNumber])
+  }, [safetyProfile, safetyIdNumber, profile.id])
 
   const openCameraFor = useCallback((type: string) => {
     const cap = type === 'passenger_selfie' ? PASSENGER_SAFETY_CAPTURES[0] : PASSENGER_SAFETY_CAPTURES[1]

@@ -1,3 +1,5 @@
+import { useEffect } from 'react'
+
 type IncomingRide = {
   id: string
   fare?: number | null
@@ -16,12 +18,13 @@ export function IncomingRideSheet({ ride, countdown, onAccept, onDecline, theme 
   onDecline: (id: string) => void
   theme?: 'dark' | 'light'
 }) {
-  // FIX: Guard null ride - was crashing on ride.fare when ride cleared mid-countdown
   if (!ride) return null
 
   const isDark = theme === 'dark'
   const fare = Number(ride.fare ?? 0)
-  const urgent = countdown <= 5
+  // FIXED: Guard NaN countdown - was showing "NaN s"
+  const safeCountdown = Number.isFinite(Number(countdown)) ? Math.max(0, Number(countdown)) : 0
+  const urgent = safeCountdown <= 5
   const bg = isDark ? '#171719' : 'white'
   const ink = isDark ? '#f8fafc' : '#111827'
   const soft = isDark ? '#242426' : '#f5f5f7'
@@ -31,11 +34,10 @@ export function IncomingRideSheet({ ride, countdown, onAccept, onDecline, theme 
     <div role="dialog" aria-modal="true" aria-label="New ride request" style={{ position: 'fixed', inset: 0, zIndex: 20000, background: 'rgba(0,0,0,0.85)', display: 'grid', placeItems: 'center', padding: 20 }}>
       <div style={{ background: bg, color: ink, borderRadius: 16, padding: 20, width: '100%', maxWidth: 380, textAlign: 'center' }}>
         <div style={{ fontWeight: 800, color: urgent ? '#DC2626' : '#16A34A' }}>
-          NEW RIDE • {Math.max(0, countdown)}s {urgent ? '— HURRY!' : ''}
+          NEW RIDE • {safeCountdown}s {urgent ? '— HURRY!' : ''}
         </div>
-        {/* FIX: Progress bar - driver sees time left, was just a number */}
         <div style={{ height: 6, borderRadius: 3, background: soft, marginTop: 10, overflow: 'hidden' }}>
-          <div style={{ width: `${Math.max(0, Math.min(100, (countdown / 30) * 100))}%`, height: '100%', background: urgent ? '#DC2626' : '#0066FF', transition: 'width 1s linear' }} />
+          <div style={{ width: `${Math.max(0, Math.min(100, (safeCountdown / 30) * 100))}%`, height: '100%', background: urgent ? '#DC2626' : '#0066FF', transition: 'width 1s linear' }} />
         </div>
         <h1 style={{ fontSize: 44, margin: '12px 0' }}>R{fare.toFixed(2)}</h1>
         {ride.distance_km != null && (

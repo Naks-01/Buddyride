@@ -38,6 +38,8 @@ export function NavigationMenu({ profile, onSignOut, isOpen: propIsOpen, onClose
   const [driverStatRating, setDriverStatRating] = useState<number | null>(null)
   const [driverStatsLoading, setDriverStatsLoading] = useState(false)
   const [driverStatsError, setDriverStatsError] = useState('')
+  const [offerAccepted, setOfferAccepted] = useState(0)
+  const [offerDeclined, setOfferDeclined] = useState(0)
   const [avatarUrl, setAvatarUrl] = useState(profile?.avatar_url || '')
   const [photoError, setPhotoError] = useState('')
   const [photoUploading, setPhotoUploading] = useState(false)
@@ -51,18 +53,17 @@ export function NavigationMenu({ profile, onSignOut, isOpen: propIsOpen, onClose
   const isOpen = isControlled ? propIsOpen : internalOpen
   const userName = profileName || propName || profile?.full_name || 'Driver'
   const phone = profilePhone || propPhone || profile?.phone || profile?.phone_number || 'Phone number not available'
-  const balance = 0
   const totalTrips = driverStatRides.length
-  const acceptedTrips = driverStatRides.filter((trip) => ['completed', 'accepted', 'in_progress'].includes(trip.status || '')).length
   const cancelledByDriver = driverStatRides.filter((trip) => trip.status === 'cancelled_by_driver' || (trip.status === 'cancelled' && trip.cancelled_by === profile?.id)).length
   const hasRating = driverStatRating !== null || profile?.rating != null
   const ratingNum = driverStatRating !== null ? driverStatRating : (profile?.rating != null ? Number(profile.rating) : null)
   const rating = ratingNum != null ? ratingNum.toFixed(2) : 'No rating yet'
-  const acceptanceRate = totalTrips > 0 ? Math.round((acceptedTrips / totalTrips) * 100) : null
+  // FIXED: Acceptance from real offers in ride_requests, not from rides table (declines never appear in rides)
+  const offerTotal = offerAccepted + offerDeclined
+  const acceptanceRate = offerTotal > 0 ? Math.round((offerAccepted / offerTotal) * 100) : null
   const cancellationRate = totalTrips > 0 ? ((cancelledByDriver / totalTrips) * 100).toFixed(1) : null
   const driverScore = totalTrips > 0 && ratingNum != null && acceptanceRate != null && cancellationRate != null ? Math.round((ratingNum * 20 * 0.4) + (acceptanceRate * 0.3) + ((100 - Number(cancellationRate)) * 0.3)) : null
   const completedRides = rides.filter((ride) => ['completed', 'rated'].includes(ride.status || ''))
-  // FIX: Bundle model - driver keeps 100% of fare, no driver_earnings column - was selecting missing column and crashing
   const earningsFor = (ride: DriverRide) => Number(ride.fare || 0)
   const totalEarned = completedRides.reduce((total, ride) => total + earningsFor(ride), 0)
   const today = new Date()
@@ -81,7 +82,6 @@ export function NavigationMenu({ profile, onSignOut, isOpen: propIsOpen, onClose
     if (!profileName.trim()) { setProfileMessage('Enter your full name.'); return }
     setProfileSaving(true); setProfileMessage('')
     try {
-      // FIX: Don't wipe phone if blank - was saving empty string
       const patch: any = { full_name: profileName.trim() }
       if (profilePhone.trim()) { patch.phone = profilePhone.trim(); patch.phone_number = profilePhone.trim() }
       const { error } = await supabase.from('profiles').update(patch).eq('id', profile.id)
@@ -114,10 +114,16 @@ export function NavigationMenu({ profile, onSignOut, isOpen: propIsOpen, onClose
     void Promise.all([
       supabase.from('rides').select('status,driver_rating,cancelled_by').eq('driver_id', profile.id).limit(500),
       supabase.from('profiles').select('rating').eq('id', profile.id).single(),
-    ]).then(([r, p]) => {
+      supabase.from('ride_requests').select('status').eq('driver_id', profile.id).limit(500),
+    ]).then(([r, p, o]) => {
       if (!active) return
       if (r.error) { setDriverStatsError(`Could not load trip stats: ${r.error.message}`); setDriverStatRides([]) } else setDriverStatRides((r.data || []) as DriverStatRide[])
       if (p.error) { setDriverStatsError((c) => c ? `${c} Could not load profile rating: ${p.error.message}` : `Could not load profile rating: ${p.error.message}`); setDriverStatRating(null) } else { const v = (p.data as any)?.rating; setDriverStatRating(v == null ? null : Number(v)) }
+      if (!o.error && o.data) {
+        const list = o.data as any[]
+        setOfferAccepted(list.filter(x => ['accepted', 'approved'].includes(String(x.status || '').toLowerCase())).length)
+        setOfferDeclined(list.filter(x => ['declined', 'rejected', 'expired', 'timeout'].includes(String(x.status || '').toLowerCase())).length)
+      }
       setDriverStatsLoading(false)
     }).catch((e: unknown) => { if (!active) return; setDriverStatsError(`Could not load driver stats: ${e instanceof Error ? e.message : String(e)}`); setDriverStatsLoading(false) })
     return () => { active = false }
@@ -126,7 +132,6 @@ export function NavigationMenu({ profile, onSignOut, isOpen: propIsOpen, onClose
   useEffect(() => {
     if (!isOpen || !profile?.id || !['trips', 'earnings'].includes(view)) return
     let active = true; setRidesLoading(true); setRidesError('')
-    // FIX: Removed driver_earnings from select - column does not exist, was crashing query
     let query = supabase.from('rides').select('id,pickup_address,dropoff_address,fare,created_at,started_at,ended_at,status').eq('driver_id', profile.id).order('created_at', { ascending: false })
     if (view === 'trips') query = query.limit(50)
     void query.then(({ data, error }) => { if (!active) return; if (error) { setRidesError(error.message); setRides([]) } else setRides((data || []) as DriverRide[]); setRidesLoading(false) })
@@ -221,7 +226,7 @@ export function NavigationMenu({ profile, onSignOut, isOpen: propIsOpen, onClose
             {view !== 'main' && (<section aria-label={`${view} menu`} style={{ position: 'absolute', inset: 0, zIndex: 2, padding: 20, background: '#F8F9FA', overflowY: 'auto' }}>{renderView()}</section>)}
           </aside>
         </div>, document.body)}
-      {openStat && (<div role="dialog" aria-modal="true" aria-labelledby="driver-stat-title" style={{ position: 'fixed', inset: 0, zIndex: 100001, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, background: 'rgba(0,0,0,0.65)', color: '#182230' }}><section style={{ width: 'min(360px, 100%)', padding: 20, borderRadius: 16, background: '#fff' }}><h2 id="driver-stat-title" style={{ margin: '0 0 12px', fontSize: 18 }}>{openStat === 'score' && 'Driver Score'}{openStat === 'rating' && 'Rating'}{openStat === 'accept' && 'Acceptance'}{openStat === 'cancel' && 'Cancellation'}</h2><p style={{ margin: '0 0 18px', color: '#475467' }}>{openStat === 'score' && (driverScore != null ? `${driverScore}% Driver Score — Rating ${rating} (40%) + Acceptance ${acceptanceRate}% (30%) + Non-cancel ${cancellationRate != null ? 100 - Number(cancellationRate) : 0}% (30%)` : 'No trips yet - complete trips to get a Driver Score.')}{openStat === 'rating' && (hasRating ? `${rating} Rating — Based on ${totalTrips} trips` : 'No rating yet - complete trips to get rated.')}{openStat === 'accept' && (acceptanceRate != null ? `${acceptanceRate}% Acceptance — Accepted ${acceptedTrips} of ${totalTrips} trips` : 'No trips yet.')}{openStat === 'cancel' && (cancellationRate != null ? `${cancellationRate}% Cancellation — Cancelled ${cancelledByDriver} of ${totalTrips} trips; keep below 5%` : 'No trips yet - no cancellations.')}</p>{driverStatsLoading && <p style={{ margin: '0 0 12px', color: '#475467' }}>Refreshing stats…</p>}{driverStatsError && <p role="alert" style={{ margin: '0 0 12px', color: '#B42318' }}>{driverStatsError}</p>}<button type="button" onClick={() => setOpenStat(null)} style={{ ...cardStyle, justifyContent: 'center', fontWeight: 700, cursor: 'pointer' }}>Close</button></section></div>)}
+      {openStat && (<div role="dialog" aria-modal="true" aria-labelledby="driver-stat-title" style={{ position: 'fixed', inset: 0, zIndex: 100001, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, background: 'rgba(0,0,0,0.65)', color: '#182230' }}><section style={{ width: 'min(360px, 100%)', padding: 20, borderRadius: 16, background: '#fff' }}><h2 id="driver-stat-title" style={{ margin: '0 0 12px', fontSize: 18 }}>{openStat === 'score' && 'Driver Score'}{openStat === 'rating' && 'Rating'}{openStat === 'accept' && 'Acceptance'}{openStat === 'cancel' && 'Cancellation'}</h2><p style={{ margin: '0 0 18px', color: '#475467' }}>{openStat === 'score' && (driverScore != null ? `${driverScore}% Driver Score — Rating ${rating} (40%) + Acceptance ${acceptanceRate}% (30%) + Non-cancel ${cancellationRate != null ? 100 - Number(cancellationRate) : 0}% (30%)` : 'No trips yet - complete trips to get a Driver Score.')}{openStat === 'rating' && (hasRating ? `${rating} Rating — Based on ${totalTrips} trips` : 'No rating yet - complete trips to get rated.')}{openStat === 'accept' && (acceptanceRate != null ? `${acceptanceRate}% Acceptance — Accepted ${offerAccepted} of ${offerTotal} offers` : 'No trips yet.')}{openStat === 'cancel' && (cancellationRate != null ? `${cancellationRate}% Cancellation — Cancelled ${cancelledByDriver} of ${totalTrips} trips; keep below 5%` : 'No trips yet - no cancellations.')}</p>{driverStatsLoading && <p style={{ margin: '0 0 12px', color: '#475467' }}>Refreshing stats…</p>}{driverStatsError && <p role="alert" style={{ margin: '0 0 12px', color: '#B42318' }}>{driverStatsError}</p>}<button type="button" onClick={() => setOpenStat(null)} style={{ ...cardStyle, justifyContent: 'center', fontWeight: 700, cursor: 'pointer' }}>Close</button></section></div>)}
     </>
   )
 }

@@ -9,6 +9,8 @@ import { playSound } from '../lib/sounds'
 import { encodeRoutePolyline, getRemainingRouteMetrics, parseRouteCoordinates } from '../lib/routePolyline'
 import { cleanAddress, errMsg, haversine, makeStraightFeature, normalizeCategory, toRouteFeature } from '../lib/passengerHelpers'
 
+const BLUE = '#0066FF'
+const BLUE_DARK = '#0052CC'
 const ACCEPTED = ['accepted', 'driver_assigned', 'driver_arriving']
 
 export function usePassengerRide(profile: Profile, previewRoute: any, onClearTrip: () => void) {
@@ -57,21 +59,24 @@ export function usePassengerRide(profile: Profile, previewRoute: any, onClearTri
     if (prev && Date.now() - prev.requestedAt < 15000 && haversine(prev.from, from) < 0.05) return
     const requestedAt = Date.now()
     lastPickupRouteRequestRef.current = { from, requestedAt }
-    setPickupApproachRoute({ type: 'Feature', geometry: { type: 'LineString', coordinates: [from, pickupLocation] } })
+    setPickupApproachRoute({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: [from, pickupLocation] } })
     void getTomTomRoute(from, pickupLocation).then(result => {
-      if (lastPickupRouteRequestRef.current?.requestedAt === requestedAt) setPickupApproachRoute(toRouteFeature(result))
+      if (lastPickupRouteRequestRef.current?.requestedAt === requestedAt) {
+        const f = toRouteFeature(result)
+        // FIXED: If TomTom returns nothing, keep straight blue line - don't set undefined
+        if (f) setPickupApproachRoute(f)
+      }
     }).catch(e => {
       if (lastPickupRouteRequestRef.current?.requestedAt === requestedAt) console.warn('Pickup approach route unavailable; using direct line.', e)
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mapRideStatus, driverLng, driverLat, pickupLocation?.[0], pickupLocation?.[1]])
 
-  // FIX: Decode route_polyline FIRST - toRouteFeature does NOT decode encoded strings.
-  // Old code passed encoded "w~l~F..." straight to toRouteFeature, which returned empty Feature.
-  // Map got empty Feature, drew nothing, straight fallback never ran because empty Feature is truthy.
+  // Decode route_polyline FIRST - toRouteFeature does NOT decode encoded strings alone
   const decodedSavedRoute = mapRide?.route_polyline ? parseRouteCoordinates(mapRide.route_polyline) : []
+  // FIXED: properties inside Feature, not outside
   const decodedSavedFeature = decodedSavedRoute.length >= 2
-    ? ({ type: 'Feature', geometry: { type: 'LineString', coordinates: decodedSavedRoute }, properties: {} } as any)
+    ? ({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: decodedSavedRoute } } as any)
     : null
 
   const passengerMapRoute = (() => {
@@ -82,8 +87,6 @@ export function usePassengerRide(profile: Profile, previewRoute: any, onClearTri
       if (liveDriverLocation?.coordinates && pickupLocation) return makeStraightFeature(liveDriverLocation.coordinates, pickupLocation)
       return toRouteFeature(previewRoute)
     }
-    // arrived / picked_up / en_route / on_trip / in_progress / driving_to_destination
-    // Use SAVED decoded route first - real road route from createRide
     if (decodedSavedFeature) return decodedSavedFeature
     if (mapRideStatus === 'in_progress' && liveDriverLocation?.coordinates && mapRide.dropoff_lng != null) {
       return makeStraightFeature(liveDriverLocation.coordinates, [Number(mapRide.dropoff_lng), Number(mapRide.dropoff_lat)])
@@ -91,7 +94,8 @@ export function usePassengerRide(profile: Profile, previewRoute: any, onClearTri
     return toRouteFeature(previewRoute)
   })()
 
-  const passengerMapRouteColor = ACCEPTED.includes(mapRideStatus) ? '#7D8796' : '#2A5BD7'
+  // FIXED: Blue dominates - no grey #7D8796, no off-blue #2A5BD7
+  const passengerMapRouteColor = BLUE
   const passengerMapRouteDashed = ACCEPTED.includes(mapRideStatus)
 
   const routeRemaining = rideStatus === 'in_progress' && ride?.route_polyline && liveDriverLocation

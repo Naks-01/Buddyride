@@ -1,4 +1,4 @@
-/* ===== BuddyRide - Base - FIXED Bolt + Bro Cabs + inDrive Lite ===== */
+/* ===== BuddyRide - Base - BLUE DOMINANT ===== */
 :root {
   font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   font-synthesis: none;
@@ -6,7 +6,7 @@
   color-scheme: dark light;
 }
 
-/* THEME TOKENS - Single source of truth */
+/* THEME TOKENS - Single source of truth - BLUE DOMINANT */
 :root, [data-theme="dark"] {
   --bg: #0b1120;
   --bg-2: #111a2a;
@@ -21,8 +21,8 @@
   --border-2: #344258;
   --input-bg: #1a2332;
   --input-border: #394456;
-  --brand: #ff6b00;
-  --brand-2: #ff9855;
+  --brand: #0066FF;
+  --brand-2: #0052CC;
   --green: #16a34a;
   --green-bg: #166534;
   --red: #ef4444;
@@ -50,8 +50,8 @@
   --border-2: rgba(0, 0, 0, 0.1);
   --input-bg: #f5f5f7;
   --input-border: rgba(0, 0, 0, 0.08);
-  --brand: #ff6b00;
-  --brand-2: #ff8a3d;
+  --brand: #0066FF;
+  --brand-2: #0052CC;
   --green: #16a34a;
   --green-bg: #dcfce7;
   --red: #ef4444;
@@ -133,7 +133,7 @@ input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="h
   margin-top: 7px;
 }
 input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="hidden"]):not([type="range"])::placeholder { color: var(--muted-2); }
-input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="hidden"]):not([type="range"]):focus { border-color: var(--brand); box-shadow: 0 0 0 3px rgba(255, 107, 0, 0.15); }
+input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="hidden"]):not([type="range"]):focus { border-color: var(--brand); box-shadow: 0 0 0 3px rgba(0, 102, 255, 0.15); }
 input[type="hidden"], input[hidden] { display: none !important; width: 0; height: 0; padding: 0; margin: 0; border: 0; }
 input[name="otp"] { text-align: center; letter-spacing: 6px; font-size: 22px !important; font-weight: 800; }
 textarea, select {
@@ -145,7 +145,7 @@ textarea, select {
   border-radius: 12px;
   outline: none;
 }
-textarea:focus, select:focus { border-color: var(--brand); box-shadow: 0 0 0 3px rgba(255, 107, 0, 0.15); }
+textarea:focus, select:focus { border-color: var(--brand); box-shadow: 0 0 0 3px rgba(0, 102, 255, 0.15); }
 textarea::placeholder { color: var(--muted-2); }
 label { display: block; font-size: 13px; font-weight: 700; color: var(--muted); }
 
@@ -162,7 +162,7 @@ label { display: block; font-size: 13px; font-weight: 700; color: var(--muted); 
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
 }
-[data-theme="light"] .auth-page { background: radial-gradient(ellipse at top, #fff7ed 0, #f5f5f7 65%); }
+[data-theme="light"] .auth-page { background: radial-gradient(ellipse at top, #E6F0FF 0, #f5f5f7 65%); }
 .auth-card {
   width: min(450px, 100%);
   padding: 30px;
@@ -295,7 +295,7 @@ form { display: grid; gap: 15px; }
 
 /* ===== Splash Intro ===== */
 .splash-intro { position: relative; overflow: hidden; background: radial-gradient(ellipse at 50% 42%, #1d3552 0, var(--bg) 68%); }
-.splash-intro:before, .splash-intro:after { content: ""; position: absolute; width: 290px; height: 290px; border: 1px solid rgba(255, 107, 0, 0.19); border-radius: 50%; animation: logo-ring 2.3s ease-out infinite; pointer-events: none; }
+.splash-intro:before, .splash-intro:after { content: ""; position: absolute; width: 290px; height: 290px; border: 1px solid rgba(0, 102, 255, 0.19); border-radius: 50%; animation: logo-ring 2.3s ease-out infinite; pointer-events: none; }
 .splash-intro:after { animation-delay: 0.65s; }
 .splash-orbit { position: relative; z-index: 1; animation: logo-arrive 0.85s cubic-bezier(0.2, 0.8, 0.2, 1) both; }
 .splash-intro .brand { margin: 0; gap: 0; }
@@ -330,11 +330,11 @@ form { display: grid; gap: 15px; }
 .ride-sheet button[disabled] { opacity: 0.58; }
 .ride-sheet .ride-card, .ride-sheet .ride-status, .ride-sheet .fare-card { background: var(--ride-surface); border: 1px solid var(--ride-border); border-radius: 24px; box-shadow: var(--shadow); color: var(--ride-text); }
 
-/* ===== BRO CABS + INDRIVE LITE - NEW ===== */
+/* ===== BRO CABS + INDRIVE LITE - NEW - BLUE ===== */
 .bros-row { display: flex; gap: 10px; overflow-x: auto; padding: 4px 0 10px; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
 .bros-row::-webkit-scrollbar { display: none; }
 .bro-card { min-width: 92px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 16px; padding: 12px 10px; display: grid; gap: 6px; justify-items: center; text-align: center; cursor: pointer; flex-shrink: 0; }
-.bro-card.active { border-color: var(--brand); background: rgba(255, 107, 0, 0.12); }
+.bro-card.active { border-color: var(--brand); background: rgba(0, 102, 255, 0.12); }
 .bro-card img { width: 48px; height: 48px; border-radius: 50%; object-fit: cover; background: var(--subtle); }
 .bro-card strong { font-size: 12px; line-height: 1.2; }
 .bro-card span { font-size: 11px; color: var(--muted); }
@@ -358,7 +358,7 @@ form { display: grid; gap: 15px; }
 .call-btn-big:active { transform: scale(0.98); }
 .chat-quick-row { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 6px; -webkit-overflow-scrolling: touch; }
 .chat-quick-row button { flex-shrink: 0; min-height: 36px !important; height: 36px; padding: 8px 12px !important; font-size: 13px; background: var(--subtle) !important; color: var(--text); border: 1px solid var(--border); border-radius: 999px; }
-.sepedi-badge { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 999px; background: rgba(255, 107, 0, 0.12); border: 1px solid rgba(255, 107, 0, 0.3); color: var(--brand); font-size: 12px; font-weight: 800; }
+.sepedi-badge { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 999px; background: rgba(0, 102, 255, 0.12); border: 1px solid rgba(0, 102, 255, 0.3); color: var(--brand); font-size: 12px; font-weight: 800; }
 .cash-badge { display: inline-flex; padding: 6px 10px; border-radius: 999px; background: #dcfce7; color: #166534; font-size: 12px; font-weight: 800; }
 [data-theme="dark"] .cash-badge { background: #14532d; color: #bbf7d0; }
 .incoming-call-sheet { text-align: center; padding-top: 8px; }
@@ -512,7 +512,7 @@ form { display: grid; gap: 15px; }
   font-weight: 800;
   letter-spacing: .13em;
 }
-.landing-eyebrow span { color: #ff9a4a; font-size: 17px; }
+.landing-eyebrow span { color: #a9ccff; font-size: 17px; }
 .landing-hero h1 {
   max-width: 630px;
   margin: 18px 0 0;
@@ -537,8 +537,8 @@ form { display: grid; gap: 15px; }
   font-size: 14px;
   font-weight: 800;
 }
-.landing-cta-primary { display: inline-flex; align-items: center; gap: 12px; color: #fff; background: #f47b20; box-shadow: 0 8px 22px rgba(244,123,32,.23); }
-.landing-cta-primary:hover { background: #e86d12; }
+.landing-cta-primary { display: inline-flex; align-items: center; gap: 12px; color: #fff; background: #0066FF; box-shadow: 0 8px 22px rgba(0,102,255,.23); }
+.landing-cta-primary:hover { background: #0052CC; }
 .landing-cta-secondary { color: #fff; background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.3); }
 .landing-cta-secondary:hover { background: rgba(255,255,255,.15); }
 .landing-trust-row { display: flex; flex-wrap: wrap; gap: 10px 18px; margin-top: 25px; color: #d4dfeb; font-size: 12px; font-weight: 600; }
@@ -578,8 +578,8 @@ form { display: grid; gap: 15px; }
 }
 .landing-map-road { fill: none; stroke: #fff; stroke-width: 17; stroke-linecap: round; }
 .landing-map-road-light { stroke: #dbe6f2; stroke-width: 9; }
-.landing-map-route { fill: none; stroke: #f47b20; stroke-width: 6; stroke-linecap: round; stroke-dasharray: 1 1; }
-.landing-map-stop { fill: #fff; stroke: #f47b20; stroke-width: 6; }
+.landing-map-route { fill: none; stroke: #0066FF; stroke-width: 6; stroke-linecap: round; stroke-dasharray: 1 1; }
+.landing-map-stop { fill: #fff; stroke: #0066FF; stroke-width: 6; }
 .landing-map-stop-end { stroke: #0066ff; }
 .landing-map-car rect { fill: #0066ff; }
 .landing-map-car path { fill: #cfe3ff; }

@@ -3,16 +3,26 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#111827" />
+    <!-- FIXED: Was #111827 dark grey - clashed with BuddyRide blue header / splash, status bar looked like a different app. Now BuddyRide blue. -->
+    <meta name="theme-color" content="#0066FF" />
     <meta name="description" content="BuddyRide - Limpopo e-hailing. Safe rides in Polokwane, Seshego, Mankweng, Bendor and across Limpopo. Cash & card. 8am-8pm daily." />
+    <!-- FIXED: Was no OG tags - WhatsApp / Facebook share showed blank / no image. Now OG + Twitter. -->
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="BuddyRide - Limpopo e-Hailing | Polokwane Rides" />
+    <meta property="og:description" content="Safe rides in Polokwane, Seshego, Mankweng, Bendor and across Limpopo. Cash & card. 8am-8pm daily." />
+    <meta property="og:image" content="./buddyride-logo-main.jpg" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="BuddyRide - Limpopo e-Hailing | Polokwane Rides" />
+    <meta name="twitter:description" content="Safe rides in Polokwane, Seshego, Mankweng, Bendor and across Limpopo. Cash & card. 8am-8pm daily." />
+    <meta name="twitter:image" content="./buddyride-logo-main.jpg" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="BuddyRide" />
-    <link rel="manifest" href="/manifest.json" />
-    <link rel="icon" type="image/jpeg" href="/buddyride-logo-main.jpg" />
-    <link rel="apple-touch-icon" href="/buddyride-logo-main.jpg" />
-    <!-- FIXED: Was BuddyRide1 -->
+    <!-- FIXED: Was /manifest.json, /buddyride-logo-main.jpg - absolute paths 404 on Capacitor file:// (vite base is ./). Now relative. -->
+    <link rel="manifest" href="./manifest.json" />
+    <link rel="icon" type="image/jpeg" href="./buddyride-logo-main.jpg" />
+    <link rel="apple-touch-icon" href="./buddyride-logo-main.jpg" />
     <title>BuddyRide - Limpopo e-Hailing | Polokwane Rides</title>
   </head>
   <body>

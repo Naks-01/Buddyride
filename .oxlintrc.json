@@ -1,8 +1,31 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "plugins": ["react", "typescript", "oxc"],
+  "categories": {
+    "correctness": "error",
+    "suspicious": "warn",
+    "perf": "warn",
+    "nursery": "off"
+  },
   "rules": {
     "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
+    "react/only-export-components": ["warn", { "allowConstantExport": true }],
+    "no-debugger": "error",
+    "no-console": "warn",
+    "no-unused-vars": "warn",
+    "typescript/no-unused-vars": "warn",
+    "typescript/no-explicit-any": "warn",
+    "typescript/no-non-null-assertion": "warn",
+    "react/no-array-index-key": "warn",
+    "react/no-danger": "error"
+  },
+  "ignorePatterns": ["dist", "node_modules", "android", "ios", "capacitor.config.*", "public/sw.js"],
+  "overrides": [
+    {
+      "files": ["tests/**/*.mjs", "**/*.test.*"],
+      "rules": {
+        "no-console": "off"
+      }
+    }
+  ]
 }

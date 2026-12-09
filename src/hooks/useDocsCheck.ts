@@ -2,9 +2,6 @@ import { useEffect, useState, useCallback, useRef } from 'react'
 import { supabase } from '../lib/supabase'
 import { REQUIRED_DOCS, normalizeDocType } from '../lib/driverDocuments'
 
-// YOUR REAL 15 - from Supabase video - NO insurance, NO bank, NO proof_of_address
-// This is the SINGLE SOURCE OF TRUTH, same as DriverHome.tsx
-
 function isApprovedStatus(status: string) {
   const s = String(status || '').toUpperCase().trim()
   return s === 'VERIFIED' || s === 'APPROVED' || s === 'APPROVED_TO_DRIVE' || s === 'VERIFIED_APPROVED' || s === 'ACCEPTED'
@@ -40,18 +37,20 @@ export function useDocsCheck(driverId: string, requiredCount?: number) {
 
       const docs = (data || []) as any[]
 
-      // Map: normalized doc_type -> doc (keep latest by updated_at)
+      // Map: normalized doc_type -> doc (keep latest by updated_at, fallback created_at)
       const map = new Map<string, any>()
       for (const d of docs) {
         const key = normalizeDocType(d.doc_type || d.document_type || d.type || d.name || '')
         if (!key) continue
         const existing = map.get(key)
-        if (!existing || new Date(d.updated_at || 0) > new Date(existing.updated_at || 0)) {
+        // FIXED: Fallback to created_at - was updated_at || 0, tied at epoch when updated_at null
+        const dTime = new Date(d.updated_at || d.created_at || 0).getTime()
+        const eTime = existing ? new Date(existing.updated_at || existing.created_at || 0).getTime() : -1
+        if (!existing || dTime > eTime) {
           map.set(key, d)
         }
       }
 
-      // Count using SAME list as DriverHome
       const required = REQUIRED_DOCS
       const total = requiredCount ?? required.length
 
@@ -73,9 +72,6 @@ export function useDocsCheck(driverId: string, requiredCount?: number) {
       setTotalDocs(total)
       setMissingDocs(missing)
 
-      // VERIFIED = all REQUIRED_DOCS are APPROVED in driver_documents
-      // DO NOT require profiles.is_verified or driver_vehicles.is_approved
-      // Admin approves docs only - that's what your Admin UI does
       const allApproved = approved >= total
       setVerified(allApproved)
       setDocsOk(allApproved)
@@ -84,6 +80,9 @@ export function useDocsCheck(driverId: string, requiredCount?: number) {
       setError(e?.message || 'Could not check documents')
       setDocsOk(false)
       setVerified(false)
+      // FIXED: Reset stale counts on error - was showing old approved count when check failed
+      setApprovedCount(0)
+      setMissingDocs(REQUIRED_DOCS.map(d => d.type))
     } finally {
       if (reqId === reqIdRef.current) setLoading(false)
     }

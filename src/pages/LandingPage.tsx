@@ -45,7 +45,7 @@ export default function LandingPage({ onLogin, onDriverLogin }: { onLogin: () =>
     <div className="landing-page">
       <header className="landing-header">
         {!logoFailed ? (
-          <img src={logoCandidates[logoIndex]} alt="" className="landing-logo" onError={() => setLogoIndex(i => i + 1)} />
+          <img src={logoCandidates[logoIndex]} alt="BuddyRide logo" className="landing-logo" onError={() => setLogoIndex(i => i + 1)} />
         ) : (
           <div className="landing-logo-fallback" aria-hidden="true">🚗</div>
         )}

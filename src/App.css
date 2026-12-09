@@ -2,17 +2,19 @@
   font-size: 16px;
   padding: 5px 10px;
   border-radius: 5px;
-  color: var(--accent);
-  background: var(--accent-bg);
+  /* FIXED: Was var(--accent) with no fallback - if BuddyRide theme doesn't define these, color/background become invalid / invisible. Now fallbacks. */
+  color: var(--accent, #0066FF);
+  background: var(--accent-bg, #E6F0FF);
   border: 2px solid transparent;
   transition: border-color 0.3s;
   margin-bottom: 24px;
+  cursor: pointer;
 
   &:hover {
-    border-color: var(--accent-border);
+    border-color: var(--accent-border, #B3D1FF);
   }
   &:focus-visible {
-    outline: 2px solid var(--accent);
+    outline: 2px solid var(--accent, #0066FF);
     outline-offset: 2px;
   }
 }
@@ -29,6 +31,9 @@
 
   .base {
     width: 170px;
+    /* FIXED: Was fixed 170px - overflowed on 320px phones. Now shrinks. */
+    max-width: 100%;
+    height: auto;
     position: relative;
     z-index: 0;
   }
@@ -54,6 +59,18 @@
     transform: perspective(2000px) rotateZ(300deg) rotateX(40deg) rotateY(39deg)
       scale(0.8);
   }
+
+  /* FIXED: Was no mobile hero - 3D badges overflowed / overlapped on small screens */
+  @media (max-width: 480px) {
+    .framework {
+      top: 22px;
+      height: 20px;
+    }
+    .vite {
+      top: 78px;
+      height: 18px;
+    }
+  }
 }
 
 #center {
@@ -72,12 +89,15 @@
 
 #next-steps {
   display: flex;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--border, #E4E7EC);
   text-align: left;
 
   & > div {
     flex: 1 1 0;
     padding: 32px;
+    /* FIXED: Was flex:1 1 0 + padding, without box-sizing content could overflow on narrow divs */
+    box-sizing: border-box;
+    min-width: 0;
     @media (max-width: 1024px) {
       padding: 24px 20px;
     }
@@ -96,11 +116,11 @@
 }
 
 #docs {
-  border-right: 1px solid var(--border);
+  border-right: 1px solid var(--border, #E4E7EC);
 
   @media (max-width: 1024px) {
     border-right: none;
-    border-bottom: 1px solid var(--border);
+    border-bottom: 1px solid var(--border, #E4E7EC);
   }
 }
 
@@ -116,10 +136,10 @@
   }
 
   a {
-    color: var(--text-h);
+    color: var(--text-h, #182230);
     font-size: 16px;
     border-radius: 6px;
-    background: var(--social-bg);
+    background: var(--social-bg, #F2F4F7);
     display: flex;
     padding: 6px 12px;
     align-items: center;
@@ -128,7 +148,12 @@
     transition: box-shadow 0.3s;
 
     &:hover {
-      box-shadow: var(--shadow);
+      box-shadow: var(--shadow, 0 2px 8px rgba(0, 0, 0, 0.08));
+    }
+    /* FIXED: Was no focus style on links - keyboard users couldn't see focus */
+    &:focus-visible {
+      outline: 2px solid var(--accent, #0066FF);
+      outline-offset: 2px;
     }
     .button-icon {
       height: 18px;
@@ -142,7 +167,9 @@
     justify-content: center;
 
     li {
-      flex: 1 1 calc(50% - 8px);
+      /* FIXED: Was calc(50% - 8px) - with gap 8px, 2 items = 100% - 8px, left 8px slack / uneven. Now 50% - 4px (half gap). */
+      flex: 1 1 calc(50% - 4px);
+      box-sizing: border-box;
     }
 
     a {
@@ -155,7 +182,7 @@
 
 #spacer {
   height: 88px;
-  border-top: 1px solid var(--border);
+  border-top: 1px solid var(--border, #E4E7EC);
   @media (max-width: 1024px) {
     height: 48px;
   }
@@ -171,14 +198,28 @@
     position: absolute;
     top: -4.5px;
     border: 5px solid transparent;
+    /* FIXED: Was pseudo-elements could block clicks on content below (no pointer-events) */
+    pointer-events: none;
   }
 
   &::before {
     left: 0;
-    border-left-color: var(--border);
+    border-left-color: var(--border, #E4E7EC);
   }
   &::after {
     right: 0;
-    border-right-color: var(--border);
+    border-right-color: var(--border, #E4E7EC);
+  }
+}
+
+/* FIXED: Was no reduced-motion - 3D transforms + transitions kept animating for users who asked for no motion */
+@media (prefers-reduced-motion: reduce) {
+  .counter,
+  #next-steps ul a {
+    transition: none;
+  }
+  .hero .framework,
+  .hero .vite {
+    transform: none;
   }
 }

@@ -39,9 +39,17 @@ export function useTripFlow(opts: TripFlowOpts) {
   const { profileId, location, lastLoc, onRide, onIncomingClear, onReloadBundle, onOpenRating, notify, go, stopSound, clearTimer } = opts
   const busyRef = useRef(false)
 
+  // FIXED: Fall back to lastLoc - location can be null for a few seconds when GPS drops
+  const getCoords = () => location || lastLoc.current
+
   const arrivalDistanceMeters = (ride: Ride | null) => {
-    if (!ride || !location) return null
-    return getDistanceKm(location[1], location[0], Number(ride.pickup_lat), Number(ride.pickup_lng)) * 1000
+    if (!ride) return null
+    const coords = getCoords()
+    if (!coords) return null
+    const pickupLat = Number(ride.pickup_lat)
+    const pickupLng = Number(ride.pickup_lng)
+    if (!Number.isFinite(pickupLat) || !Number.isFinite(pickupLng)) return null
+    return getDistanceKm(coords[1], coords[0], pickupLat, pickupLng) * 1000
   }
 
   const canArrive = (ride: Ride | null) => {
@@ -65,12 +73,15 @@ export function useTripFlow(opts: TripFlowOpts) {
   }
 
   async function decline(id: string) {
+    if (busyRef.current) return
+    busyRef.current = true
     clearTimer(); stopSound()
     try {
       const { error } = await supabase.rpc('decline_ride', { ride_id_param: id, driver_id_param: profileId })
       if (error) throw error
       onIncomingClear()
     } catch (e) { notify(`Could not decline this ride: ${e instanceof Error ? e.message : String(e)}`) }
+    finally { busyRef.current = false }
   }
 
   async function handleTripAction(ride: Ride | null) {
@@ -81,7 +92,7 @@ export function useTripFlow(opts: TripFlowOpts) {
     if (status === 'cancelled') { notify('Cannot complete a cancelled ride.'); busyRef.current = false; return }
     try {
       if (status === 'accepted') {
-        const coords = location || lastLoc.current
+        const coords = getCoords()
         if (!coords) { notify('Waiting for a valid GPS location before confirming arrival.'); return }
         const d = getDistanceKm(coords[1], coords[0], Number(ride.pickup_lat), Number(ride.pickup_lng)) * 1000
         if (!Number.isFinite(d) || d > ARRIVAL_RADIUS_M) { notify(`Move within ${ARRIVAL_RADIUS_M} metres of the pickup. You are about ${Math.round(d)} metres away.`); return }

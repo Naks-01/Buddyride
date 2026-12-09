@@ -11,6 +11,12 @@ const SUPPORT_WHATSAPP = 'https://wa.me/27641018991'
 const TOTAL_EXPECTED = REQUIRED_DOCS.length
 const IDENTITY_TYPES = new Set(['profile_photo', 'selfie', 'sa_id', 'drivers_license'])
 
+// FIXED: Same approved list everywhere - was only 'approved'
+function isApprovedStatus(status: string) {
+  const s = String(status || '').toUpperCase().trim()
+  return s === 'VERIFIED' || s === 'APPROVED' || s === 'APPROVED_TO_DRIVE' || s === 'VERIFIED_APPROVED' || s === 'ACCEPTED'
+}
+
 export default function DriverProfile({ onBack }: { onBack?: () => void }) {
   const [driver, setDriver] = useState({
     name: 'Driver', tier: 'New', avatar: '', score: 0, hasScore: false, rating: 0, hasRating: false,
@@ -41,17 +47,25 @@ export default function DriverProfile({ onBack }: { onBack?: () => void }) {
       try { const { data } = await supabase.from('driver_vehicles').select('*').eq('driver_id', user.id).maybeSingle(); vehicleData = data } catch { vehicleData = null }
       let bundleCredits = 0
       try {
-        const { data: bundles } = await supabase.from('driver_bundles').select('trips_remaining').eq('driver_id', user.id).eq('status', 'active').gt('trips_remaining', 0).gt('expires_at', new Date().toISOString())
+        // FIXED: Include NULL expiry - was .gt('expires_at', now) only
+        const { data: bundles } = await supabase.from('driver_bundles').select('trips_remaining').eq('driver_id', user.id).eq('status', 'active').gt('trips_remaining', 0).or(`expires_at.gt.${new Date().toISOString()},expires_at.is.null`)
         bundleCredits = (bundles as any[] || []).reduce((s, b) => s + Number(b.trips_remaining || 0), 0)
       } catch {}
       let acceptance = 0, hasTrips = false, rating = 0, hasRating = false, earnings = 0, totalFare = 0, cancellation = 0, tripsCount = 0
       try {
         const { data: rides } = await supabase.from('rides').select('id,status,fare,cancelled_by,pickup_address,dropoff_address,created_at').eq('driver_id', user.id).order('created_at', { ascending: false }).limit(100)
+        // FIXED: Acceptance from real offers - declines never appear in rides table
+        try {
+          const { data: offers } = await supabase.from('ride_requests').select('status').eq('driver_id', user.id).limit(500)
+          const list = (offers || []) as any[]
+          const acc = list.filter(o => ['accepted', 'approved'].includes(String(o.status || '').toLowerCase())).length
+          const dec = list.filter(o => ['declined', 'rejected', 'expired', 'timeout'].includes(String(o.status || '').toLowerCase())).length
+          if (acc + dec > 0) acceptance = Math.round((acc / (acc + dec)) * 100)
+        } catch {}
         if (rides && rides.length > 0) {
           hasTrips = true
-          const acceptedStates = ['accepted', 'driver_assigned', 'driver_arriving', 'arrived', 'picked_up', 'in_progress', 'en_route', 'on_trip', 'driving_to_destination', 'completed', 'rated']
-          acceptance = Math.round((rides.filter(r => acceptedStates.includes(String(r.status).toLowerCase())).length / rides.length) * 100)
-          cancellation = Math.round((rides.filter(r => r.status === 'cancelled' && (r as any).cancelled_by === user.id).length / rides.length) * 100 * 10) / 10
+          // FIXED: Include cancelled_by_driver - was only 'cancelled' + cancelled_by
+          cancellation = Math.round((rides.filter(r => r.status === 'cancelled_by_driver' || (r.status === 'cancelled' && (r as any).cancelled_by === user.id)).length / rides.length) * 100 * 10) / 10
           const completed = rides.filter(r => r.status === 'completed' || r.status === 'rated')
           tripsCount = completed.length; totalFare = completed.reduce((sum, r: any) => sum + Number(r.fare || 0), 0); earnings = totalFare
           setTrips(rides.slice(0, 20)); setTotalFares(totalFare)
@@ -60,15 +74,15 @@ export default function DriverProfile({ onBack }: { onBack?: () => void }) {
       } catch {}
       let docsApproved = 0, docsUploaded = 0, identityUploaded = 0
       try {
-        const { data: docs } = await supabase.from('driver_documents').select('doc_type,document_type,status,file_url,document_url').eq('driver_id', user.id)
+        // FIXED: Order by created_at desc so latest map keeps latest, not random first row
+        const { data: docs } = await supabase.from('driver_documents').select('doc_type,document_type,status,file_url,document_url').eq('driver_id', user.id).order('created_at', { ascending: false })
         const latest = new Map<string, any>()
         for (const d of (docs || [])) { const key = normalizeKey(String((d as any).doc_type || (d as any).document_type || '')); if (!key) continue; if (!latest.has(key)) latest.set(key, d) }
         for (const [key, d] of latest) {
           const hasFile = Boolean((d as any).file_url || (d as any).document_url)
           if (hasFile) docsUploaded++
           if (hasFile && IDENTITY_TYPES.has(key)) identityUploaded++
-          // FIX: Only count approved if file still exists - was counting approved even if file deleted
-          if (hasFile && String((d as any).status || '').toLowerCase() === 'approved') docsApproved++
+          if (hasFile && isApprovedStatus((d as any).status)) docsApproved++
         }
       } catch {}
       const rawPhone = profile?.phone_number || profile?.phone || (user as any).phone || ''

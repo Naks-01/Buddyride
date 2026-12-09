@@ -4,6 +4,8 @@ import 'maplibre-gl/dist/maplibre-gl.css'
 import { parseRouteCoordinates } from '../lib/routePolyline'
 
 const TOMTOM_KEY = import.meta.env.VITE_TOMTOM_API_KEY as string
+const BLUE = '#0066FF'
+const BLUE_DARK = '#0052CC'
 
 function makeMarker(bg: string, size: number, emoji?: string) {
   const el = document.createElement('div')
@@ -22,9 +24,9 @@ function makeMarker(bg: string, size: number, emoji?: string) {
 }
 
 function isValidLocation(location?: [number, number] | null): location is [number, number] {
-  return Boolean(location && Number.isFinite(location[0]) && Number.isFinite(location[1])
-    && location[0] >= -180 && location[0] <= 180 && location[1] >= -90 && location[1] <= 90
-    && location[0] !== 0 && location[1] !== 0)
+  return Boolean(location && Number.isFinite(Number(location[0])) && Number.isFinite(Number(location[1]))
+    && Number(location[0]) >= -180 && Number(location[0]) <= 180 && Number(location[1]) >= -90 && Number(location[1]) <= 90
+    && Number(location[0]) !== 0 && Number(location[1]) !== 0)
 }
 
 function getStyle(theme: 'dark' | 'light') {
@@ -38,21 +40,28 @@ function getStyle(theme: 'dark' | 'light') {
 
 function extractCoords(route: any): [number, number][] {
   if (!route) return []
-  if (route.type === 'Feature' && route.geometry?.coordinates?.length) return route.geometry.coordinates as [number, number][]
-  if (route.geometry?.coordinates?.length) return route.geometry.coordinates as [number, number][]
-  if (Array.isArray(route) && Array.isArray(route[0])) return route as [number, number][]
-  try { return parseRouteCoordinates(route) } catch { return [] }
+  try {
+    // FIXED: Always go through parseRouteCoordinates - it handles encoded string, GeoJSON, TomTom legs, string numbers
+    const parsed = parseRouteCoordinates(route)
+    if (parsed.length >= 2) return parsed
+    if (route.type === 'Feature' && route.geometry?.coordinates?.length) return route.geometry.coordinates.map((c: any) => [Number(c[0]), Number(c[1])] as [number, number]).filter((c: any) => Number.isFinite(c[0]) && Number.isFinite(c[1]))
+    if (route.geometry?.coordinates?.length) return route.geometry.coordinates.map((c: any) => [Number(c[0]), Number(c[1])] as [number, number]).filter((c: any) => Number.isFinite(c[0]) && Number.isFinite(c[1]))
+    if (Array.isArray(route) && Array.isArray(route[0])) return route.map((c: any) => [Number(c[0]), Number(c[1])] as [number, number]).filter((c: any) => Number.isFinite(c[0]) && Number.isFinite(c[1]))
+    return parsed
+  } catch { return [] }
 }
 
 function getRouteKey(coords: [number, number][]): string {
   if (!coords.length) return 'none'
+  // FIXED: Coerce to Number before toFixed - string coords crashed here before
   const first = coords[0]
   const last = coords[coords.length - 1]
   const mid = coords[Math.floor(coords.length / 2)]
-  return `${coords.length}|${first[0].toFixed(4)},${first[1].toFixed(4)}|${mid[0].toFixed(4)},${mid[1].toFixed(4)}|${last[0].toFixed(4)},${last[1].toFixed(4)}`
+  const fmt = (c: [number, number]) => `${Number(c[0]).toFixed(4)},${Number(c[1]).toFixed(4)}`
+  return `${coords.length}|${fmt(first)}|${fmt(mid)}|${fmt(last)}`
 }
 
-export function PassengerTomTomMap({ center, route, driverLocation, pickupLocation, accuracy, availableCars = [], theme = 'light', routeColor = '#2A5BD7', routeDashed = false, fitRoute = true, onMapMove }: { center: [number, number] | null; route?: any; driverLocation?: [number, number]; pickupLocation?: [number, number]; accuracy?: number | null; availableCars?: any[]; theme?: 'dark' | 'light'; routeColor?: string; routeDashed?: boolean; fitRoute?: boolean; onMapMove?: (coords: [number, number]) => void }) {
+export function PassengerTomTomMap({ center, route, driverLocation, pickupLocation, accuracy, availableCars = [], theme = 'light', routeColor = BLUE, routeDashed = false, fitRoute = true, onMapMove }: { center: [number, number] | null; route?: any; driverLocation?: [number, number]; pickupLocation?: [number, number]; accuracy?: number | null; availableCars?: any[]; theme?: 'dark' | 'light'; routeColor?: string; routeDashed?: boolean; fitRoute?: boolean; onMapMove?: (coords: [number, number]) => void }) {
   const [mapFailed, setMapFailed] = useState(false)
   const [mapFallbackReason, setMapFallbackReason] = useState('')
   const mapRef = useRef<maplibregl.Map | null>(null)
@@ -72,20 +81,18 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
   const lastGPSAt = useRef(0)
   const lastCarsKey = useRef('')
   const routeRef = useRef(route)
-  const routeColorRef = useRef(routeColor)
+  const routeColorRef = useRef(routeColor || BLUE)
   const routeDashedRef = useRef(routeDashed)
   const fitRouteRef = useRef(fitRoute)
   const pendingDrawRef = useRef(false)
 
   routeRef.current = route
-  routeColorRef.current = routeColor
+  routeColorRef.current = routeColor || BLUE
   routeDashedRef.current = routeDashed
   fitRouteRef.current = fitRoute
 
   useEffect(() => { onMapMoveRef.current = onMapMove }, [onMapMove])
 
-  // FIX: Single draw function, used by route effect AND by style.load / load / styledata.
-  // No isStyleLoaded() gate - just try, catch if style not ready, pendingDraw will retry on style.load.
   function drawRouteNow(forceFit = false) {
     const map = mapRef.current
     if (!map) { pendingDrawRef.current = true; return false }
@@ -108,16 +115,19 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
       }
       if (coords.length < 2) { console.log('[PassengerMap] no coords', coordsKey); return true }
       const geo = { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: coords } } as any
+      const effectiveColor = routeColorRef.current || BLUE
       if (map.getSource(routeId) && map.getSource(outlineId)) {
         ;(map.getSource(routeId) as any).setData(geo)
         ;(map.getSource(outlineId) as any).setData(geo)
-        map.setPaintProperty(routeId, 'line-color', routeColorRef.current)
-        map.setPaintProperty(routeId, 'line-dasharray', routeDashedRef.current ? [2, 1.5] : null)
+        map.setPaintProperty(routeId, 'line-color', effectiveColor)
+        // FIXED: Don't pass null for dasharray - use setPaintProperty with undefined-safe handling
+        if (routeDashedRef.current) map.setPaintProperty(routeId, 'line-dasharray', [2, 1.5])
+        else { try { map.setPaintProperty(routeId, 'line-dasharray', undefined as any) } catch {} }
       } else {
         map.addSource(outlineId, { type: 'geojson', data: geo })
         map.addSource(routeId, { type: 'geojson', data: geo })
         map.addLayer({ id: outlineId, type: 'line', source: outlineId, layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': 'white', 'line-width': 10 } })
-        map.addLayer({ id: routeId, type: 'line', source: routeId, layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': routeColorRef.current, 'line-width': 6, ...(routeDashedRef.current ? { 'line-dasharray': [2, 1.5] } : {}) } })
+        map.addLayer({ id: routeId, type: 'line', source: routeId, layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': effectiveColor, 'line-width': 6, ...(routeDashedRef.current ? { 'line-dasharray': [2, 1.5] } : {}) } })
       }
       console.log('[PassengerMap] drew route', coords.length, 'points')
       const isNew = coordsKey !== lastRouteKey.current
@@ -126,8 +136,8 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
         routeMarkersRef.current.forEach(marker => marker.remove())
         routeMarkersRef.current = []
       } else if (routeMarkersRef.current.length === 0) {
-        const pEl = makeMarker('#00C853', 28)
-        const dEl = makeMarker('#FF3B30', 28)
+        const pEl = makeMarker(BLUE, 28)
+        const dEl = makeMarker(BLUE_DARK, 28)
         routeMarkersRef.current = [new maplibregl.Marker({ element: pEl }).setLngLat(coords[0]).addTo(map), new maplibregl.Marker({ element: dEl }).setLngLat(coords[coords.length - 1]).addTo(map)]
       } else {
         routeMarkersRef.current[0].setLngLat(coords[0])
@@ -188,8 +198,6 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
       })
       map.on('style.load', () => {
         console.log('[PassengerMap] style.load, re-drawing')
-        // FIX: Old code only reset lastRouteKey here and never redrew.
-        // Now we actually redraw. lastRouteKey is kept so fitBounds does not jump again.
         drawRouteNow(false)
       })
       map.on('styledata', () => {
@@ -227,8 +235,8 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
     if (!map || !isValidLocation(center)) return
     if (userHasDraggedRef.current) return
     if (lastCenter.current) {
-      const dLat = (center[1] - lastCenter.current[1]) * 111000
-      const dLng = (center[0] - lastCenter.current[0]) * 98000
+      const dLat = (Number(center[1]) - Number(lastCenter.current[1])) * 111000
+      const dLng = (Number(center[0]) - Number(lastCenter.current[0])) * 98000
       if (Math.hypot(dLat, dLng) < 30) return
     }
     lastCenter.current = center
@@ -248,7 +256,6 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
         map.jumpTo({ center: [c.lng, c.lat], zoom: z })
         if (driverMarkerRef.current) driverMarkerRef.current.addTo(map)
         carMarkersRef.current.forEach(m => m.addTo(map))
-        // FIX: Don't clear lastRouteKey here - style.load handler above will redraw same route without refitting.
         drawRouteNow(false)
       })
     } catch {}
@@ -267,15 +274,15 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
     const now = Date.now()
     if (now - lastGPSAt.current < 1000 && driverMarkerRef.current) return
     if (driverPositionRef.current) {
-      const dLat = (driverLocation[1] - driverPositionRef.current[1]) * 111000
-      const dLng = (driverLocation[0] - driverPositionRef.current[0]) * 98000
+      const dLat = (Number(driverLocation[1]) - Number(driverPositionRef.current[1])) * 111000
+      const dLng = (Number(driverLocation[0]) - Number(driverPositionRef.current[0])) * 98000
       if (Math.hypot(dLat, dLng) < 5) return
     }
     lastGPSAt.current = now
     try {
-      const target: [number, number] = [driverLocation[0], driverLocation[1]]
+      const target: [number, number] = [Number(driverLocation[0]), Number(driverLocation[1])]
       if (!driverMarkerRef.current) {
-        const el = makeMarker('#00C853', 44, '🚕')
+        const el = makeMarker(BLUE, 44, '🚕')
         driverMarkerRef.current = new maplibregl.Marker({ element: el }).setLngLat(target).addTo(map)
         driverPositionRef.current = target
         return
@@ -308,7 +315,7 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
       return
     }
     if (!pickupMarkerRef.current) {
-      pickupMarkerRef.current = new maplibregl.Marker({ element: makeMarker('#0066FF', 36, '📍') })
+      pickupMarkerRef.current = new maplibregl.Marker({ element: makeMarker(BLUE, 36, '📍') })
         .setLngLat(pickupLocation)
         .addTo(map)
     } else {
@@ -326,14 +333,12 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
       availableCars.forEach((car: any) => {
         const lng = Number(car.lng || car.current_lng); const lat = Number(car.lat || car.current_lat)
         if (!lng || !lat || Number.isNaN(lng) || Number.isNaN(lat)) return
-        const el = makeMarker('#0066FF', 36, '🚗')
+        const el = makeMarker(BLUE, 36, '🚗')
         carMarkersRef.current.push(new maplibregl.Marker({ element: el }).setLngLat([lng, lat]).addTo(map))
       })
     } catch {}
   }, [availableCars])
 
-  // FIX: Route effect - was `if (isStyleLoaded) draw() else once('load', draw)` which misses if load already fired.
-  // Now just call drawRouteNow(), it will retry on style.load / styledata if style not ready.
   useEffect(() => {
     const map = mapRef.current; if (!map) return
     const coords = extractCoords(route)
@@ -342,8 +347,8 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
     if (!isNewRoute && route) {
       try {
         if (map.getLayer('passenger-route')) {
-          map.setPaintProperty('passenger-route', 'line-color', routeColor)
-          map.setPaintProperty('passenger-route', 'line-dasharray', routeDashed ? [2, 1.5] : null)
+          map.setPaintProperty('passenger-route', 'line-color', routeColor || BLUE)
+          if (routeDashed) map.setPaintProperty('passenger-route', 'line-dasharray', [2, 1.5])
         }
       } catch {}
       return
@@ -362,7 +367,7 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
       <div style={{ position: 'absolute', top: 80, right: 12, zIndex: 500, display: 'flex', flexDirection: 'column', gap: 8 }}>
         <button onClick={() => mapRef.current?.zoomIn()} style={{ width: 44, height: 44, borderRadius: 12, background: isDark ? '#242426' : '#ffffff', color: isDark ? 'white' : '#111111', border: `1px solid ${isDark ? '#38383a' : '#ddd'}`, fontSize: 22, fontWeight: 900, display: 'grid', placeItems: 'center', boxShadow: '0 4px 16px rgba(0,0,0,.14)', cursor: 'pointer' }}>+</button>
         <button onClick={() => mapRef.current?.zoomOut()} style={{ width: 44, height: 44, borderRadius: 12, background: isDark ? '#242426' : '#ffffff', color: isDark ? 'white' : '#111111', border: `1px solid ${isDark ? '#38383a' : '#ddd'}`, fontSize: 22, fontWeight: 900, display: 'grid', placeItems: 'center', boxShadow: '0 4px 16px rgba(0,0,0,.14)', cursor: 'pointer' }}>−</button>
-        <button onClick={() => { const target = isValidLocation(center) ? center : lastDraggedCenterRef.current || driverLocation; if (mapRef.current && isValidLocation(target)) { lastDraggedCenterRef.current = null; userHasDraggedRef.current = false; mapRef.current.setCenter(target); mapRef.current.setZoom(15) } }} style={{ width: 44, height: 44, borderRadius: 12, background: '#0066FF', color: 'white', border: 'none', fontSize: 18, display: 'grid', placeItems: 'center', boxShadow: '0 4px 16px rgba(0,0,0,.14)', cursor: 'pointer' }}>📍</button>
+        <button onClick={() => { const target = isValidLocation(center) ? center : lastDraggedCenterRef.current || driverLocation; if (mapRef.current && isValidLocation(target)) { lastDraggedCenterRef.current = null; userHasDraggedRef.current = false; mapRef.current.setCenter(target); mapRef.current.setZoom(15) } }} style={{ width: 44, height: 44, borderRadius: 12, background: BLUE, color: 'white', border: 'none', fontSize: 18, display: 'grid', placeItems: 'center', boxShadow: '0 4px 16px rgba(0,0,0,.14)', cursor: 'pointer' }}>📍</button>
       </div>
     </div>
   )

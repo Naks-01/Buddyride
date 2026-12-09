@@ -1,6 +1,10 @@
 import { useEffect, useState } from 'react'
 import { supabase } from '../lib/supabase'
 
+const BLUE = '#0066FF'
+const BLUE_DARK = '#0052CC'
+const BLUE_LIGHT = '#E6F0FF'
+
 type FareRule = { id: string, category: string, base_fare: number, per_km: number, per_min: number, min_fare: number, max_fare: number, commission_percent: number, active: boolean, _isNew?: boolean }
 type BundlePrice = { id: number, category: 'buddy_lite' | 'buddy_plus' | 'buddy_max', trips: number, price: number, valid_days: number, is_active: boolean }
 
@@ -71,59 +75,59 @@ export function AdminSettings({ onBack }: { onBack: () => void }) {
   const safePreviewMin = Number.isNaN(previewMin) ? 0 : previewMin
   function calcFare(c: FareRule) { const raw = c.base_fare + (c.per_km * safePreviewKm) + (c.per_min * safePreviewMin); const withMin = Math.max(raw, c.min_fare); return c.max_fare > 0 ? Math.min(withMin, c.max_fare) : withMin }
 
-  return <main style={{ minHeight: '100vh', background: '#0f172a', color: 'white', padding: '16px' }}>
-    <button onClick={onBack} style={{ background: '#334155', color: 'white', border: 0, padding: '8px 14px', borderRadius: 999, fontWeight: 700, cursor: 'pointer' }}>← Admin home</button>
+  return <main style={{ minHeight: '100vh', background: '#F8F9FA', color: '#182230', padding: '16px', fontFamily: 'Inter, system-ui' }}>
+    <button onClick={onBack} style={{ background: '#fff', color: '#182230', border: '1px solid #EDF0F3', padding: '8px 14px', borderRadius: 999, fontWeight: 700, cursor: 'pointer' }}>← Admin home</button>
     <h1>Fare & Bundle Settings - Bundle Model</h1>
-    <p style={{ color: '#86efac', fontSize: 13 }}>Driver keeps 100% of fare • Your profit = Bundle sales only • Drivers receive the full trip fare</p>
+    <p style={{ color: '#067647', fontSize: 13 }}>Driver keeps 100% of fare • Your profit = Bundle sales only • Drivers receive the full trip fare</p>
     {loading ? <p>Loading fare_rules + bundle_prices…</p> : <>
-      <section style={{ maxWidth: '720px', background: '#14532d', padding: '16px', borderRadius: '12px', marginBottom: '12px' }}>
+      <section style={{ maxWidth: '720px', background: BLUE, padding: '16px', borderRadius: '12px', marginBottom: '12px', color: 'white' }}>
         <h2 style={{ marginTop: 0 }}>Driver Fare Policy</h2>
         <p style={{ fontSize: 28, fontWeight: 800, margin: '4px 0' }}>No fare deductions</p>
         <p style={{ margin: '8px 0 0', fontSize: 13 }}>Trip fares are paid directly to drivers. BuddyRide revenue comes from driver bundle purchases.</p>
       </section>
-      <section style={{ maxWidth: '720px', background: '#1e293b', padding: '16px', borderRadius: '12px', marginBottom: '12px' }}>
+      <section style={{ maxWidth: '720px', background: '#fff', padding: '16px', borderRadius: '12px', marginBottom: '12px', border: '1px solid #EDF0F3' }}>
         <h2 style={{ marginTop: 0 }}>🎫 Locked 30-Day Bundle Prices</h2>
-        <p style={{ fontSize: 12, color: '#94a3b8', marginTop: 0 }}>These BuddyRide prices are locked. They cannot be changed in Admin Settings.</p>
+        <p style={{ fontSize: 12, color: '#667085', marginTop: 0 }}>These BuddyRide prices are locked. They cannot be changed in Admin Settings.</p>
         {bundles.map(b => (
-          <div key={b.id} style={{ background: '#0f172a', padding: '12px', borderRadius: '10px', marginBottom: '10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-            <strong>{BUNDLE_LABELS[b.category]}</strong>
+          <div key={b.id} style={{ background: '#F8F9FA', padding: '12px', borderRadius: '10px', marginBottom: '10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', border: '1px solid #EDF0F3' }}>
+            <strong>{BUNDLE_LABELS[b.category] || b.category}</strong>
             <span>{b.trips} trips • R{b.price} • {b.valid_days} days</span>
-            <span style={{ color: b.is_active ? '#86efac' : '#fca5a5' }}>{b.is_active ? 'Locked Active' : 'Locked Off'}</span>
+            <span style={{ color: b.is_active ? BLUE_DARK : '#B42318', fontWeight: 700 }}>{b.is_active ? 'Locked Active' : 'Locked Off'}</span>
           </div>
         ))}
-        {bundles.length === 0 && <p style={{ color: '#94a3b8' }}>No bundles are configured in Supabase.</p>}
+        {bundles.length === 0 && <p style={{ color: '#667085' }}>No bundles are configured in Supabase.</p>}
       </section>
-      <section style={{ maxWidth: '720px', background: '#1e293b', padding: '16px', borderRadius: '12px', marginBottom: '12px' }}>
+      <section style={{ maxWidth: '720px', background: '#fff', padding: '16px', borderRadius: '12px', marginBottom: '12px', border: '1px solid #EDF0F3' }}>
         <h2 style={{ marginTop: 0 }}>Fare Preview</h2>
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-          <label>Distance (km)<input type="number" min="0" value={Number.isNaN(previewKm) ? '' : previewKm} onChange={e => setPreviewKm(e.target.value === '' ? 0 : Number(e.target.value))} style={{ display: 'block', width: 100, padding: 8, marginTop: 4, borderRadius: 8, border: 0 }} /></label>
-          <label>Time (min)<input type="number" min="0" value={Number.isNaN(previewMin) ? '' : previewMin} onChange={e => setPreviewMin(e.target.value === '' ? 0 : Number(e.target.value))} style={{ display: 'block', width: 100, padding: 8, marginTop: 4, borderRadius: 8, border: 0 }} /></label>
+          <label>Distance (km)<input type="number" min="0" value={Number.isNaN(previewKm) ? '' : previewKm} onChange={e => setPreviewKm(e.target.value === '' ? 0 : Number(e.target.value))} style={{ display: 'block', width: 100, padding: 8, marginTop: 4, borderRadius: 8, border: '1px solid #D0D5DD' }} /></label>
+          <label>Time (min)<input type="number" min="0" value={Number.isNaN(previewMin) ? '' : previewMin} onChange={e => setPreviewMin(e.target.value === '' ? 0 : Number(e.target.value))} style={{ display: 'block', width: 100, padding: 8, marginTop: 4, borderRadius: 8, border: '1px solid #D0D5DD' }} /></label>
         </div>
-        <p style={{ fontSize: 12, color: '#94a3b8' }}>Set Max Fare to 0 for no cap. Drivers keep the full fare for cash trips.</p>
+        <p style={{ fontSize: 12, color: '#667085' }}>Set Max Fare to 0 for no cap. Drivers keep the full fare for cash trips.</p>
       </section>
-      {rules.map(category => <section key={category.id} style={{ maxWidth: '720px', background: '#1e293b', padding: '16px', borderRadius: '12px', marginBottom: '12px' }}>
+      {rules.map(category => <section key={category.id} style={{ maxWidth: '720px', background: '#fff', padding: '16px', borderRadius: '12px', marginBottom: '12px', border: '1px solid #EDF0F3' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <h2 style={{ marginTop: 0 }}>{category.category}</h2>
-          <span style={{ background: '#0f172a', padding: '6px 12px', borderRadius: 20, fontWeight: 800 }}>Preview: R{calcFare(category).toFixed(2)} • Driver gets R{calcFare(category).toFixed(2)}</span>
+          <span style={{ background: BLUE_LIGHT, color: BLUE_DARK, padding: '6px 12px', borderRadius: 20, fontWeight: 800 }}>Preview: R{calcFare(category).toFixed(2)} • Driver gets R{calcFare(category).toFixed(2)}</span>
         </div>
         <label style={{ display: 'block', marginBottom: '12px' }}><input type="checkbox" checked={category.active} onChange={event => updateRule(category.id, 'active', event.target.checked)} />{' '}Available to passengers</label>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(130px,1fr))', gap: '10px' }}>
           {([
             ['category', 'Category name'], ['base_fare', 'Base fare (R)'], ['per_km', 'Per kilometer (R)'], ['per_min', 'Per minute (R)'], ['min_fare', 'Minimum fare (R)'], ['max_fare', 'Maximum fare (R) - 0 = no cap'],
-          ] as const).map(([field, label]) => <label key={field} style={{ display: 'block' }}>{label}<input type={field === 'category' ? 'text' : 'number'} min="0" step="0.5" value={category[field]} onChange={event => updateRule(category.id, field, event.target.value)} style={{ display: 'block', width: '100%', boxSizing: 'border-box', padding: '10px', marginTop: '4px', borderRadius: 8, border: 0 }} /></label>)}
+          ] as const).map(([field, label]) => <label key={field} style={{ display: 'block' }}>{label}<input type={field === 'category' ? 'text' : 'number'} min="0" step="0.5" value={category[field]} onChange={event => updateRule(category.id, field, event.target.value)} style={{ display: 'block', width: '100%', boxSizing: 'border-box', padding: '10px', marginTop: '4px', borderRadius: 8, border: '1px solid #D0D5DD' }} /></label>)}
         </div>
-        <p style={{ fontSize: 12, color: '#94a3b8', margin: '10px 0 0' }}>Formula: R{category.base_fare} + (R{category.per_km} × {safePreviewKm}km) + (R{category.per_min} × {safePreviewMin}min) = R{calcFare(category).toFixed(2)} • Driver keeps the full fare.</p>
-        <button onClick={() => void deleteRule(category.id)} style={{ marginTop: 10, padding: '6px 12px', borderRadius: 8, background: '#7f1d1d', color: 'white', border: 0, cursor: 'pointer' }}>Delete category</button>
+        <p style={{ fontSize: 12, color: '#667085', margin: '10px 0 0' }}>Formula: R{category.base_fare} + (R{category.per_km} × {safePreviewKm}km) + (R{category.per_min} × {safePreviewMin}min) = R{calcFare(category).toFixed(2)} • Driver keeps the full fare.</p>
+        <button onClick={() => void deleteRule(category.id)} style={{ marginTop: 10, padding: '6px 12px', borderRadius: 8, background: '#DC2626', color: 'white', border: 0, cursor: 'pointer' }}>Delete category</button>
       </section>)}
-      {rules.length === 0 && <p style={{ color: '#94a3b8' }}>No fare rules yet. Add one below.</p>}
-      <section style={{ maxWidth: '720px', background: '#1e293b', padding: '16px', borderRadius: '12px' }}>
+      {rules.length === 0 && <p style={{ color: '#667085' }}>No fare rules yet. Add one below.</p>}
+      <section style={{ maxWidth: '720px', background: '#fff', padding: '16px', borderRadius: '12px', border: '1px solid #EDF0F3' }}>
         <p>Drivers receive 100% of the fare. Platform revenue comes from paid bundle purchases.</p>
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-          <button onClick={addRule} style={{ marginTop: '14px', padding: '12px 20px', borderRadius: 10, background: '#0ea5e9', color: 'white', fontWeight: 800, border: 0, cursor: 'pointer' }}>+ Add Category</button>
-          <button disabled={saving} onClick={() => void save()} style={{ marginTop: '14px', padding: '12px 20px', borderRadius: 10, background: '#22c55e', color: 'black', fontWeight: 800, border: 0, cursor: 'pointer' }}>{saving ? 'Saving…' : 'Save fare settings'}</button>
+          <button onClick={addRule} style={{ marginTop: '14px', padding: '12px 20px', borderRadius: 10, background: BLUE, color: 'white', fontWeight: 800, border: 0, cursor: 'pointer' }}>+ Add Category</button>
+          <button disabled={saving} onClick={() => void save()} style={{ marginTop: '14px', padding: '12px 20px', borderRadius: 10, background: BLUE, color: 'white', fontWeight: 800, border: 0, cursor: 'pointer' }}>{saving ? 'Saving…' : 'Save fare settings'}</button>
         </div>
       </section>
     </>}
-    {message && <p role={message.startsWith('Could not') || message.startsWith('Check') ? 'alert' : 'status'} style={{ color: message.startsWith('Could not') ? '#fca5a5' : '#86efac' }}>{message}</p>}
+    {message && <p role={message.startsWith('Could not') || message.startsWith('Check') ? 'alert' : 'status'} style={{ color: message.startsWith('Could not') ? '#B42318' : '#067647' }}>{message}</p>}
   </main>
 }

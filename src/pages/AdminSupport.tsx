@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react'
 import { supabase } from '../lib/supabase'
 
+const BLUE = '#0066FF'
+const BLUE_DARK = '#0052CC'
+
 type SosReport = { id: string, created_at?: string, status?: string, message?: string, description?: string, user_id?: string, ride_id?: string, user_name?: string, user_phone?: string, user_role?: string, type?: string, resolved_at?: string | null, admin_note?: string | null, acknowledged_at?: string | null }
 
 function toWhatsAppNumber(phone: string | null | undefined) {
@@ -54,7 +57,6 @@ export function AdminSupport({ onBack }: { onBack: () => void }) {
     return () => { void supabase.removeChannel(ch) }
   }, [])
 
-  // FIX: Try with resolved_at, fallback to status-only if column doesn't exist
   async function updateStatus(report: SosReport, status: string, note?: string) {
     setBusyId(report.id)
     setError('')
@@ -70,7 +72,6 @@ export function AdminSupport({ onBack }: { onBack: () => void }) {
       }
       let { error: updateError } = await supabase.from('sos_reports').update(base as any).eq('id', report.id)
       if (updateError && /resolved_at|acknowledged_at|admin_note|column/i.test(updateError.message)) {
-        // Fallback: status only
         const fallback: Record<string, any> = { status }
         const retry = await supabase.from('sos_reports').update(fallback as any).eq('id', report.id)
         updateError = retry.error
@@ -104,45 +105,45 @@ export function AdminSupport({ onBack }: { onBack: () => void }) {
   const openCount = reports.filter(r => !isResolvedStatus(r.status)).length
 
   return (
-    <main style={{ minHeight: '100vh', background: '#0f172a', color: 'white', padding: '16px' }}>
-      <button onClick={onBack} style={{ background: '#1e293b', color: 'white', border: '1px solid #334155', padding: '8px 14px', borderRadius: 8, cursor: 'pointer' }}>← Admin home</button>
+    <main style={{ minHeight: '100vh', background: '#F8F9FA', color: '#182230', padding: '16px', fontFamily: 'Inter, system-ui' }}>
+      <button onClick={onBack} style={{ background: '#fff', color: '#182230', border: '1px solid #EDF0F3', padding: '8px 14px', borderRadius: 8, cursor: 'pointer' }}>← Admin home</button>
       <h1>SOS Support Reports</h1>
-      {error && <p role="alert" style={{ color: '#fca5a5' }}>{error}</p>}
-      {msg && <p style={{ color: '#86efac', background: '#14532d', padding: 10, borderRadius: 8 }}>{msg}</p>}
+      {error && <p role="alert" style={{ color: '#B42318' }}>{error}</p>}
+      {msg && <p style={{ color: '#067647', background: '#ECFDF3', padding: 10, borderRadius: 8 }}>{msg}</p>}
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', margin: '12px 0' }}>
-        <div style={{ background: openCount > 0 ? '#7f1d1d' : '#1e293b', padding: '10px 14px', borderRadius: 10, fontWeight: 800 }}>🚨 {openCount} Open SOS</div>
-        <div style={{ background: '#1e293b', padding: '10px 14px', borderRadius: 10 }}>Total: {reports.length}</div>
-        <button onClick={() => load()} style={{ padding: '8px 14px', borderRadius: 20, background: '#0ea5e9', color: 'white', border: 0, fontWeight: 700 }}>{loading ? '...' : '↻ Refresh'}</button>
-        <a href="tel:10111" style={{ padding: '8px 14px', borderRadius: 20, background: '#ef4444', color: 'white', fontWeight: 800, textDecoration: 'none' }}>🚓 Call SAPS 10111</a>
+        <div style={{ background: openCount > 0 ? '#FEF3F2' : '#fff', color: openCount > 0 ? '#B42318' : '#344054', padding: '10px 14px', borderRadius: 10, fontWeight: 800, border: '1px solid #EDF0F3' }}>🚨 {openCount} Open SOS</div>
+        <div style={{ background: '#fff', padding: '10px 14px', borderRadius: 10, border: '1px solid #EDF0F3' }}>Total: {reports.length}</div>
+        <button onClick={() => load()} style={{ padding: '8px 14px', borderRadius: 20, background: BLUE, color: 'white', border: 0, fontWeight: 700 }}>{loading ? '...' : '↻ Refresh'}</button>
+        <a href="tel:10111" style={{ padding: '8px 14px', borderRadius: 20, background: '#DC2626', color: 'white', fontWeight: 800, textDecoration: 'none' }}>🚓 Call SAPS 10111</a>
       </div>
       <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
         {(['open', 'all', 'resolved'] as const).map(f => (
-          <button key={f} onClick={() => setFilter(f)} style={{ padding: '6px 14px', borderRadius: 20, border: 0, background: filter === f ? 'white' : '#334155', color: filter === f ? 'black' : 'white', fontWeight: 700, textTransform: 'capitalize', cursor: 'pointer' }}>{f}</button>
+          <button key={f} onClick={() => setFilter(f)} style={{ padding: '6px 14px', borderRadius: 20, border: '1px solid #EDF0F3', background: filter === f ? BLUE : '#fff', color: filter === f ? 'white' : '#344054', fontWeight: 700, textTransform: 'capitalize', cursor: 'pointer' }}>{f}</button>
         ))}
       </div>
       {loading && <p>Loading SOS reports...</p>}
-      {openCount > 0 && filter === 'open' && <p style={{ background: '#7f1d1d', padding: 12, borderRadius: 10, fontWeight: 700 }}>⚠️ Action needed: Call the user immediately. If someone is in danger, call SAPS 10111.</p>}
+      {openCount > 0 && filter === 'open' && <p style={{ background: '#FEF3F2', color: '#B42318', padding: 12, borderRadius: 10, fontWeight: 700 }}>⚠️ Action needed: Call the user immediately. If someone is in danger, call SAPS 10111.</p>}
       {filtered.map(report => {
         const resolved = isResolvedStatus(report.status)
         const acknowledged = String(report.status || '').toLowerCase() === 'acknowledged'
         const wa = toWhatsAppNumber(report.user_phone)
         const tel = wa ? `+${wa}` : (report.user_phone ?? '')
         return (
-          <article key={report.id} style={{ background: resolved ? '#1e293b' : acknowledged ? '#1e293b' : '#450a0a', borderLeft: `4px solid ${resolved ? '#22c55e' : acknowledged ? '#f59e0b' : '#ef4444'}`, padding: '12px', borderRadius: '8px', marginTop: '10px' }}>
+          <article key={report.id} style={{ background: resolved ? '#fff' : acknowledged ? '#fff' : '#FEF3F2', borderLeft: `4px solid ${resolved ? BLUE : acknowledged ? '#F59E0B' : '#DC2626'}`, padding: '12px', borderRadius: '8px', marginTop: '10px', border: '1px solid #EDF0F3' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <strong>🚨 SOS {report.id.slice(0, 8)} {report.type ? `· ${report.type}` : ''}</strong>
-              <span style={{ fontSize: 11, padding: '3px 10px', borderRadius: 10, background: resolved ? '#14532d' : acknowledged ? '#78350f' : '#991b1b', fontWeight: 800 }}>{(report.status ?? 'OPEN').toUpperCase()}</span>
+              <span style={{ fontSize: 11, padding: '3px 10px', borderRadius: 10, background: resolved ? '#E6F0FF' : acknowledged ? '#FFFAEB' : '#FECDCA', color: resolved ? BLUE_DARK : acknowledged ? '#B54708' : '#B42318', fontWeight: 800 }}>{(report.status ?? 'OPEN').toUpperCase()}</span>
             </div>
             <div style={{ fontSize: 13, marginTop: 6 }}>User: <strong>{report.user_name ?? report.user_id ?? 'Unknown'}</strong> {report.user_role ? `(${report.user_role})` : ''} · Ride: {report.ride_id ? report.ride_id.slice(0, 8) : 'N/A'} · Phone: {report.user_phone ?? 'No phone'}</div>
             <p style={{ margin: '8px 0' }}>{report.message ?? report.description ?? 'No report details supplied.'}</p>
-            {report.admin_note && <p style={{ fontSize: 12, color: '#86efac' }}>Admin note: {report.admin_note}</p>}
-            {report.created_at && <small style={{ color: '#cbd5e1' }}>{new Date(report.created_at).toLocaleString()}{report.resolved_at ? ` • Resolved: ${new Date(report.resolved_at).toLocaleString()}` : ''}</small>}
+            {report.admin_note && <p style={{ fontSize: 12, color: '#067647' }}>Admin note: {report.admin_note}</p>}
+            {report.created_at && <small style={{ color: '#667085' }}>{new Date(report.created_at).toLocaleString()}{report.resolved_at ? ` • Resolved: ${new Date(report.resolved_at).toLocaleString()}` : ''}</small>}
             <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
-              {tel && <a href={`tel:${tel}`} style={{ padding: '8px 14px', borderRadius: 8, background: '#22c55e', color: 'black', fontWeight: 800, textDecoration: 'none' }}>📞 Call {report.user_name ?? 'User'}</a>}
-              {wa && <a href={`https://wa.me/${wa}`} target="_blank" rel="noreferrer" style={{ padding: '8px 14px', borderRadius: 8, background: '#25D366', color: 'black', fontWeight: 800, textDecoration: 'none' }}>WhatsApp</a>}
-              {!resolved && !acknowledged && <button disabled={busyId === report.id} onClick={() => void acknowledge(report)} style={{ padding: '8px 14px', borderRadius: 8, background: '#f59e0b', color: 'black', fontWeight: 800, border: 0, cursor: 'pointer' }}>{busyId === report.id ? '...' : '👀 Acknowledge'}</button>}
-              {!resolved && <button disabled={busyId === report.id} onClick={() => void resolve(report)} style={{ padding: '8px 14px', borderRadius: 8, background: 'white', color: 'black', fontWeight: 800, border: 0, cursor: 'pointer' }}>{busyId === report.id ? '...' : 'Mark Resolved ✓'}</button>}
-              {resolved && <button disabled={busyId === report.id} onClick={() => void reopen(report)} style={{ padding: '8px 14px', borderRadius: 8, background: '#334155', color: 'white', fontWeight: 800, border: 0, cursor: 'pointer' }}>{busyId === report.id ? '...' : '↩ Reopen'}</button>}
+              {tel && <a href={`tel:${tel}`} style={{ padding: '8px 14px', borderRadius: 8, background: BLUE, color: 'white', fontWeight: 800, textDecoration: 'none' }}>📞 Call {report.user_name ?? 'User'}</a>}
+              {wa && <a href={`https://wa.me/${wa}`} target="_blank" rel="noreferrer" style={{ padding: '8px 14px', borderRadius: 8, background: BLUE, color: 'white', fontWeight: 800, textDecoration: 'none' }}>WhatsApp</a>}
+              {!resolved && !acknowledged && <button disabled={busyId === report.id} onClick={() => void acknowledge(report)} style={{ padding: '8px 14px', borderRadius: 8, background: '#F59E0B', color: 'white', fontWeight: 800, border: 0, cursor: 'pointer' }}>{busyId === report.id ? '...' : '👀 Acknowledge'}</button>}
+              {!resolved && <button disabled={busyId === report.id} onClick={() => void resolve(report)} style={{ padding: '8px 14px', borderRadius: 8, background: BLUE, color: 'white', fontWeight: 800, border: 0, cursor: 'pointer' }}>{busyId === report.id ? '...' : 'Mark Resolved ✓'}</button>}
+              {resolved && <button disabled={busyId === report.id} onClick={() => void reopen(report)} style={{ padding: '8px 14px', borderRadius: 8, background: '#F2F4F7', color: '#344054', fontWeight: 800, border: '1px solid #EDF0F3', cursor: 'pointer' }}>{busyId === report.id ? '...' : '↩ Reopen'}</button>}
             </div>
           </article>
         )

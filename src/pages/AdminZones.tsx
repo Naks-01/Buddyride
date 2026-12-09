@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import { supabase } from '../lib/supabase'
 
+const BLUE = '#0066FF'
+
 type Zone = { id: string, name: string, latitude: number, longitude: number, radius_km: number, is_active: boolean, _isNew?: boolean }
 
 function slugify(name: string) {
@@ -100,43 +102,44 @@ export function AdminZones({ onBack }: { onBack: () => void }) {
         setDeletedIds([])
       }
       setLoadedFromDb(true)
-      setMessage('Zones saved ✓ - Ride matching now uses these zones.')
+      // FIXED: Was "Ride matching now uses these zones" - but matching does NOT enforce zones yet
+      setMessage('Zones saved ✓ - Covered areas updated. Ride matching does not yet enforce zone boundaries.')
     } catch (e: any) { setMessage('Could not save zones: ' + (e?.message || String(e))) } finally { setSaving(false) }
   }
 
   return (
-    <main style={{ minHeight: '100vh', background: '#0f172a', color: 'white', padding: '16px' }}>
-      <button onClick={onBack} style={{ background: '#1e293b', color: 'white', border: '1px solid #334155', padding: '8px 14px', borderRadius: 8, cursor: 'pointer' }}>← Admin home</button>
+    <main style={{ minHeight: '100vh', background: '#F8F9FA', color: '#182230', padding: '16px', fontFamily: 'Inter, system-ui' }}>
+      <button onClick={onBack} style={{ background: '#fff', color: '#182230', border: '1px solid #EDF0F3', padding: '8px 14px', borderRadius: 8, cursor: 'pointer' }}>← Admin home</button>
       <h1>Service Zones ({zones.filter(z => z.is_active).length} active)</h1>
-      {hasActiveCoverage ? <p style={{ fontSize: 13, color: '#86efac', background: '#052e16', padding: 10, borderRadius: 8 }}>Active service areas are loaded from the database.</p> : <p style={{ fontSize: 13, color: '#f59e0b' }}>No active service areas are configured. Add verified zone coordinates before enabling bookings.</p>}
-      <p style={{ fontSize: 12, color: '#94a3b8' }}>Fare prices are managed in Fare Categories. Service zones define covered areas only.</p>
-      {loadedFromDb && zones.length === 0 && <p style={{ fontSize: 12, color: '#94a3b8' }}>No service zones exist in the database yet.</p>}
-      {!loadedFromDb && !loading && !message && <p style={{ fontSize: 12, color: '#f59e0b' }}>Service-zone data has not been loaded from the database.</p>}
-      {message && <p role={message.startsWith('Could not') || message.startsWith('Check') ? 'alert' : 'status'} style={{ color: (message.startsWith('Could not') || message.startsWith('Check')) ? '#fca5a5' : '#86efac' }}>{message}</p>}
+      {hasActiveCoverage ? <p style={{ fontSize: 13, color: '#067647', background: '#ECFDF3', padding: 10, borderRadius: 8 }}>Active service areas are loaded from the database.</p> : <p style={{ fontSize: 13, color: '#B54708' }}>No active service areas are configured. Add verified zone coordinates before enabling bookings.</p>}
+      <p style={{ fontSize: 12, color: '#667085' }}>Fare prices are managed in Fare Categories. Service zones define covered areas only — matching does not yet enforce boundaries.</p>
+      {loadedFromDb && zones.length === 0 && <p style={{ fontSize: 12, color: '#667085' }}>No service zones exist in the database yet.</p>}
+      {!loadedFromDb && !loading && !message && <p style={{ fontSize: 12, color: '#B54708' }}>Service-zone data has not been loaded from the database.</p>}
+      {message && <p role={message.startsWith('Could not') || message.startsWith('Check') ? 'alert' : 'status'} style={{ color: (message.startsWith('Could not') || message.startsWith('Check')) ? '#B42318' : '#067647' }}>{message}</p>}
       {loading ? <p>Loading zones...</p> : zones.map(zone => (
-        <section key={zone.id} style={{ background: zone.is_active ? '#1e293b' : '#0f172a', border: zone.is_active ? 'none' : '1px dashed #475569', padding: '16px', borderRadius: '12px', marginTop: '12px' }}>
+        <section key={zone.id} style={{ background: '#fff', border: zone.is_active ? '1px solid #EDF0F3' : '1px dashed #D0D5DD', padding: '16px', borderRadius: '12px', marginTop: '12px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-            <input value={zone.name} onChange={e => update(zone.id, 'name', e.target.value)} style={{ background: 'transparent', color: 'white', border: 0, borderBottom: '1px solid #475569', fontSize: 18, fontWeight: 800, width: '70%' }} />
+            <input value={zone.name} onChange={e => update(zone.id, 'name', e.target.value)} style={{ background: 'transparent', color: '#182230', border: 0, borderBottom: '1px solid #D0D5DD', fontSize: 18, fontWeight: 800, width: '70%' }} />
             <label style={{ fontSize: 13 }}><input type="checkbox" checked={zone.is_active} onChange={e => update(zone.id, 'is_active', e.target.checked)} /> Active</label>
           </div>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(130px,1fr))', gap: 10, marginTop: 12 }}>
-            <label style={{ fontSize: 12, color: '#94a3b8' }}>Latitude
-              <input type="number" step="0.0001" value={Number.isNaN(zone.latitude) ? '' : zone.latitude} onChange={e => update(zone.id, 'latitude', e.target.value)} style={{ display: 'block', width: '100%', boxSizing: 'border-box', padding: 10, marginTop: 4, borderRadius: 8, border: 0, background: '#0f172a', color: 'white' }} />
+            <label style={{ fontSize: 12, color: '#667085' }}>Latitude
+              <input type="number" step="0.0001" value={Number.isNaN(zone.latitude) ? '' : zone.latitude} onChange={e => update(zone.id, 'latitude', e.target.value)} style={{ display: 'block', width: '100%', boxSizing: 'border-box', padding: 10, marginTop: 4, borderRadius: 8, border: '1px solid #D0D5DD', background: '#fff', color: '#182230' }} />
             </label>
-            <label style={{ fontSize: 12, color: '#94a3b8' }}>Longitude
-              <input type="number" step="0.0001" value={Number.isNaN(zone.longitude) ? '' : zone.longitude} onChange={e => update(zone.id, 'longitude', e.target.value)} style={{ display: 'block', width: '100%', boxSizing: 'border-box', padding: 10, marginTop: 4, borderRadius: 8, border: 0, background: '#0f172a', color: 'white' }} />
+            <label style={{ fontSize: 12, color: '#667085' }}>Longitude
+              <input type="number" step="0.0001" value={Number.isNaN(zone.longitude) ? '' : zone.longitude} onChange={e => update(zone.id, 'longitude', e.target.value)} style={{ display: 'block', width: '100%', boxSizing: 'border-box', padding: 10, marginTop: 4, borderRadius: 8, border: '1px solid #D0D5DD', background: '#fff', color: '#182230' }} />
             </label>
-            <label style={{ fontSize: 12, color: '#94a3b8' }}>Radius (km)
-              <input type="number" step="0.1" value={Number.isNaN(zone.radius_km) ? '' : zone.radius_km} onChange={e => update(zone.id, 'radius_km', e.target.value)} style={{ display: 'block', width: '100%', boxSizing: 'border-box', padding: 10, marginTop: 4, borderRadius: 8, border: 0, background: '#0f172a', color: 'white' }} />
+            <label style={{ fontSize: 12, color: '#667085' }}>Radius (km)
+              <input type="number" step="0.1" value={Number.isNaN(zone.radius_km) ? '' : zone.radius_km} onChange={e => update(zone.id, 'radius_km', e.target.value)} style={{ display: 'block', width: '100%', boxSizing: 'border-box', padding: 10, marginTop: 4, borderRadius: 8, border: '1px solid #D0D5DD', background: '#fff', color: '#182230' }} />
             </label>
           </div>
-          <p style={{ fontSize: 12, color: '#94a3b8' }}>Covers ~{Math.round(Math.PI * zone.radius_km * zone.radius_km)} km² • ID: {zone.id}</p>
-          <button onClick={() => removeZone(zone.id)} style={{ padding: '6px 12px', borderRadius: 8, background: '#7f1d1d', color: 'white', border: 0, cursor: 'pointer' }}>Delete Zone</button>
+          <p style={{ fontSize: 12, color: '#667085' }}>Covers ~{Math.round(Math.PI * zone.radius_km * zone.radius_km)} km² • ID: {zone.id}</p>
+          <button onClick={() => removeZone(zone.id)} style={{ padding: '6px 12px', borderRadius: 8, background: '#DC2626', color: 'white', border: 0, cursor: 'pointer' }}>Delete Zone</button>
         </section>
       ))}
       <div style={{ display: 'flex', gap: 8, marginTop: 16 }}>
-        <button onClick={addZone} style={{ padding: '12px 18px', borderRadius: 10, background: '#0ea5e9', color: 'white', fontWeight: 800, border: 0, cursor: 'pointer' }}>+ Add Zone</button>
-        <button disabled={saving} onClick={() => void save()} style={{ padding: '12px 18px', borderRadius: 10, background: '#22c55e', color: 'black', fontWeight: 800, border: 0, cursor: 'pointer' }}>{saving ? 'Saving...' : 'Save Zones'}</button>
+        <button onClick={addZone} style={{ padding: '12px 18px', borderRadius: 10, background: BLUE, color: 'white', fontWeight: 800, border: 0, cursor: 'pointer' }}>+ Add Zone</button>
+        <button disabled={saving} onClick={() => void save()} style={{ padding: '12px 18px', borderRadius: 10, background: BLUE, color: 'white', fontWeight: 800, border: 0, cursor: 'pointer' }}>{saving ? 'Saving...' : 'Save Zones'}</button>
       </div>
     </main>
   )
