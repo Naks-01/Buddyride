@@ -151,7 +151,6 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
       lastLocationSyncRef.current = now
       const updatedAt = new Date(now).toISOString()
       void Promise.all([
-        // FIXED: Was is_online: false while navigating - driver appeared offline mid-trip
         supabase.from('driver_locations').upsert({ driver_id: effectiveId, lat: coords[1], lng: coords[0], is_online: true, updated_at: updatedAt }, { onConflict: 'driver_id' }),
         supabase.from('driver_status').update({ lat: coords[1], lng: coords[0], updated_at: updatedAt }).eq('driver_id', effectiveId),
       ]).then(([locationsResult, statusResult]) => {
@@ -184,14 +183,12 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
             const savedRoute: any = { geometry: { type: 'LineString', coordinates: saved }, distance: distanceMeters(saved[0], saved[saved.length - 1]), distanceKm: distanceMeters(saved[0], saved[saved.length - 1]) / 1000, duration: 0, durationMin: 0, legs: [], steps: (routeDataRef.current as any)?.steps || [], route: null, isFallback: false }
             if (!active) return
             setRouteData(savedRoute); setRouteUpdatedAt(Date.now()); setRouteError('')
-            console.log('[Nav] Saved route_polyline OK', saved.length, 'pts')
             return
           }
         }
         const nextRoute = await getRoute(origin, [targetLng, targetLat])
         if (!active) return
         setRouteData(nextRoute); setRouteUpdatedAt(Date.now()); setRouteError(''); if (force) setActiveStepIndex(0)
-        console.log('[Nav] TomTom route OK', (nextRoute as any)?.geometry?.coordinates?.length, 'pts')
       } catch (e: any) {
         console.warn('[Nav] TomTom failed, using straight fallback', e.message)
         if (!active) return
@@ -226,7 +223,6 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
       map.on('dragstart', () => { userHasInteractedRef.current = true; setFollowDriver(false) })
       mapRef.current = map
       map.on('load', () => {
-        console.log('[Nav] map loaded')
         mapLoadedRef.current = true
         setMapReady(true)
         if (pendingRouteRef.current) {
@@ -242,9 +238,9 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
 
   function drawRouteNow(data: any) {
     const map = mapRef.current
-    if (!map || !data?.geometry?.coordinates) { console.warn('[Nav] draw skipped - no map/data'); return }
+    if (!map || !data?.geometry?.coordinates) return
     const coords = data.geometry.coordinates
-    if (coords.length < 2) { console.warn('[Nav] draw skipped - <2 coords'); return }
+    if (coords.length < 2) return
     const geo = { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: coords } }
     try {
       const hasSource = typeof map.getSource === 'function' && !!map.getSource('driver-route')
@@ -261,10 +257,8 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
           map.addLayer({ id: 'driver-route-line', type: 'line', source: 'driver-route', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': BLUE, 'line-width': 7, 'line-opacity': 0.95 } })
         }
       }
-      console.log('[Nav] drew route', coords.length, 'pts, fallback=', !!(data as any).isFallback)
       pendingRouteRef.current = null
     } catch (e) {
-      console.error('[Nav] draw failed, will retry', e)
       pendingRouteRef.current = data
       setTimeout(() => { if (pendingRouteRef.current) drawRouteNow(pendingRouteRef.current) }, 500)
     }
@@ -276,18 +270,26 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
     drawRouteNow(routeData)
   }, [mapReady, routeData])
 
+  // ✅ FIXED - MAP REVERSE BUG - THIS IS THE ONLY CHANGED EFFECT
   useEffect(() => {
-    const map = mapRef.current; if (!mapReady || !map || !location) return
-    const coords = (routeData?.geometry?.coordinates || []) as [number, number][]
-    const { snapped, heading } = snapToRoute(location, coords)
-    const offRoute = coords.length > 1 ? distanceMeters(location, snapped) > 40 : true
-    const displayPos = offRoute ? location : snapped
-    const displayBearing = offRoute ? bearing : heading
-    if (!markerRef.current) { const el = document.createElement('div'); el.innerHTML = `<div style="width:48px;height:48px;background:white;border-radius:50%;box-shadow:0 6px 20px rgba(0,0,0,0.35);display:grid;place-items:center;transform:rotate(${displayBearing}deg)"><div style="width:32px;height:32px;background:#111;border-radius:9px;display:grid;place-items:center;color:white;font-size:18px">🚗</div></div>`; markerRef.current = new tt.Marker({ element: el }).setLngLat(displayPos).addTo(map) }
+    const map = mapRef.current
+    if (!mapReady || !map || !location) return
+    const displayBearing = ((bearing % 360) + 360) % 360
+    const displayPos = location
+    if (!markerRef.current) {
+      const el = document.createElement('div')
+      el.innerHTML = `<div style="width:48px;height:48px;background:white;border-radius:50%;box-shadow:0 6px 20px rgba(0,0,0,0.35);display:grid;place-items:center;"><div style="width:32px;height:32px;background:#111;border-radius:9px;display:grid;place-items:center;color:white;font-size:18px">🚗</div></div>`
+      markerRef.current = new tt.Marker({ element: el }).setLngLat(displayPos).addTo(map)
+    }
     markerRef.current.setLngLat(displayPos)
-    try { const inner = markerRef.current.getElement()?.firstChild as HTMLElement | null; if (inner) inner.style.transform = `rotate(${displayBearing}deg)` } catch {}
-    if (followDriver && !userHasInteractedRef.current) { try { map.easeTo({ center: displayPos, bearing: displayBearing, pitch: threeDimensional ? 60 : 0, duration: 600, easing: (t: number) => t }) } catch { map.setCenter(displayPos) } }
-  }, [bearing, followDriver, location, mapReady, threeDimensional, routeData])
+    if (followDriver && !userHasInteractedRef.current) {
+      try {
+        map.jumpTo({ center: displayPos, bearing: displayBearing, pitch: threeDimensional ? 60 : 0 })
+      } catch {
+        map.setCenter(displayPos)
+      }
+    }
+  }, [bearing, followDriver, location, mapReady, threeDimensional])
 
   useEffect(() => {
     const map = mapRef.current; if (!mapReady || !map || !target) return
@@ -385,7 +387,6 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
   if (rideLoading) return <main style={{ padding: 24, background: '#0b0b0c', color: 'white', minHeight: '100dvh' }}>Loading navigation…</main>
   if (rideError || !ride) return <main style={{ padding: 24, background: '#0b0b0c', color: 'white', minHeight: '100dvh' }}><button onClick={onBack} style={{ padding: '10px 16px', borderRadius: 12, background: '#222', color: 'white', border: 0 }}>← Back</button><p style={{ color: '#ff5555', marginTop: 20 }}>{rideError || 'Ride not found'}</p></main>
 
-  // FIXED: duration is seconds, not ms - was dividing 1800s by 1000 = 1s ETA
   const durationSec = (() => {
     if (!routeData) return 0
     const r: any = routeData
@@ -415,7 +416,7 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
         </div>
       </section>
       <div style={{ position: 'absolute', right: 14, bottom: 'calc(42dvh + 24px)', zIndex: 4, display: 'grid', gap: 10 }}>
-        <button onClick={() => { userHasInteractedRef.current = false; setFollowDriver(true); if (location && mapRef.current) { try { mapRef.current.easeTo({ center: location, bearing, pitch: threeDimensional ? 60 : 0, duration: 400 }) } catch { mapRef.current.setCenter(location) } } }} style={{ width: 48, height: 48, border: 0, borderRadius: 16, background: followDriver ? BLUE : 'white', boxShadow: '0 3px 14px #0003', fontWeight: 800, color: followDriver ? 'white' : BLUE }}>◎</button>
+        <button onClick={() => { userHasInteractedRef.current = false; setFollowDriver(true); if (location && mapRef.current) { try { mapRef.current.jumpTo({ center: location, bearing, pitch: threeDimensional ? 60 : 0 }) } catch { mapRef.current.setCenter(location) } } }} style={{ width: 48, height: 48, border: 0, borderRadius: 16, background: followDriver ? BLUE : 'white', boxShadow: '0 3px 14px #0003', fontWeight: 800, color: followDriver ? 'white' : BLUE }}>◎</button>
         <button onClick={() => { userHasInteractedRef.current = true; setFollowDriver(false); mapRef.current?.zoomIn() }} style={{ width: 48, height: 48, border: 0, borderRadius: 16, background: 'white', boxShadow: '0 3px 14px #0003', fontWeight: 800, color: BLUE, fontSize: 24 }}>+</button>
         <button onClick={() => { userHasInteractedRef.current = true; setFollowDriver(false); mapRef.current?.zoomOut() }} style={{ width: 48, height: 48, border: 0, borderRadius: 16, background: 'white', boxShadow: '0 3px 14px #0003', fontWeight: 800, color: BLUE, fontSize: 24 }}>−</button>
         <button onClick={() => setThreeDimensional(v => !v)} style={{ width: 48, height: 48, border: 0, borderRadius: 16, background: threeDimensional ? BLUE : 'white', boxShadow: '0 3px 14px #0003', fontWeight: 800, color: threeDimensional ? 'white' : BLUE }}>{threeDimensional ? '3D' : '2D'}</button>
@@ -432,7 +433,6 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
           {passenger?.phone && <a href={`tel:${toTel(passenger.phone)}`} style={{ padding: '10px 14px', borderRadius: 10, background: BLUE, color: 'white', fontWeight: 800, textDecoration: 'none' }}>📞 Call</a>}
         </div>
         {isArrived && !canNoShow && <p style={{ fontSize: 13, color: '#b45309', background: '#fef3c7', padding: '8px 10px', borderRadius: 8, marginTop: 10 }}>Waiting for passenger... No-show available in {Math.floor(waitLeft / 60)}:{String(waitLeft % 60).padStart(2, '0')}</p>}
-        {/* FIXED: Was missing driver_arriving / driver_arrived - cancel hidden mid-pickup */}
         {['accepted', 'arrived', 'driver_arriving', 'driver_arrived'].includes(rideStatus) && <button disabled={actionBusy} onClick={() => setShowCancelReasonSheet(true)} style={{ width: '100%', minHeight: 48, marginTop: 10, border: '1px solid #fecaca', borderRadius: 12, background: '#fef2f2', color: '#b91c1c', fontWeight: 800 }}>{actionBusy ? 'Cancelling…' : canNoShow ? 'Cancel - Passenger No-Show' : 'Cancel Trip'}</button>}
         {isOnPickupLeg && !isArrived && <button disabled={actionBusy} onClick={() => void updateRideStatus('arrived')} style={{ width: '100%', minHeight: 50, marginTop: 16, border: 0, borderRadius: 14, background: BLUE, color: 'white', fontSize: 15, fontWeight: 800 }}>{actionBusy ? 'Updating…' : 'I have arrived'}</button>}
         {isArrived && <button disabled={actionBusy} onClick={() => void updateRideStatus('in_progress')} style={{ width: '100%', minHeight: 50, marginTop: 16, border: 0, borderRadius: 14, background: BLUE, color: 'white', fontSize: 15, fontWeight: 800 }}>{actionBusy ? 'Updating…' : 'Start Trip → Passenger In'}</button>}

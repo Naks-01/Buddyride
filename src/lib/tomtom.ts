@@ -1,4 +1,4 @@
-// src/lib/tomtom.ts - FINAL - ANTI-SPIKE - GPS 9 Marmer Street
+// src/lib/tomtom.ts - FINAL - ANTI-SPIKE - GPS 9 Marmer Street - FIXED 30s route cache
 import { OpenLocationCode } from 'open-location-code'
 const KEY = import.meta.env.VITE_TOMTOM_API_KEY as string
 const olc = new OpenLocationCode()
@@ -53,8 +53,6 @@ async function throttle(kind: 'search'|'reverse'|'route') {
   else lastRouteAt = Date.now()
 }
 const inflight = new Map<string, Promise<any>>()
-
-// FIXED: Coerce string coords to numbers - Supabase returns strings sometimes
 function toNum(v: any): number { return Number(v) }
 
 async function getNearestNumber(coords:[number,number],street:string):Promise<string|null>{
@@ -128,7 +126,6 @@ let lastSearchController: AbortController | null = null
 export async function geocodeTomTom(q:string,bias?:[number,number]){
   if(!q||q.trim().length<3) return[]
   const qq=q.trim()
-  // FIXED: Cache key must include bias - same query in different town returned wrong cached town before
   const biasKey = bias && bias.every(v => Number.isFinite(Number(v))) ? `|${Number(bias[0]).toFixed(2)},${Number(bias[1]).toFixed(2)}` : ''
   const ck=qq.toLowerCase()+biasKey
   if(searchCache.has(ck)) return searchCache.get(ck)!
@@ -199,7 +196,6 @@ function parseGuidance(route:any, pts:[number,number][]){
   return steps
 }
 
-// FIX: Never throw for route - always return a drawable route, even if TomTom fails / limit hits.
 function fallbackRoute(from:[number,number],to:[number,number]){
   const distM = Math.hypot((to[0]-from[0])*98000, (to[1]-from[1])*111000)
   return {
@@ -216,7 +212,6 @@ function fallbackRoute(from:[number,number],to:[number,number]){
 }
 
 export async function getTomTomRoute(from:[number,number],to:[number,number]){
-  // FIXED: Coerce strings to numbers first
   const f: [number,number] = [toNum(from?.[0]), toNum(from?.[1])]
   const t: [number,number] = [toNum(to?.[0]), toNum(to?.[1])]
   if(!f || !t || !f.every(Number.isFinite) || !t.every(Number.isFinite) || (f[0]===0 && f[1]===0) || (t[0]===0 && t[1]===0)){
@@ -229,7 +224,8 @@ export async function getTomTomRoute(from:[number,number],to:[number,number]){
   }
   const routeKey = `${f[0].toFixed(5)},${f[1].toFixed(5)}>${t[0].toFixed(5)},${t[1].toFixed(5)}`
   const hit = routeCache.get(routeKey)
-  if(hit && Date.now() - hit.at < 10*60*1000) return hit.data
+  // ✅ FIXED: Was 10*60*1000 (10 min) - now 30*1000 (30 sec)
+  if(hit && Date.now() - hit.at < 30*1000) return hit.data
   if(hit) routeCache.delete(routeKey)
   if(inflight.has('route_'+routeKey)) return inflight.get('route_'+routeKey)!
   if(!isKeyOk()) return fallbackRoute(f, t)
