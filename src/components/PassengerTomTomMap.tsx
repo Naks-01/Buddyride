@@ -71,8 +71,81 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
   const lastCenter = useRef<[number, number] | null>(null)
   const lastGPSAt = useRef(0)
   const lastCarsKey = useRef('')
+  const routeRef = useRef(route)
+  const routeColorRef = useRef(routeColor)
+  const routeDashedRef = useRef(routeDashed)
+  const fitRouteRef = useRef(fitRoute)
+  const pendingDrawRef = useRef(false)
+
+  routeRef.current = route
+  routeColorRef.current = routeColor
+  routeDashedRef.current = routeDashed
+  fitRouteRef.current = fitRoute
 
   useEffect(() => { onMapMoveRef.current = onMapMove }, [onMapMove])
+
+  // FIX: Single draw function, used by route effect AND by style.load / load / styledata.
+  // No isStyleLoaded() gate - just try, catch if style not ready, pendingDraw will retry on style.load.
+  function drawRouteNow(forceFit = false) {
+    const map = mapRef.current
+    if (!map) { pendingDrawRef.current = true; return false }
+    const routeId = 'passenger-route'
+    const outlineId = 'passenger-route-outline'
+    const curRoute = routeRef.current
+    const coords = extractCoords(curRoute)
+    const coordsKey = curRoute ? getRouteKey(coords) : 'none'
+    try {
+      if (!curRoute) {
+        if (map.getLayer(routeId)) map.removeLayer(routeId)
+        if (map.getLayer(outlineId)) map.removeLayer(outlineId)
+        if (map.getSource(routeId)) map.removeSource(routeId)
+        if (map.getSource(outlineId)) map.removeSource(outlineId)
+        routeMarkersRef.current.forEach(marker => marker.remove())
+        routeMarkersRef.current = []
+        lastRouteKey.current = 'none'
+        pendingDrawRef.current = false
+        return true
+      }
+      if (coords.length < 2) { console.log('[PassengerMap] no coords', coordsKey); return true }
+      const geo = { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: coords } } as any
+      if (map.getSource(routeId) && map.getSource(outlineId)) {
+        ;(map.getSource(routeId) as any).setData(geo)
+        ;(map.getSource(outlineId) as any).setData(geo)
+        map.setPaintProperty(routeId, 'line-color', routeColorRef.current)
+        map.setPaintProperty(routeId, 'line-dasharray', routeDashedRef.current ? [2, 1.5] : null)
+      } else {
+        map.addSource(outlineId, { type: 'geojson', data: geo })
+        map.addSource(routeId, { type: 'geojson', data: geo })
+        map.addLayer({ id: outlineId, type: 'line', source: outlineId, layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': 'white', 'line-width': 10 } })
+        map.addLayer({ id: routeId, type: 'line', source: routeId, layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': routeColorRef.current, 'line-width': 6, ...(routeDashedRef.current ? { 'line-dasharray': [2, 1.5] } : {}) } })
+      }
+      console.log('[PassengerMap] drew route', coords.length, 'points')
+      const isNew = coordsKey !== lastRouteKey.current
+      lastRouteKey.current = coordsKey
+      if (routeDashedRef.current) {
+        routeMarkersRef.current.forEach(marker => marker.remove())
+        routeMarkersRef.current = []
+      } else if (routeMarkersRef.current.length === 0) {
+        const pEl = makeMarker('#00C853', 28)
+        const dEl = makeMarker('#FF3B30', 28)
+        routeMarkersRef.current = [new maplibregl.Marker({ element: pEl }).setLngLat(coords[0]).addTo(map), new maplibregl.Marker({ element: dEl }).setLngLat(coords[coords.length - 1]).addTo(map)]
+      } else {
+        routeMarkersRef.current[0].setLngLat(coords[0])
+        routeMarkersRef.current[1].setLngLat(coords[coords.length - 1])
+      }
+      if (fitRouteRef.current && !routeDashedRef.current && (isNew || forceFit)) {
+        const bounds = new maplibregl.LngLatBounds()
+        coords.forEach(coordinate => bounds.extend(coordinate))
+        map.fitBounds(bounds, { padding: { top: 80, bottom: 280, left: 40, right: 40 } })
+      }
+      pendingDrawRef.current = false
+      return true
+    } catch (e) {
+      console.warn('[PassengerMap] draw failed - will retry on style.load', e)
+      pendingDrawRef.current = true
+      return false
+    }
+  }
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return
@@ -111,10 +184,16 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
         console.log('[PassengerMap] map loaded')
         errorCount = 0
         setMapFallbackReason('')
+        drawRouteNow(false)
       })
       map.on('style.load', () => {
         console.log('[PassengerMap] style.load, re-drawing')
-        lastRouteKey.current = ''
+        // FIX: Old code only reset lastRouteKey here and never redrew.
+        // Now we actually redraw. lastRouteKey is kept so fitBounds does not jump again.
+        drawRouteNow(false)
+      })
+      map.on('styledata', () => {
+        if (pendingDrawRef.current) drawRouteNow(false)
       })
       map.on('movestart', (e: any) => { if (e.originalEvent) userHasDraggedRef.current = true })
       map.on('moveend', (e: any) => {
@@ -169,7 +248,8 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
         map.jumpTo({ center: [c.lng, c.lat], zoom: z })
         if (driverMarkerRef.current) driverMarkerRef.current.addTo(map)
         carMarkersRef.current.forEach(m => m.addTo(map))
-        lastRouteKey.current = ''
+        // FIX: Don't clear lastRouteKey here - style.load handler above will redraw same route without refitting.
+        drawRouteNow(false)
       })
     } catch {}
   }, [theme])
@@ -252,66 +332,23 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
     } catch {}
   }, [availableCars])
 
+  // FIX: Route effect - was `if (isStyleLoaded) draw() else once('load', draw)` which misses if load already fired.
+  // Now just call drawRouteNow(), it will retry on style.load / styledata if style not ready.
   useEffect(() => {
     const map = mapRef.current; if (!map) return
-    const routeId = 'passenger-route'; const outlineId = 'passenger-route-outline'
     const coords = extractCoords(route)
     const coordsKey = route ? getRouteKey(coords) : 'none'
     const isNewRoute = coordsKey !== lastRouteKey.current
     if (!isNewRoute && route) {
       try {
-        if (map.getLayer(routeId)) {
-          map.setPaintProperty(routeId, 'line-color', routeColor)
-          map.setPaintProperty(routeId, 'line-dasharray', routeDashed ? [2, 1.5] : null)
+        if (map.getLayer('passenger-route')) {
+          map.setPaintProperty('passenger-route', 'line-color', routeColor)
+          map.setPaintProperty('passenger-route', 'line-dasharray', routeDashed ? [2, 1.5] : null)
         }
       } catch {}
       return
     }
-    lastRouteKey.current = coordsKey
-    const draw = () => {
-      try {
-        if (!route) {
-          if (map.getLayer(routeId)) map.removeLayer(routeId)
-          if (map.getLayer(outlineId)) map.removeLayer(outlineId)
-          if (map.getSource(routeId)) map.removeSource(routeId)
-          if (map.getSource(outlineId)) map.removeSource(outlineId)
-          routeMarkersRef.current.forEach(marker => marker.remove())
-          routeMarkersRef.current = []
-          return
-        }
-        if (coords.length < 2) { console.log('[PassengerMap] no coords', coordsKey); return }
-        const geo = { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: coords } } as any
-        if (map.getSource(routeId) && map.getSource(outlineId)) {
-          ;(map.getSource(routeId) as any).setData(geo)
-          ;(map.getSource(outlineId) as any).setData(geo)
-          map.setPaintProperty(routeId, 'line-color', routeColor)
-          map.setPaintProperty(routeId, 'line-dasharray', routeDashed ? [2, 1.5] : null)
-        } else {
-          map.addSource(outlineId, { type: 'geojson', data: geo })
-          map.addSource(routeId, { type: 'geojson', data: geo })
-          map.addLayer({ id: outlineId, type: 'line', source: outlineId, layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': 'white', 'line-width': 10 } })
-          map.addLayer({ id: routeId, type: 'line', source: routeId, layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': routeColor, 'line-width': 6, ...(routeDashed ? { 'line-dasharray': [2, 1.5] } : {}) } })
-        }
-        console.log('[PassengerMap] drew route', coords.length, 'points')
-        if (routeDashed) {
-          routeMarkersRef.current.forEach(marker => marker.remove())
-          routeMarkersRef.current = []
-        } else if (routeMarkersRef.current.length === 0) {
-          const pEl = makeMarker('#00C853', 28)
-          const dEl = makeMarker('#FF3B30', 28)
-          routeMarkersRef.current = [new maplibregl.Marker({ element: pEl }).setLngLat(coords[0]).addTo(map), new maplibregl.Marker({ element: dEl }).setLngLat(coords[coords.length - 1]).addTo(map)]
-        } else {
-          routeMarkersRef.current[0].setLngLat(coords[0])
-          routeMarkersRef.current[1].setLngLat(coords[coords.length - 1])
-        }
-        if (fitRoute && !routeDashed && isNewRoute) {
-          const bounds = new maplibregl.LngLatBounds()
-          coords.forEach(coordinate => bounds.extend(coordinate))
-          map.fitBounds(bounds, { padding: { top: 80, bottom: 280, left: 40, right: 40 } })
-        }
-      } catch (e) { console.error('[PassengerMap] draw failed', e) }
-    }
-    try { if (map.isStyleLoaded()) draw(); else map.once('load', draw) } catch {}
+    drawRouteNow(false)
   }, [route, routeColor, routeDashed, fitRoute])
 
   const isDark = theme === 'dark'

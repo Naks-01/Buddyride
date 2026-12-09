@@ -194,8 +194,24 @@ function parseGuidance(route:any, pts:[number,number][]){
   return steps
 }
 
+// FIX: Never throw for route - always return a drawable route, even if TomTom fails / limit hits.
+// Old code threw, caller got no route, map drew nothing and looked like "polyline not working".
+function fallbackRoute(from:[number,number],to:[number,number]){
+  const distM = Math.hypot((to[0]-from[0])*98000, (to[1]-from[1])*111000)
+  return {
+    geometry: { type: 'LineString', coordinates: [from, to] as [number,number][] },
+    distance: distM,
+    distanceKm: distM/1000,
+    duration: distM/11.11, // ~40km/h fallback
+    durationMin: (distM/11.11)/60,
+    legs: [],
+    steps: [],
+    route: null as any,
+    fallback: true,
+  }
+}
+
 export async function getTomTomRoute(from:[number,number],to:[number,number]){
-  if(!isKeyOk()) throw new Error('TomTom key missing')
   if(!from || !to || !from.every(Number.isFinite) || !to.every(Number.isFinite) || (from[0]===0 && from[1]===0) || (to[0]===0 && to[1]===0)){
     throw new Error('Invalid route coords - GPS not ready yet')
   }
@@ -204,37 +220,45 @@ export async function getTomTomRoute(from:[number,number],to:[number,number]){
   if(Math.abs(fromLat) > 90 || Math.abs(toLat) > 90 || Math.abs(fromLng) > 180 || Math.abs(toLng) > 180){
     throw new Error(`Coords swapped? from=${from} to=${to}`)
   }
-  const routeKey = `${from[0].toFixed(4)},${from[1].toFixed(4)}>${to[0].toFixed(4)},${to[1].toFixed(4)}`
+  // FIX: Key was toFixed(4) - ~11m buckets, different streets collided. Use 5 decimals.
+  const routeKey = `${from[0].toFixed(5)},${from[1].toFixed(5)}>${to[0].toFixed(5)},${to[1].toFixed(5)}`
   const hit = routeCache.get(routeKey)
   if(hit && Date.now() - hit.at < 10*60*1000) return hit.data
   if(hit) routeCache.delete(routeKey)
   if(inflight.has('route_'+routeKey)) return inflight.get('route_'+routeKey)!
-  if(!canCall('route')) throw new Error('Daily route limit reached (local)')
+  if(!isKeyOk()) return fallbackRoute(from, to)
+  if(!canCall('route')) { console.warn('[TomTom] daily route limit, using fallback straight line'); return fallbackRoute(from, to) }
   const p = (async () => {
-    await throttle('route')
-    const url=`https://api.tomtom.com/routing/1/calculateRoute/${fromLat},${fromLng}:${toLat},${toLng}/json?key=${KEY}&routeType=fastest&traffic=true&travelMode=car&instructionsType=text`
-    const r=await fetch(url)
-    if(!r.ok){
-      let detail = ''
-      try{ const j = await r.json(); detail = j?.detailedError?.message || j?.error?.description || JSON.stringify(j).slice(0,300) }catch{ try{ detail = (await r.text()).slice(0,300) }catch{} }
-      console.error('TomTom route failed', r.status, url, detail)
-      throw new Error(`TomTom ${r.status}: ${detail || 'route failed'}`)
+    try {
+      await throttle('route')
+      const url=`https://api.tomtom.com/routing/1/calculateRoute/${fromLat},${fromLng}:${toLat},${toLng}/json?key=${KEY}&routeType=fastest&traffic=true&travelMode=car&instructionsType=text`
+      const r=await fetch(url)
+      if(!r.ok){
+        let detail = ''
+        try{ const j = await r.json(); detail = j?.detailedError?.message || j?.error?.description || JSON.stringify(j).slice(0,300) }catch{ try{ detail = (await r.text()).slice(0,300) }catch{} }
+        console.error('TomTom route failed', r.status, url, detail)
+        return fallbackRoute(from, to)
+      }
+      const data=await r.json();const route=data.routes?.[0];if(!route) return fallbackRoute(from, to)
+      let pts: [number, number][] = []
+      for (const leg of route.legs || []) {
+        const legPts = (leg?.points || []).map((p:any)=>[p.longitude, p.latitude] as [number, number])
+        if (pts.length && legPts.length && pts[pts.length-1][0] === legPts[0][0] && pts[pts.length-1][1] === legPts[0][1]) legPts.shift()
+        pts.push(...legPts)
+      }
+      if (pts.length < 2) pts = [from, to]
+      const steps = parseGuidance(route, pts)
+      // FIX: summary can be missing on some TomTom responses - was crashing with cannot read lengthInMeters
+      const lenM = route.summary?.lengthInMeters ?? Math.hypot((to[0]-from[0])*98000, (to[1]-from[1])*111000)
+      const timeS = route.summary?.travelTimeInSeconds ?? (lenM/11.11)
+      const out={geometry:{type:'LineString',coordinates:pts},distance:lenM,distanceKm:lenM/1000,duration:timeS,durationMin:timeS/60,legs:route.legs||[],steps,route,fallback:false}
+      routeCache.set(routeKey,{at:Date.now(),data:out})
+      if(routeCache.size>100){ const k=routeCache.keys().next().value; if(k) routeCache.delete(k) }
+      return out
+    } catch (e) {
+      console.warn('[TomTom] route error, fallback', e)
+      return fallbackRoute(from, to)
     }
-    const data=await r.json();const route=data.routes?.[0];if(!route) throw new Error('no route')
-    // FIX: Merge ALL legs, not just legs[0] - long routes were getting cut
-    let pts: [number, number][] = []
-    for (const leg of route.legs || []) {
-      const legPts = (leg?.points || []).map((p:any)=>[p.longitude, p.latitude] as [number, number])
-      if (pts.length && legPts.length && pts[pts.length-1][0] === legPts[0][0] && pts[pts.length-1][1] === legPts[0][1]) legPts.shift()
-      pts.push(...legPts)
-    }
-    // FIX: Never return empty - DriverMap logs "no coords" and removes line
-    if (pts.length < 2) pts = [from, to]
-    const steps = parseGuidance(route, pts)
-    const out={geometry:{type:'LineString',coordinates:pts},distance:route.summary.lengthInMeters,distanceKm:route.summary.lengthInMeters/1000,duration:route.summary.travelTimeInSeconds,durationMin:route.summary.travelTimeInSeconds/60,legs:route.legs||[],steps,route}
-    routeCache.set(routeKey,{at:Date.now(),data:out})
-    if(routeCache.size>100){ const k=routeCache.keys().next().value; if(k) routeCache.delete(k) }
-    return out
   })()
   inflight.set('route_'+routeKey, p)
   p.finally(()=> inflight.delete('route_'+routeKey))

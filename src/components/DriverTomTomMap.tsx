@@ -124,13 +124,8 @@ function drawRoute(map: maplibregl.Map, route: any, isDark: boolean, routeColor:
     console.warn('[DriverMap] drawRoute: no coords', { routeKey: getRouteKey(route), route })
     remove(); return true
   }
-  if (!map.isStyleLoaded()) {
-    console.log('[DriverMap] style not loaded yet, will retry on load')
-    return false
-  }
   const geo = { type: 'Feature', geometry: { type: 'LineString', coordinates: coords }, properties: {} } as any
   try {
-    // FIX: Reuse sources if they exist - no flicker, no remove/add every 30s
     if (map.getSource(routeId) && map.getSource(outlineId)) {
       ;(map.getSource(routeId) as any).setData(geo)
       ;(map.getSource(outlineId) as any).setData(geo)
@@ -153,7 +148,7 @@ function drawRoute(map: maplibregl.Map, route: any, isDark: boolean, routeColor:
     }
     return true
   } catch (e) {
-    console.error('[DriverMap] addSource/addLayer failed', e)
+    console.warn('[DriverMap] addSource/addLayer failed - will retry on style.load', e)
     return false
   }
 }
@@ -180,7 +175,6 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
   const pendingDrawRef = useRef(false)
   const hasFittedRef = useRef(false)
 
-  // FIX: Update refs synchronously during render, not in useEffect - no stale route
   routeRef.current = route
   routeCoordsRef.current = extractCoords(route)
 
@@ -229,6 +223,9 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
         console.log('[DriverMap] style.load, re-drawing')
         tryDraw(false)
       })
+      map.on('styledata', () => {
+        if (pendingDrawRef.current) tryDraw(false)
+      })
       return () => { if (animRef.current) cancelAnimationFrame(animRef.current); try { map.remove() } catch {}; mapRef.current = null }
     } catch (e) {
       console.warn('Map initialization failed', e)
@@ -263,25 +260,12 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
     lastRouteKey.current = key
     console.log('[DriverMap] route changed', key)
     if (!mapRef.current) { pendingDrawRef.current = true; return }
-    // FIX: Fit only once per ride - not every 30s refresh, else map jumps away from driver
     const isNewRide = !hasFittedRef.current || key === 'none' || key === 'empty'
     if (key === 'none' || key === 'empty') hasFittedRef.current = false
     const shouldFit = isNewRide
     if (shouldFit) hasFittedRef.current = true
     tryDraw(shouldFit)
   }, [route, isDark, routeColor, routeDashed])
-
-  useEffect(() => {
-    if (!pendingDrawRef.current) return
-    let tries = 0
-    const id = setInterval(() => {
-      tries++
-      if (!pendingDrawRef.current || tries > 10) { clearInterval(id); return }
-      console.log('[DriverMap] retry pending draw', tries)
-      tryDraw(false)
-    }, 500)
-    return () => clearInterval(id)
-  }, [route])
 
   useEffect(() => {
     const map = mapRef.current
