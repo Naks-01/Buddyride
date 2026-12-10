@@ -26,10 +26,23 @@ function applyTheme() {
 
 applyTheme()
 
+// FIXED: Old service worker kept serving OLD fake map + old JS after you deploy a fix.
+// Now: if sw.js exists, we register it, but we also force it to update on every load.
+// If you don't use offline mode, delete /public/sw.js to avoid stale maps entirely.
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch(error => {
+    navigator.serviceWorker.register('/sw.js').then((reg) => {
+      // Check for new version immediately, don't wait for next visit
+      void reg.update().catch(() => {})
+    }).catch(error => {
       console.error('BuddyRide offline support could not be enabled:', error)
+    })
+    // If a new SW takes over, reload once to show new map code
+    let refreshing = false
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (refreshing) return
+      refreshing = true
+      window.location.reload()
     })
   })
 }
@@ -161,7 +174,6 @@ if (!isSupabaseConfigured) {
       <App />
     </ErrorBoundary>
   )
-  root.render(
-    import.meta.env.DEV ? <React.StrictMode>{app}</React.StrictMode> : app
-  )
+  // FIXED: No StrictMode — StrictMode double-mounts maps in DEV and double-calls TomTom.
+  root.render(app)
 }

@@ -67,7 +67,6 @@
 
 * { box-sizing: border-box; }
 
-/* FIX: was overscroll-behavior: none + no overflow-y = swipe dead on OPPO / Chrome mobile */
 html {
   overflow-x: hidden;
   overflow-y: auto;
@@ -200,7 +199,7 @@ form { display: grid; gap: 15px; }
 .loading-dots i:nth-child(3) { animation-delay: 0.4s; }
 @keyframes pulse { from { opacity: 0.25; transform: translateY(0); } to { opacity: 1; transform: translateY(-4px); } }
 
-/* ===== App Shell / Map / Sheet - BOLT STYLE ===== */
+/* ===== App Shell / Map / Sheet ===== */
 .app-shell { min-height: 100vh; min-height: 100dvh; color: var(--text); background: var(--bg); overflow-y: auto; -webkit-overflow-scrolling: touch; }
 .topbar { height: 56px; background: var(--surface); border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 10px; padding: 0 12px; position: relative; z-index: 5; overflow: hidden; }
 .topbar strong { margin-right: auto; font-size: 15px; font-weight: 600; letter-spacing: -0.2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 38vw; text-transform: capitalize; }
@@ -311,8 +310,7 @@ form { display: grid; gap: 15px; }
 @keyframes title-in { from { transform: translateY(8px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
 @keyframes logo-ring { 0% { transform: scale(0.55); opacity: 0.65; } 100% { transform: scale(1.4); opacity: 0; } }
 
-/* ===== Premium Ride Surfaces - NOW USES var() ===== */
-/* FIX: was height: 100dvh; overflow: hidden; -> killed swipe on landing + onboarding. Now scrolls, map still uses touch-action: none only inside .map */
+/* ===== Premium Ride Surfaces ===== */
 .ride-app { font-family: Inter, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; min-height: 100dvh; height: auto; overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch; touch-action: pan-y; background: var(--bg); color: var(--text); }
 .ride-app--light { color-scheme: light; }
 .ride-app--dark { color-scheme: dark; }
@@ -369,7 +367,7 @@ form { display: grid; gap: 15px; }
 .call-accept { background: #16a34a !important; color: #fff !important; }
 .call-decline { background: #ef4444 !important; color: #fff !important; }
 
-/* ===== MapLibre - KEEP touch-action: none ONLY on map ===== */
+/* ===== MapLibre ===== */
 .maplibregl-map, .maplibre-map {
   width: 100% !important;
   height: 100% !important;
@@ -398,7 +396,7 @@ form { display: grid; gap: 15px; }
 .leaflet-tile { pointer-events: auto !important; }
 .leaflet-control-zoom a { font-size: 22px !important; font-weight: 900 !important; color: #111 !important; line-height: 44px !important; }
 
-/* ===== Landing Page / Long pages - MUST scroll ===== */
+/* ===== Landing Page / Long pages ===== */
 .landing-page, .landing, .page-scroll, main:not(.splash) {
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
@@ -698,4 +696,18 @@ form { display: grid; gap: 15px; }
   .landing-bundle-note button { grid-column: 2; justify-self: start; }
   .landing-final-actions { flex-direction: column; }
   .landing-final-actions button { width: 100%; }
+}
+
+/* ===== FIX: Blue polyline must stay visible above map tiles, below sheet/buttons ===== */
+.maplibregl-canvas-container, .maplibregl-canvas {
+  position: absolute !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+}
+.maplibregl-marker {
+  z-index: 2 !important;
+}
+.maplibregl-map {
+  overflow: hidden !important;
 }

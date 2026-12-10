@@ -13,7 +13,6 @@ function isCoordinate(value: unknown): value is LngLat {
 }
 
 function toLngLat(v: any): LngLat | null {
-  // FIXED: Handle "lng,lat" string - was returning null before
   if (typeof v === 'string') {
     const parts = v.trim().split(/[,;|\s]+/).filter(Boolean)
     if (parts.length >= 2) {
@@ -59,10 +58,8 @@ export function parseRouteCoordinates(route: unknown): LngLat[] {
     if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
       try { return parseRouteCoordinates(JSON.parse(trimmed)) } catch {}
     }
-    // FIXED: "lng,lat;lng,lat" or "lng,lat,lng,lat" list - don't try polyline decode on it
     if (/^-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?\s*[;|]/.test(trimmed) || /^-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?\s*,\s*-?\d/.test(trimmed)) {
       const parts = trimmed.split(/[;|]/).map(s => s.trim()).filter(Boolean)
-      // Single "lng,lat" pair split by ; gives 1 coord - need at least 2, so try comma-split pairs
       if (parts.length >= 2) {
         const out = parts.map(toLngLat).filter((c): c is LngLat => !!c)
         if (out.length >= 2) return out
@@ -92,7 +89,6 @@ export function parseRouteCoordinates(route: unknown): LngLat[] {
     if (route[0]?.geometry?.coordinates) {
       return parseRouteCoordinates(route[0])
     }
-    // FIXED: Nested [[[lng,lat],...]] - don't flat(2) to numbers, recurse per element
     if (Array.isArray(route[0])) {
       const out: LngLat[] = []
       for (const item of route as any[]) {

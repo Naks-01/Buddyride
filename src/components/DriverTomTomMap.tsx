@@ -6,6 +6,9 @@ import { parseRouteCoordinates } from '../lib/routePolyline'
 const BLUE = '#0066FF'
 const BLUE_DARK = '#0052CC'
 
+// BILL GUARD: lock panning to Limpopo so one stray drag can't load the world in tiles
+const MAX_BOUNDS: [[number, number], [number, number]] = [[26.5, -25.5], [32.5, -21.5]]
+
 type Props = {
   center?: [number, number] | null
   driverLocation?: [number, number]
@@ -97,10 +100,10 @@ function getMapStyle(theme: string | undefined) {
           tiles: [`https://api.tomtom.com/map/1/tile/basic/${tomtomStyle}/{z}/{x}/{y}.png?key=${tomtomKey}`],
           tileSize: 256,
           attribution: '© TomTom © OpenStreetMap',
-          maxzoom: 19,
+          maxzoom: 17,
         },
       },
-      layers: [{ id: 'tomtom', type: 'raster', source: 'tomtom' }],
+      layers: [{ id: 'tomtom', type: 'raster', source: 'tomtom', paint: { 'raster-fade-duration': 0 } }],
     } as any
   }
   return {
@@ -111,11 +114,31 @@ function getMapStyle(theme: string | undefined) {
         tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
         tileSize: 256,
         attribution: '© OpenStreetMap',
-        maxzoom: 19,
+        maxzoom: 17,
       },
     },
-    layers: [{ id: 'osm', type: 'raster', source: 'osm' }],
+    layers: [{ id: 'osm', type: 'raster', source: 'osm', paint: { 'raster-fade-duration': 0 } }],
   } as any
+}
+
+function ensureRouteLayers(map: maplibregl.Map, geo: any, isDark: boolean, routeColor: string, routeDashed: boolean) {
+  const routeId = 'route'
+  const outlineId = 'route-outline'
+  const effectiveColor = routeColor || BLUE
+  if (!map.getSource(routeId)) {
+    map.addSource(outlineId, { type: 'geojson', data: geo })
+    map.addSource(routeId, { type: 'geojson', data: geo })
+    map.addLayer({ id: outlineId, type: 'line', source: outlineId, layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': isDark ? '#0e0e10' : 'white', 'line-width': 10 } })
+    map.addLayer({ id: routeId, type: 'line', source: routeId, layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': effectiveColor, 'line-width': 6, ...(routeDashed ? { 'line-dasharray': [2, 1.5] } : {}) } })
+  } else {
+    ;(map.getSource(routeId) as any).setData(geo)
+    ;(map.getSource(outlineId) as any).setData(geo)
+    try {
+      map.setPaintProperty(routeId, 'line-color', effectiveColor)
+      if (routeDashed) map.setPaintProperty(routeId, 'line-dasharray', [2, 1.5])
+      else { try { map.setPaintProperty(routeId, 'line-dasharray', undefined as any) } catch {} }
+    } catch {}
+  }
 }
 
 function drawRoute(map: maplibregl.Map, route: any, isDark: boolean, routeColor: string, routeDashed: boolean, shouldFit: boolean): boolean {
@@ -137,22 +160,11 @@ function drawRoute(map: maplibregl.Map, route: any, isDark: boolean, routeColor:
   }
   const geo = { type: 'Feature', geometry: { type: 'LineString', coordinates: coords }, properties: {} } as any
   try {
-    const effectiveColor = routeColor || BLUE
-    if (map.getSource(routeId) && map.getSource(outlineId)) {
-      ;(map.getSource(routeId) as any).setData(geo)
-      ;(map.getSource(outlineId) as any).setData(geo)
-      try {
-        map.setPaintProperty(routeId, 'line-color', effectiveColor)
-        if (routeDashed) map.setPaintProperty(routeId, 'line-dasharray', [2, 1.5])
-        else { try { map.setPaintProperty(routeId, 'line-dasharray', undefined as any) } catch {} }
-      } catch {}
-    } else {
+    // FIXED: if style reloaded, sources are gone — recreate them, don't just setData
+    if (!map.getSource(routeId) || !map.getSource(outlineId)) {
       remove()
-      map.addSource(outlineId, { type: 'geojson', data: geo })
-      map.addSource(routeId, { type: 'geojson', data: geo })
-      map.addLayer({ id: outlineId, type: 'line', source: outlineId, layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': isDark ? '#0e0e10' : 'white', 'line-width': 10 } })
-      map.addLayer({ id: routeId, type: 'line', source: routeId, layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': effectiveColor, 'line-width': 6, ...(routeDashed ? { 'line-dasharray': [2, 1.5] } : {}) } })
     }
+    ensureRouteLayers(map, geo, isDark, routeColor, routeDashed)
     console.log('[DriverMap] drew route', coords.length, 'points')
     if (shouldFit) {
       const bounds = new maplibregl.LngLatBounds()
@@ -222,6 +234,10 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
         center: initial,
         zoom: 16.5,
         attributionControl: false,
+        maxBounds: MAX_BOUNDS,
+        maxZoom: 17,
+        minZoom: 10,
+        fadeDuration: 0,
       })
       mapRef.current = map
       lastTheme.current = theme
@@ -234,7 +250,10 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
       map.on('load', onLoad)
       map.on('style.load', () => {
         console.log('[DriverMap] style.load, re-drawing')
+        // FIXED: style.load wipes sources — force recreate
+        lastRouteKey.current = ''
         tryDraw(false)
+        if (markerRef.current && currentPos.current) markerRef.current.addTo(map)
       })
       map.on('styledata', () => {
         if (pendingDrawRef.current) tryDraw(false)

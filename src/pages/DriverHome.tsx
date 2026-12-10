@@ -108,6 +108,9 @@ function formatTurnDistance(m: number): string {
   return `In ${(m / 1000).toFixed(1)}km`
 }
 
+// FIXED: driver now sees a line for driver_assigned too — before it was cleared
+const DRIVER_ROUTE_STATUSES = ['driver_assigned', 'accepted', 'driver_arriving', 'arrived', 'in_progress', 'picked_up', 'en_route', 'on_trip', 'driving_to_destination']
+
 export function DriverHome({ profile }: { profile: Profile }) {
   const [ride, setRide] = useState<Ride | null>(null)
   const [incoming, setIncoming] = useState<Ride | null>(null)
@@ -124,7 +127,6 @@ export function DriverHome({ profile }: { profile: Profile }) {
   const incomingSoundLoop = useRef<number | null>(null)
   const [showFix, setShowFix] = useState(false)
   const [showMenu, setShowMenu] = useState(false)
-  // ✅ FIXED 404 - Earnings / Trips open in-app, no window.location.assign
   const [showEarnings, setShowEarnings] = useState(false)
   const [showTrips, setShowTrips] = useState(false)
   const [showDocs, setShowDocs] = useState(false)
@@ -228,7 +230,6 @@ export function DriverHome({ profile }: { profile: Profile }) {
     } catch (error) { setRatingCheckError(error instanceof Error ? error.message : String(error)); setRatingAvailability('error') }
   }
   useEffect(() => () => { if (toastTimer.current !== null) window.clearTimeout(toastTimer.current) }, [])
-  // ✅ FIXED: No full page reload - uses pushState + popstate, so Vercel never 404s
   const go = (path: string) => { setShowMenu(false); setTimeout(() => { window.history.pushState(null, '', path); window.dispatchEvent(new PopStateEvent('popstate')) }, 80) }
   const trip = useTripFlow({
     profileId: profile.id,
@@ -456,11 +457,24 @@ export function DriverHome({ profile }: { profile: Profile }) {
     return () => { void supabase.removeChannel(channel) }
   }, [ride?.id])
   useEffect(() => { setActiveStepIndex(0) }, [ride?.id, ride?.status, route?.geometry?.coordinates?.length])
+  // FIXED DRIVER ROUTE — full logic
   useEffect(() => {
-    if (!ride || !['accepted', 'arrived', 'in_progress'].includes(normalizeRideStatus(ride.status))) { setRoute(undefined); return }
-    const navigatingToDropoff = normalizeRideStatus(ride.status) === 'in_progress'
+    if (!ride || !DRIVER_ROUTE_STATUSES.includes(normalizeRideStatus(ride.status))) { setRoute(undefined); return }
+    const status = normalizeRideStatus(ride.status)
+    const navigatingToDropoff = status === 'in_progress' || status === 'picked_up' || status === 'en_route' || status === 'on_trip' || status === 'driving_to_destination'
     const destination: [number, number] = navigatingToDropoff ? [Number(ride.dropoff_lng), Number(ride.dropoff_lat)] : [Number(ride.pickup_lng), Number(ride.pickup_lat)]
     if (!destination.every(Number.isFinite)) { setRoute(undefined); notifyError('Could not start navigation because the destination coordinates are invalid.'); return }
+
+    // FIXED: if on trip, use SAVED route first — no TomTom call, no bill, always shows
+    const savedRaw: any = (ride as any).route_polyline || (ride as any).routeGeometry || (ride as any).route_geometry
+    if (navigatingToDropoff && savedRaw) {
+      const savedCoords = parseRouteCoordinates(savedRaw)
+      if (savedCoords.length >= 2) {
+        const saved = toDriverRouteFeature({ geometry: { type: 'LineString', coordinates: savedCoords }, distanceKm: Number((ride as any).distance_km) || undefined, durationMin: Number((ride as any).duration_min) || undefined, steps: [] })
+        if (saved) { setRoute(saved); return }
+      }
+    }
+
     let active = true
     let refreshing = false
     let hasRoute = false
@@ -469,10 +483,18 @@ export function DriverHome({ profile }: { profile: Profile }) {
     const refreshRoute = async () => {
       if (refreshing) return
       const origin = locationRef.current || lastLoc.current
-      if (!origin || !origin.every(Number.isFinite)) return
+      if (!origin || !origin.every(Number.isFinite)) {
+        // FIXED: no GPS yet — show straight line pickup -> dropoff so map is never empty
+        if (!hasRoute) {
+          const pickup: [number, number] = [Number(ride.pickup_lng), Number(ride.pickup_lat)]
+          const drop: [number, number] = [Number(ride.dropoff_lng), Number(ride.dropoff_lat)]
+          if (pickup.every(Number.isFinite) && drop.every(Number.isFinite)) setRoute(makeStraightRoute(pickup, drop))
+        }
+        return
+      }
       if (lastOrigin && hasRoute) {
         const movedM = getDistanceKm(lastOrigin[1], lastOrigin[0], origin[1], origin[0]) * 1000
-        if (movedM < 100) return
+        if (movedM < 150) return // BILL FIX: was 100m, now 150m
       }
       refreshing = true
       const myRequest = ++routeRequestRef.current
@@ -493,7 +515,8 @@ export function DriverHome({ profile }: { profile: Profile }) {
       } finally { refreshing = false }
     }
     void refreshRoute()
-    const interval = window.setInterval(() => { void refreshRoute() }, 30000)
+    // BILL FIX: was 30s, now 45s
+    const interval = window.setInterval(() => { void refreshRoute() }, 45000)
     return () => { active = false; window.clearInterval(interval) }
   }, [ride?.id, ride?.status])
   useEffect(() => {
@@ -588,7 +611,7 @@ export function DriverHome({ profile }: { profile: Profile }) {
     <div style={{ height: '100dvh', position: 'relative', overflow: 'hidden', background: THEME_BG }}>
       <input ref={fileRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={handlePhoto} />
       <div style={{ position: 'absolute', top: 56, left: 0, right: 0, bottom: 0 }}>
-        <DriverTomTomMap center={location} driverLocation={location || undefined} accuracy={gpsAccuracy} route={route} followDriver={Boolean(ride)} routeColor={BLUE} routeDashed={normalizeRideStatus(ride?.status) === 'accepted'} theme={theme} />
+        <DriverTomTomMap center={location} driverLocation={location || undefined} accuracy={gpsAccuracy} route={route} followDriver={Boolean(ride)} routeColor={BLUE} routeDashed={normalizeRideStatus(ride?.status) === 'accepted' || normalizeRideStatus(ride?.status) === 'driver_assigned'} theme={theme} />
         {ride && <div role="status" style={{ position: 'absolute', top: 12, left: 12, right: 68, zIndex: 4, padding: '12px 14px', borderRadius: 16, background: BLUE, color: 'white', boxShadow: '0 4px 16px #0004', display: 'flex', gap: 12, alignItems: 'center' }}>
           <div style={{ width: 42, height: 42, flex: 'none', borderRadius: 12, background: 'rgba(255,255,255,0.2)', display: 'grid', placeItems: 'center', fontSize: 26 }}>{turnArrow}</div>
           <div style={{ minWidth: 0 }}>

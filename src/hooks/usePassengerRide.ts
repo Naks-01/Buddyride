@@ -30,6 +30,9 @@ export function usePassengerRide(profile: Profile, previewRoute: any, onClearTri
   const [ratingStatus, setRatingStatus] = useState<'idle' | 'checking' | 'available' | 'already_rated' | 'error'>('idle')
   const [ratingCheckError, setRatingCheckError] = useState('')
   const [pickupApproachRoute, setPickupApproachRoute] = useState<any>(null)
+  // FIXED: fallback route if DB has no route_polyline — fetched ONCE, not every render
+  const [fallbackTripRoute, setFallbackTripRoute] = useState<any>(null)
+  const fallbackFetchedForRef = useRef<string | null>(null)
 
   const { location: liveDriverLocation } = useDriverLiveLocation(ride?.driver_id || null)
   const cancelledRideIdRef = useRef<string | null>(null)
@@ -40,7 +43,8 @@ export function usePassengerRide(profile: Profile, previewRoute: any, onClearTri
   const mapRide = ride || completedRide || completedReceipt
   const receiptRide = completedRide || completedReceipt
   const mapRideStatus = String(mapRide?.status || '').toLowerCase().replace(/[\s-]+/g, '_')
-  const pickupLocation: [number, number] | undefined = mapRide ? [Number(mapRide.pickup_lng), Number(mapRide.pickup_lat)] : undefined
+  const pickupLocation: [number, number] | undefined = mapRide ? [Number((mapRide as any).pickup_lng), Number((mapRide as any).pickup_lat)] : undefined
+  const dropoffLocation: [number, number] | undefined = mapRide ? [Number((mapRide as any).dropoff_lng), Number((mapRide as any).dropoff_lat)] : undefined
   const driverLng = liveDriverLocation?.coordinates?.[0]
   const driverLat = liveDriverLocation?.coordinates?.[1]
 
@@ -50,20 +54,20 @@ export function usePassengerRide(profile: Profile, previewRoute: any, onClearTri
     return () => clearInterval(iv)
   }, [rideStatus])
 
+  // BILL FIX: was 15s + 50m — now 30s + 200m. Driver moving does NOT re-fetch route every few seconds.
   useEffect(() => {
     if (!ACCEPTED.includes(mapRideStatus) || !pickupLocation || !Number.isFinite(driverLng) || !Number.isFinite(driverLat) || (driverLng === 0 && driverLat === 0)) {
       setPickupApproachRoute(null); lastPickupRouteRequestRef.current = null; return
     }
     const from: [number, number] = [driverLng as number, driverLat as number]
     const prev = lastPickupRouteRequestRef.current
-    if (prev && Date.now() - prev.requestedAt < 15000 && haversine(prev.from, from) < 0.05) return
+    if (prev && Date.now() - prev.requestedAt < 30000 && haversine(prev.from, from) < 0.2) return
     const requestedAt = Date.now()
     lastPickupRouteRequestRef.current = { from, requestedAt }
     setPickupApproachRoute({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: [from, pickupLocation] } })
     void getTomTomRoute(from, pickupLocation).then(result => {
       if (lastPickupRouteRequestRef.current?.requestedAt === requestedAt) {
         const f = toRouteFeature(result)
-        // FIXED: If TomTom returns nothing, keep straight blue line - don't set undefined
         if (f) setPickupApproachRoute(f)
       }
     }).catch(e => {
@@ -72,34 +76,63 @@ export function usePassengerRide(profile: Profile, previewRoute: any, onClearTri
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mapRideStatus, driverLng, driverLat, pickupLocation?.[0], pickupLocation?.[1]])
 
-  // Decode route_polyline FIRST - toRouteFeature does NOT decode encoded strings alone
-  const decodedSavedRoute = mapRide?.route_polyline ? parseRouteCoordinates(mapRide.route_polyline) : []
-  // FIXED: properties inside Feature, not outside
+  // FIXED: read route_polyline from ANY field name — DB sometimes returns it under a different key
+  const savedPolylineRaw: any = (mapRide as any)?.route_polyline || (mapRide as any)?.routePolyline || (mapRide as any)?.route_geometry || (mapRide as any)?.routeGeometry || null
+  const decodedSavedRoute = savedPolylineRaw ? parseRouteCoordinates(savedPolylineRaw) : []
   const decodedSavedFeature = decodedSavedRoute.length >= 2
     ? ({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: decodedSavedRoute } } as any)
     : null
 
+  // FIXED: if DB has no saved route, fetch it ONCE from TomTom using pickup -> dropoff, then reuse it.
+  // Before, it fell back to previewRoute which was already cleared = no line.
+  useEffect(() => {
+    if (decodedSavedFeature) return
+    if (!mapRide?.id) return
+    if (!pickupLocation || !dropoffLocation) return
+    if (!Number.isFinite(pickupLocation[0]) || !Number.isFinite(dropoffLocation[0])) return
+    if (pickupLocation[0] === 0 || dropoffLocation[0] === 0) return
+    if (fallbackFetchedForRef.current === mapRide.id) return
+    fallbackFetchedForRef.current = mapRide.id
+    setFallbackTripRoute(null)
+    void getTomTomRoute(pickupLocation, dropoffLocation).then(result => {
+      const f = toRouteFeature(result)
+      if (f) setFallbackTripRoute(f)
+      else setFallbackTripRoute(makeStraightFeature(pickupLocation, dropoffLocation))
+    }).catch(() => {
+      setFallbackTripRoute(makeStraightFeature(pickupLocation, dropoffLocation))
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mapRide?.id, pickupLocation?.[0], pickupLocation?.[1], dropoffLocation?.[0], dropoffLocation?.[1], decodedSavedFeature ? 'has' : 'none'])
+
+  // FIXED: clear fallback when ride changes
+  useEffect(() => {
+    if (!mapRide?.id) { fallbackFetchedForRef.current = null; setFallbackTripRoute(null) }
+  }, [mapRide?.id])
+
   const passengerMapRoute = (() => {
     if (!mapRide) return toRouteFeature(previewRoute)
-    if (mapRideStatus === 'searching') return toRouteFeature(previewRoute)
+    if (mapRideStatus === 'searching') return toRouteFeature(previewRoute) || fallbackTripRoute || makeStraightFeature(pickupLocation!, dropoffLocation!)
     if (ACCEPTED.includes(mapRideStatus)) {
       if (pickupApproachRoute) return toRouteFeature(pickupApproachRoute)
       if (liveDriverLocation?.coordinates && pickupLocation) return makeStraightFeature(liveDriverLocation.coordinates, pickupLocation)
-      return toRouteFeature(previewRoute)
+      return toRouteFeature(previewRoute) || fallbackTripRoute
     }
+    // FIXED: on_trip / in_progress / picked_up — saved route FIRST, then fallback, then preview, then straight line. Never return null.
     if (decodedSavedFeature) return decodedSavedFeature
+    if (fallbackTripRoute) return toRouteFeature(fallbackTripRoute)
     if (mapRideStatus === 'in_progress' && liveDriverLocation?.coordinates && mapRide.dropoff_lng != null) {
-      return makeStraightFeature(liveDriverLocation.coordinates, [Number(mapRide.dropoff_lng), Number(mapRide.dropoff_lat)])
+      return makeStraightFeature(liveDriverLocation.coordinates, [Number((mapRide as any).dropoff_lng), Number((mapRide as any).dropoff_lat)])
     }
+    if (previewRoute) return toRouteFeature(previewRoute)
+    if (pickupLocation && dropoffLocation) return makeStraightFeature(pickupLocation, dropoffLocation)
     return toRouteFeature(previewRoute)
   })()
 
-  // FIXED: Blue dominates - no grey #7D8796, no off-blue #2A5BD7
   const passengerMapRouteColor = BLUE
   const passengerMapRouteDashed = ACCEPTED.includes(mapRideStatus)
 
-  const routeRemaining = rideStatus === 'in_progress' && ride?.route_polyline && liveDriverLocation
-    ? getRemainingRouteMetrics(ride.route_polyline, liveDriverLocation.coordinates, ride.duration_seconds ? ride.duration_seconds / 60 : ride.duration_min)
+  const routeRemaining = rideStatus === 'in_progress' && savedPolylineRaw && liveDriverLocation
+    ? getRemainingRouteMetrics(savedPolylineRaw, liveDriverLocation.coordinates, (ride as any).duration_seconds ? (ride as any).duration_seconds / 60 : (ride as any).duration_min)
     : null
 
   const pickupDistanceRemaining = ACCEPTED.includes(rideStatus) && liveDriverLocation && pickupLocation
@@ -113,6 +146,9 @@ export function usePassengerRide(profile: Profile, previewRoute: any, onClearTri
     setRideError('')
     setRating(0)
     setRatingComment('')
+    fallbackFetchedForRef.current = null
+    setFallbackTripRoute(null)
+    setPickupApproachRoute(null)
     onClearTrip()
   }, [onClearTrip])
 

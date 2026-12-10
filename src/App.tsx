@@ -118,7 +118,6 @@ export default function App() {
       const emailLower = userEmail?.toLowerCase().trim() || null
       const isAdminUser = emailLower === ADMIN_EMAIL
       if (isAdminUser) {
-        // FIXED: Admin = DB role admin + email must match. No email-only access.
         if (!result || result.role !== 'admin') {
           throw new Error('This account is not provisioned as a BuddyRide administrator. Ask the platform owner to grant admin access securely.')
         }
@@ -223,7 +222,6 @@ export default function App() {
     })
     return () => { active = false; listener.subscription.unsubscribe() }
   }, [loadProfile])
-  // FIXED: Admin verification was always true before - both branches set verified. Now fails closed.
   useEffect(() => {
     if (!profile || !shouldVerifyAdminAccess) return
     let active = true
@@ -355,8 +353,9 @@ export default function App() {
     }
     const navigationRideId = currentPath.match(/^\/driver\/navigation\/([^/]+)\/?$/)?.[1]
     if (navigationRideId) {
-      if (profile.role !== 'driver') return <main className="auth-page" style={{ background: appBg }}><section className="auth-card" style={{ background: appCard, color: appText }}><h1 style={{ color: appText }}>Driver access required</h1><p style={{ color: appMuted }}>This navigation screen is only available to the assigned driver.</p><button className="primary" style={{ background: BLUE }} onClick={() => window.location.assign('/')}>Back to home</button></section></main>
-      return <Suspense fallback={<main className="splash splash-intro" style={{ background: appBg, color: appText }}>Loading driver navigation…</main>}><DriverNavigationView rideId={navigationRideId} profile={profile} onBack={() => window.location.assign('/')} /></Suspense>
+      if (profile.role !== 'driver') return <main className="auth-page" style={{ background: appBg }}><section className="auth-card" style={{ background: appCard, color: appText }}><h1 style={{ color: appText }}>Driver access required</h1><p style={{ color: appMuted }}>This navigation screen is only available to the assigned driver.</p><button className="primary" style={{ background: BLUE }} onClick={() => navigateDriverPath('/', true)}>Back to home</button></section></main>
+      // FIXED: was window.location.assign('/') — full reload, re-downloads all map tiles = bill spike. Now uses in-app navigation.
+      return <Suspense fallback={<main className="splash splash-intro" style={{ background: appBg, color: appText }}>Loading driver navigation…</main>}><DriverNavigationView rideId={navigationRideId} profile={profile} onBack={() => navigateDriverPath('/driver', true)} /></Suspense>
     }
     if (profile.role === 'passenger') {
       return <Suspense fallback={<main className="splash splash-intro" style={{ background: appBg, color: appText }}>Loading passenger tools…</main>}>

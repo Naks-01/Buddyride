@@ -7,6 +7,9 @@ const TOMTOM_KEY = import.meta.env.VITE_TOMTOM_API_KEY as string
 const BLUE = '#0066FF'
 const BLUE_DARK = '#0052CC'
 
+// BILL GUARD: lock panning to Limpopo
+const MAX_BOUNDS: [[number, number], [number, number]] = [[26.5, -25.5], [32.5, -21.5]]
+
 function makeMarker(bg: string, size: number, emoji?: string) {
   const el = document.createElement('div')
   el.style.width = `${size}px`
@@ -33,7 +36,7 @@ function getStyle(theme: 'dark' | 'light') {
   if (!TOMTOM_KEY || TOMTOM_KEY.length <= 10) throw new Error('TomTom map key is not configured.')
   return {
     version: 8,
-    sources: { tomtom: { type: 'raster', tiles: [`https://api.tomtom.com/map/1/tile/basic/${theme === 'dark' ? 'night' : 'main'}/{z}/{x}/{y}.png?key=${TOMTOM_KEY}`], tileSize: 256, maxzoom: 19 } },
+    sources: { tomtom: { type: 'raster', tiles: [`https://api.tomtom.com/map/1/tile/basic/${theme === 'dark' ? 'night' : 'main'}/{z}/{x}/{y}.png?key=${TOMTOM_KEY}`], tileSize: 256, maxzoom: 17 } },
     layers: [{ id: 'tomtom', type: 'raster', source: 'tomtom', paint: { 'raster-fade-duration': 0 } }],
   } as any
 }
@@ -41,7 +44,6 @@ function getStyle(theme: 'dark' | 'light') {
 function extractCoords(route: any): [number, number][] {
   if (!route) return []
   try {
-    // FIXED: Always go through parseRouteCoordinates - it handles encoded string, GeoJSON, TomTom legs, string numbers
     const parsed = parseRouteCoordinates(route)
     if (parsed.length >= 2) return parsed
     if (route.type === 'Feature' && route.geometry?.coordinates?.length) return route.geometry.coordinates.map((c: any) => [Number(c[0]), Number(c[1])] as [number, number]).filter((c: any) => Number.isFinite(c[0]) && Number.isFinite(c[1]))
@@ -53,7 +55,6 @@ function extractCoords(route: any): [number, number][] {
 
 function getRouteKey(coords: [number, number][]): string {
   if (!coords.length) return 'none'
-  // FIXED: Coerce to Number before toFixed - string coords crashed here before
   const first = coords[0]
   const last = coords[coords.length - 1]
   const mid = coords[Math.floor(coords.length / 2)]
@@ -116,11 +117,17 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
       if (coords.length < 2) { console.log('[PassengerMap] no coords', coordsKey); return true }
       const geo = { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: coords } } as any
       const effectiveColor = routeColorRef.current || BLUE
+      // FIXED: if style reloaded, sources are gone — recreate, don't just setData
+      if (!map.getSource(routeId) || !map.getSource(outlineId)) {
+        try { if (map.getLayer(routeId)) map.removeLayer(routeId) } catch {}
+        try { if (map.getLayer(outlineId)) map.removeLayer(outlineId) } catch {}
+        try { if (map.getSource(routeId)) map.removeSource(routeId) } catch {}
+        try { if (map.getSource(outlineId)) map.removeSource(outlineId) } catch {}
+      }
       if (map.getSource(routeId) && map.getSource(outlineId)) {
         ;(map.getSource(routeId) as any).setData(geo)
         ;(map.getSource(outlineId) as any).setData(geo)
         map.setPaintProperty(routeId, 'line-color', effectiveColor)
-        // FIXED: Don't pass null for dasharray - use setPaintProperty with undefined-safe handling
         if (routeDashedRef.current) map.setPaintProperty(routeId, 'line-dasharray', [2, 1.5])
         else { try { map.setPaintProperty(routeId, 'line-dasharray', undefined as any) } catch {} }
       } else {
@@ -174,6 +181,10 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
         style: getStyle(theme),
         center: [safeCenter[0], safeCenter[1]], zoom: 15,
         attributionControl: false,
+        maxBounds: MAX_BOUNDS,
+        maxZoom: 17,
+        minZoom: 10,
+        fadeDuration: 0,
       })
       lastTheme.current = theme
       map.setPadding({ top: 0, bottom: 220, left: 0, right: 0 })
@@ -198,6 +209,7 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
       })
       map.on('style.load', () => {
         console.log('[PassengerMap] style.load, re-drawing')
+        lastRouteKey.current = ''
         drawRouteNow(false)
       })
       map.on('styledata', () => {
@@ -229,6 +241,19 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !isValidLocation(center)) return
+    if (userHasDraggedRef.current) return
+    if (lastCenter.current) {
+      const dLat = (Number(center[1]) - Number(lastCenter.current[1])) * 111000
+      const dLng = (Number(center[0]) - Number(lastCenter.current[0])) * 98000
+      if (Math.hypot(dLat, dLng) < 30) return
+    }
+    lastCenter.current = center
+    map.jumpTo({ center })
+  }, [center])
 
   useEffect(() => {
     const map = mapRef.current
