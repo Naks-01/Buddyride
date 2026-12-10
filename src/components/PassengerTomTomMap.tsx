@@ -7,8 +7,9 @@ const TOMTOM_KEY = import.meta.env.VITE_TOMTOM_API_KEY as string
 const BLUE = '#0066FF'
 const BLUE_DARK = '#0052CC'
 
-// BILL GUARD: lock panning to Limpopo
-const MAX_BOUNDS: [[number, number], [number, number]] = [[26.5, -25.5], [32.5, -21.5]]
+// LIMPOPO ONLY — BuddyRide launch area
+// Slight padding so border towns (Makhado / Mokopane) don't snap back
+const MAX_BOUNDS: [[number, number], [number, number]] = [[26.0, -25.8], [32.8, -21.0]]
 
 function makeMarker(bg: string, size: number, emoji?: string) {
   const el = document.createElement('div')
@@ -86,6 +87,7 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
   const routeDashedRef = useRef(routeDashed)
   const fitRouteRef = useRef(fitRoute)
   const pendingDrawRef = useRef(false)
+  const programmaticMoveRef = useRef(false)
 
   routeRef.current = route
   routeColorRef.current = routeColor || BLUE
@@ -117,7 +119,6 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
       if (coords.length < 2) { console.log('[PassengerMap] no coords', coordsKey); return true }
       const geo = { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: coords } } as any
       const effectiveColor = routeColorRef.current || BLUE
-      // FIXED: if style reloaded, sources are gone — recreate, don't just setData
       if (!map.getSource(routeId) || !map.getSource(outlineId)) {
         try { if (map.getLayer(routeId)) map.removeLayer(routeId) } catch {}
         try { if (map.getLayer(outlineId)) map.removeLayer(outlineId) } catch {}
@@ -153,7 +154,9 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
       if (fitRouteRef.current && !routeDashedRef.current && (isNew || forceFit)) {
         const bounds = new maplibregl.LngLatBounds()
         coords.forEach(coordinate => bounds.extend(coordinate))
+        programmaticMoveRef.current = true
         map.fitBounds(bounds, { padding: { top: 80, bottom: 280, left: 40, right: 40 } })
+        setTimeout(() => { programmaticMoveRef.current = false }, 600)
       }
       pendingDrawRef.current = false
       return true
@@ -215,8 +218,9 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
       map.on('styledata', () => {
         if (pendingDrawRef.current) drawRouteNow(false)
       })
-      map.on('movestart', (e: any) => { if (e.originalEvent) userHasDraggedRef.current = true })
+      map.on('movestart', (e: any) => { if (e.originalEvent && !programmaticMoveRef.current) userHasDraggedRef.current = true })
       map.on('moveend', (e: any) => {
+        if (programmaticMoveRef.current) return
         if (userHasDraggedRef.current && onMapMoveRef.current && e.originalEvent) {
           const c = map.getCenter()
           lastDraggedCenterRef.current = [c.lng, c.lat]
@@ -239,33 +243,21 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
       setMapFallbackReason(e instanceof Error ? e.message : 'The TomTom map could not start on this device.')
       setMapFailed(true)
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   useEffect(() => {
     const map = mapRef.current
     if (!map || !isValidLocation(center)) return
-    if (userHasDraggedRef.current) return
     if (lastCenter.current) {
       const dLat = (Number(center[1]) - Number(lastCenter.current[1])) * 111000
       const dLng = (Number(center[0]) - Number(lastCenter.current[0])) * 98000
       if (Math.hypot(dLat, dLng) < 30) return
     }
     lastCenter.current = center
+    programmaticMoveRef.current = true
     map.jumpTo({ center })
-  }, [center])
-
-  useEffect(() => {
-    const map = mapRef.current
-    if (!map || !isValidLocation(center)) return
-    if (userHasDraggedRef.current) return
-    if (lastCenter.current) {
-      const dLat = (Number(center[1]) - Number(lastCenter.current[1])) * 111000
-      const dLng = (Number(center[0]) - Number(lastCenter.current[0])) * 98000
-      if (Math.hypot(dLat, dLng) < 30) return
-    }
-    lastCenter.current = center
-    map.jumpTo({ center })
+    setTimeout(() => { programmaticMoveRef.current = false }, 300)
+    userHasDraggedRef.current = false
   }, [center])
 
   useEffect(() => {
@@ -392,7 +384,7 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
       <div style={{ position: 'absolute', top: 80, right: 12, zIndex: 500, display: 'flex', flexDirection: 'column', gap: 8 }}>
         <button onClick={() => mapRef.current?.zoomIn()} style={{ width: 44, height: 44, borderRadius: 12, background: isDark ? '#242426' : '#ffffff', color: isDark ? 'white' : '#111111', border: `1px solid ${isDark ? '#38383a' : '#ddd'}`, fontSize: 22, fontWeight: 900, display: 'grid', placeItems: 'center', boxShadow: '0 4px 16px rgba(0,0,0,.14)', cursor: 'pointer' }}>+</button>
         <button onClick={() => mapRef.current?.zoomOut()} style={{ width: 44, height: 44, borderRadius: 12, background: isDark ? '#242426' : '#ffffff', color: isDark ? 'white' : '#111111', border: `1px solid ${isDark ? '#38383a' : '#ddd'}`, fontSize: 22, fontWeight: 900, display: 'grid', placeItems: 'center', boxShadow: '0 4px 16px rgba(0,0,0,.14)', cursor: 'pointer' }}>−</button>
-        <button onClick={() => { const target = isValidLocation(center) ? center : lastDraggedCenterRef.current || driverLocation; if (mapRef.current && isValidLocation(target)) { lastDraggedCenterRef.current = null; userHasDraggedRef.current = false; mapRef.current.setCenter(target); mapRef.current.setZoom(15) } }} style={{ width: 44, height: 44, borderRadius: 12, background: BLUE, color: 'white', border: 'none', fontSize: 18, display: 'grid', placeItems: 'center', boxShadow: '0 4px 16px rgba(0,0,0,.14)', cursor: 'pointer' }}>📍</button>
+        <button onClick={() => { const target = isValidLocation(center) ? center : lastDraggedCenterRef.current || driverLocation; if (mapRef.current && isValidLocation(target)) { lastDraggedCenterRef.current = null; userHasDraggedRef.current = false; programmaticMoveRef.current = true; mapRef.current.setCenter(target); mapRef.current.setZoom(15); setTimeout(() => { programmaticMoveRef.current = false }, 300) } }} style={{ width: 44, height: 44, borderRadius: 12, background: BLUE, color: 'white', border: 'none', fontSize: 18, display: 'grid', placeItems: 'center', boxShadow: '0 4px 16px rgba(0,0,0,.14)', cursor: 'pointer' }}>📍</button>
       </div>
     </div>
   )
