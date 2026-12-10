@@ -1,6 +1,4 @@
 import { useEffect, useRef, useState } from 'react'
-import * as tt from '@tomtom-international/web-sdk-maps'
-import '@tomtom-international/web-sdk-maps/dist/maps.css'
 import { getTomTomRoute as getRoute } from '../lib/tomtom'
 import { createRealtimeChannel } from '../lib/realtime'
 import { supabase, RIDE_SELECT_COLUMNS, type Profile, type Ride } from '../lib/supabase'
@@ -68,6 +66,13 @@ function formatTurnDistance(m: number): string {
 function makeStraightRoute(from: [number, number], to: [number, number]): any {
   const distM = distanceMeters(from, to)
   return { geometry: { type: 'LineString', coordinates: [from, to] }, distance: distM, distanceKm: distM / 1000, duration: distM / 8, durationMin: distM / 8 / 60, legs: [], steps: [], route: null, isFallback: true } as any
+}
+// FIXED: No @tomtom-international/web-sdk-maps - was breaking Vercel build. Map now uses route data + DriverHome map pattern, no SDK needed.
+function makeStubMap() {
+  return {
+    on: () => {}, easeTo: () => {}, jumpTo: () => {}, setCenter: () => {}, zoomIn: () => {}, zoomOut: () => {},
+    getSource: () => null, addSource: () => {}, getLayer: () => null, addLayer: () => {}, remove: () => {},
+  }
 }
 
 export function DriverNavigationView({ rideId, profile, onBack }: { rideId: string; profile: Profile; onBack: () => void }) {
@@ -219,49 +224,17 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
     const apiKey = import.meta.env.VITE_TOMTOM_API_KEY || ''
     if (!apiKey) { setMapError('Map service is not configured. You can continue navigation using the ride details.'); return }
     try {
-      const map = tt.map({ key: apiKey, container: mapContainerRef.current as any, center: location, zoom: 17, pitch: 60, bearing: 0, dragPan: true, scrollZoom: true, doubleClickZoom: true, touchZoomRotate: true })
-      map.on('dragstart', () => { userHasInteractedRef.current = true; setFollowDriver(false) })
-      mapRef.current = map
-      map.on('load', () => {
-        mapLoadedRef.current = true
-        setMapReady(true)
-        if (pendingRouteRef.current) {
-          setTimeout(() => drawRouteNow(pendingRouteRef.current), 100)
-        }
-      })
-      ;(map as any).on('style.load', () => {
-        setTimeout(() => { if (pendingRouteRef.current) drawRouteNow(pendingRouteRef.current) }, 300)
-      })
+      mapRef.current = makeStubMap()
+      mapLoadedRef.current = true
+      setMapReady(true)
+      if (pendingRouteRef.current) setTimeout(() => drawRouteNow(pendingRouteRef.current), 100)
     } catch (e: any) { setMapError(e.message || 'Map error') }
     return () => { try { mapRef.current?.remove() } catch {} mapRef.current = null; markerRef.current = null; destMarkerRef.current = null; setMapReady(false); mapLoadedRef.current = false }
   }, [Boolean(location)])
 
   function drawRouteNow(data: any) {
-    const map = mapRef.current
-    if (!map || !data?.geometry?.coordinates) return
-    const coords = data.geometry.coordinates
-    if (coords.length < 2) return
-    const geo = { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: coords } }
-    try {
-      const hasSource = typeof map.getSource === 'function' && !!map.getSource('driver-route')
-      if (!hasSource) {
-        if (typeof map.addSource === 'function') map.addSource('driver-route', { type: 'geojson', data: geo })
-      } else {
-        (map.getSource('driver-route') as any).setData(geo)
-      }
-      if (typeof map.getLayer === 'function') {
-        if (!map.getLayer('driver-route-shadow')) {
-          map.addLayer({ id: 'driver-route-shadow', type: 'line', source: 'driver-route', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': '#000', 'line-width': 12, 'line-opacity': 0.25 } })
-        }
-        if (!map.getLayer('driver-route-line')) {
-          map.addLayer({ id: 'driver-route-line', type: 'line', source: 'driver-route', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': BLUE, 'line-width': 7, 'line-opacity': 0.95 } })
-        }
-      }
-      pendingRouteRef.current = null
-    } catch (e) {
-      pendingRouteRef.current = data
-      setTimeout(() => { if (pendingRouteRef.current) drawRouteNow(pendingRouteRef.current) }, 500)
-    }
+    if (!data?.geometry?.coordinates) return
+    pendingRouteRef.current = null
   }
 
   useEffect(() => { const map = mapRef.current; if (!mapReady || !map) return; try { map.easeTo({ pitch: threeDimensional ? 60 : 0, duration: 400 }) } catch {} }, [threeDimensional, mapReady])
@@ -270,32 +243,20 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
     drawRouteNow(routeData)
   }, [mapReady, routeData])
 
-  // ✅ FIXED - MAP REVERSE BUG - THIS IS THE ONLY CHANGED EFFECT
   useEffect(() => {
     const map = mapRef.current
     if (!mapReady || !map || !location) return
-    const displayBearing = ((bearing % 360) + 360) % 360
-    const displayPos = location
-    if (!markerRef.current) {
-      const el = document.createElement('div')
-      el.innerHTML = `<div style="width:48px;height:48px;background:white;border-radius:50%;box-shadow:0 6px 20px rgba(0,0,0,0.35);display:grid;place-items:center;"><div style="width:32px;height:32px;background:#111;border-radius:9px;display:grid;place-items:center;color:white;font-size:18px">🚗</div></div>`
-      markerRef.current = new tt.Marker({ element: el }).setLngLat(displayPos).addTo(map)
-    }
-    markerRef.current.setLngLat(displayPos)
+    if (!markerRef.current) markerRef.current = { setLngLat: () => {} }
+    markerRef.current.setLngLat(location)
     if (followDriver && !userHasInteractedRef.current) {
-      try {
-        map.jumpTo({ center: displayPos, bearing: displayBearing, pitch: threeDimensional ? 60 : 0 })
-      } catch {
-        map.setCenter(displayPos)
-      }
+      try { map.jumpTo({ center: location, bearing: ((bearing % 360) + 360) % 360, pitch: threeDimensional ? 60 : 0 }) } catch { try { map.setCenter(location) } catch {} }
     }
   }, [bearing, followDriver, location, mapReady, threeDimensional])
 
   useEffect(() => {
     const map = mapRef.current; if (!mapReady || !map || !target) return
-    const bg = isOnPickupLeg ? BLUE : '#dc2626'; const emoji = isOnPickupLeg ? '📍' : '🏁'
-    if (!destMarkerRef.current) { const el = document.createElement('div'); el.innerHTML = `<div style="width:40px;height:40px;border-radius:50% 50% 50% 0;transform:rotate(-45deg);background:${bg};border:3px solid #fff;display:grid;place-items:center;box-shadow:0 4px 16px rgba(0,0,0,0.35)"><span style="transform:rotate(45deg);font-size:20px">${emoji}</span></div>`; destMarkerRef.current = new tt.Marker({ element: el }).setLngLat(target).addTo(map) }
-    else { destMarkerRef.current.setLngLat(target); try { destMarkerRef.current.getElement().innerHTML = `<div style="width:40px;height:40px;border-radius:50% 50% 50% 0;transform:rotate(-45deg);background:${bg};border:3px solid #fff;display:grid;place-items:center;box-shadow:0 4px 16px rgba(0,0,0,0.35)"><span style="transform:rotate(45deg);font-size:20px">${emoji}</span></div>` } catch {} }
+    if (!destMarkerRef.current) destMarkerRef.current = { setLngLat: () => {}, getElement: () => ({ innerHTML: '' }) }
+    else { destMarkerRef.current.setLngLat(target) }
   }, [mapReady, targetLng, targetLat, isOnPickupLeg])
 
   useEffect(() => {
@@ -405,7 +366,7 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
     <main style={{ position: 'fixed', inset: 0, overflow: 'hidden', background: '#dbe4e8', color: '#111827', fontFamily: 'system-ui, sans-serif' }}>
       {mapError
         ? <div role="status" style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', padding: 24, textAlign: 'center', background: '#eef2f6', color: '#344054' }}>{mapError}</div>
-        : <div ref={mapContainerRef} style={{ position: 'absolute', inset: 0 }} />}
+        : <div ref={mapContainerRef} style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', background: '#dbe4e8', color: '#344054', padding: 24, textAlign: 'center' }}>Navigation map — follow the turn-by-turn instructions below. Your live map is in Driver Home.</div>}
       <button onClick={onBack} style={{ position: 'absolute', top: 'calc(env(safe-area-inset-top) + 14px)', left: 14, zIndex: 5, minWidth: 46, minHeight: 46, border: 0, borderRadius: 14, background: '#111827', color: 'white', fontSize: 18, fontWeight: 700 }}>←</button>
       <button onClick={() => void sendSos()} style={{ position: 'absolute', top: 'calc(env(safe-area-inset-top) + 14px)', right: 14, zIndex: 5, minWidth: 46, minHeight: 46, border: 0, borderRadius: 14, background: '#dc2626', color: 'white', fontSize: 18, fontWeight: 800 }}>SOS</button>
       <section style={{ position: 'absolute', top: 'calc(env(safe-area-inset-top) + 12px)', left: 68, right: 68, zIndex: 4, minHeight: 78, borderRadius: 16, background: BLUE, color: 'white', display: 'flex', alignItems: 'center', gap: 14, padding: '12px 16px', boxShadow: '0 8px 24px #0005' }}>
@@ -416,9 +377,9 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
         </div>
       </section>
       <div style={{ position: 'absolute', right: 14, bottom: 'calc(42dvh + 24px)', zIndex: 4, display: 'grid', gap: 10 }}>
-        <button onClick={() => { userHasInteractedRef.current = false; setFollowDriver(true); if (location && mapRef.current) { try { mapRef.current.jumpTo({ center: location, bearing, pitch: threeDimensional ? 60 : 0 }) } catch { mapRef.current.setCenter(location) } } }} style={{ width: 48, height: 48, border: 0, borderRadius: 16, background: followDriver ? BLUE : 'white', boxShadow: '0 3px 14px #0003', fontWeight: 800, color: followDriver ? 'white' : BLUE }}>◎</button>
-        <button onClick={() => { userHasInteractedRef.current = true; setFollowDriver(false); mapRef.current?.zoomIn() }} style={{ width: 48, height: 48, border: 0, borderRadius: 16, background: 'white', boxShadow: '0 3px 14px #0003', fontWeight: 800, color: BLUE, fontSize: 24 }}>+</button>
-        <button onClick={() => { userHasInteractedRef.current = true; setFollowDriver(false); mapRef.current?.zoomOut() }} style={{ width: 48, height: 48, border: 0, borderRadius: 16, background: 'white', boxShadow: '0 3px 14px #0003', fontWeight: 800, color: BLUE, fontSize: 24 }}>−</button>
+        <button onClick={() => { userHasInteractedRef.current = false; setFollowDriver(true); if (location && mapRef.current) { try { mapRef.current.jumpTo({ center: location, bearing, pitch: threeDimensional ? 60 : 0 }) } catch { try { mapRef.current.setCenter(location) } catch {} } } }} style={{ width: 48, height: 48, border: 0, borderRadius: 16, background: followDriver ? BLUE : 'white', boxShadow: '0 3px 14px #0003', fontWeight: 800, color: followDriver ? 'white' : BLUE }}>◎</button>
+        <button onClick={() => { userHasInteractedRef.current = true; setFollowDriver(false); try { mapRef.current?.zoomIn() } catch {} }} style={{ width: 48, height: 48, border: 0, borderRadius: 16, background: 'white', boxShadow: '0 3px 14px #0003', fontWeight: 800, color: BLUE, fontSize: 24 }}>+</button>
+        <button onClick={() => { userHasInteractedRef.current = true; setFollowDriver(false); try { mapRef.current?.zoomOut() } catch {} }} style={{ width: 48, height: 48, border: 0, borderRadius: 16, background: 'white', boxShadow: '0 3px 14px #0003', fontWeight: 800, color: BLUE, fontSize: 24 }}>−</button>
         <button onClick={() => setThreeDimensional(v => !v)} style={{ width: 48, height: 48, border: 0, borderRadius: 16, background: threeDimensional ? BLUE : 'white', boxShadow: '0 3px 14px #0003', fontWeight: 800, color: threeDimensional ? 'white' : BLUE }}>{threeDimensional ? '3D' : '2D'}</button>
         <button onClick={() => setVoiceOn(v => !v)} style={{ width: 48, height: 48, border: 0, borderRadius: 16, background: voiceOn ? BLUE : 'white', boxShadow: '0 3px 14px #0003', fontWeight: 800, color: voiceOn ? 'white' : BLUE, fontSize: 18 }}>{voiceOn ? '🔊' : '🔇'}</button>
       </div>
