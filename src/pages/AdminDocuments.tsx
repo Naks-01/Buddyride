@@ -153,9 +153,9 @@ export function AdminDocuments({ profile: _profile, onBack, driverId }: { profil
   async function updateDocumentStatus(doc: StoredDocument, status: 'approved' | 'rejected', rejectionReason = ''): Promise<boolean> {
     setLoadingId(doc.id); setError('')
     try {
-      const documentStatus = status === 'approved' ? 'VERIFIED' : 'REJECTED'
+      // FIXED: DB check constraint only allows lowercase 'approved' / 'rejected', NOT 'VERIFIED' / 'REJECTED'
+      const documentStatus = status === 'approved' ? 'approved' : 'rejected'
       const reviewedAt = new Date().toISOString()
-      // FIXED: driver_documents has only `status`, NOT `verification_status`
       const { error: e } = await supabase.from('driver_documents').update({ status: documentStatus, rejection_reason: status === 'rejected' ? rejectionReason.trim() : null, reviewed_at: reviewedAt, reviewed_by: _profile.id } as any).eq('id', doc.id)
       if (e) throw e
       setDriverDocs(prev => prev.map(i => i.id === doc.id ? { ...i, status: documentStatus, rejection_reason: status === 'rejected' ? rejectionReason.trim() || null : null, reviewed_at: reviewedAt, reviewed_by: _profile.id } : i))
@@ -176,8 +176,8 @@ export function AdminDocuments({ profile: _profile, onBack, driverId }: { profil
       const [p1, p2, p3] = await Promise.all([
         supabase.from('profiles').update({ is_verified: true, verification_status: 'verified', is_approved: true, verified_at: now } as any).eq('id', driverIdParam),
         supabase.from('driver_vehicles').update({ is_approved: true, verification_status: 'verified', approved_at: now } as any).eq('driver_id', driverIdParam),
-        // FIXED: Only normalize already-approved docs - was mass-approving pending docs. And driver_documents has only `status`.
-        supabase.from('driver_documents').update({ status: 'VERIFIED', reviewed_at: now, reviewed_by: _profile.id } as any).eq('driver_id', driverIdParam).in('status', ['VERIFIED', 'APPROVED', 'verified', 'approved']),
+        // FIXED: driver_documents status must be lowercase 'approved'
+        supabase.from('driver_documents').update({ status: 'approved', reviewed_at: now, reviewed_by: _profile.id } as any).eq('driver_id', driverIdParam).in('status', ['VERIFIED', 'APPROVED', 'verified', 'approved']),
       ])
       if (p1.error) throw new Error(`Profiles update failed: ${errMsg(p1.error)}`)
       await load()
