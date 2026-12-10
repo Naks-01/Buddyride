@@ -110,36 +110,66 @@ export function DriverBundlePurchase({ profile, onBack }: { profile: Profile; on
   }
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search)
-    const reference = params.get('reference')
-    if (params.get('bundle_payment') !== 'verify' || !reference) return
+    // FIXED: Paystack return was ignored if URL was not exactly ?bundle_payment=verify&reference=...
+    // Now: check search + hash, accept reference OR trxref, accept bundle_payment=verify OR bare reference.
+    // This is why verify-bundle-payment logs were "No results found" - verify never ran.
+    const getParams = () => {
+      const search = new URLSearchParams(window.location.search)
+      // SPA hash routing: #/driver/bundle?reference=...
+      if (window.location.hash.includes('?')) {
+        const hashQuery = window.location.hash.split('?')[1] || ''
+        const hashParams = new URLSearchParams(hashQuery)
+        hashParams.forEach((v, k) => { if (!search.has(k)) search.set(k, v) })
+      }
+      return search
+    }
+    const params = getParams()
+    const reference = params.get('reference') || params.get('trxref') || params.get('trxref'.toUpperCase()) || ''
+    const bundlePayment = params.get('bundle_payment')
+    // Only verify if we actually came back from Paystack - reference starting with BR_ is ours
+    const looksLikePaystackReturn = Boolean(reference && reference.startsWith('BR_'))
+    const explicitVerify = bundlePayment === 'verify'
+    if (!looksLikePaystackReturn && !explicitVerify) return
+    if (!reference) return
     let active = true
     setMsg('Confirming your Paystack payment securely…')
     setIsError(false)
-    const clean = new URL(window.location.href)
-    clean.searchParams.delete('bundle_payment'); clean.searchParams.delete('reference')
-    window.history.replaceState({}, '', clean.toString())
-    // FIX: verify must use USER JWT, not anon
+    // FIXED: Don't clean URL before verify - if component remounts we lose the reference. Clean AFTER success/fail.
     ;(async () => {
       try {
         const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string
         const anonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string
         const { data: { session } } = await supabase.auth.getSession()
-        const res = await fetch(`${supabaseUrl}/functions/v1/verify-bundle-payment`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'apikey': anonKey, 'Authorization': `Bearer ${session?.access_token || anonKey}` },
-          body: JSON.stringify({ reference })
-        })
-        const data = await res.json()
+        let lastError = ''
+        let data: any = null
+        // Retry 3 times - Paystack webhook / verify can be slow right after redirect
+        for (let attempt = 0; attempt < 3; attempt++) {
+          const res = await fetch(`${supabaseUrl}/functions/v1/verify-bundle-payment`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'apikey': anonKey, 'Authorization': `Bearer ${session?.access_token || anonKey}` },
+            body: JSON.stringify({ reference })
+          })
+          data = await res.json().catch(() => ({}))
+          if (data?.paid === true || data?.status === 'success') break
+          lastError = data?.error || `Verify attempt ${attempt + 1} failed`
+          if (attempt < 2) await new Promise(r => setTimeout(r, 2000))
+        }
         if (!active) return
-        if (data?.paid !== true && data?.status !== 'success') { 
+        // Clean URL now, after verify - so refresh doesn't re-verify
+        const clean = new URL(window.location.href)
+        clean.searchParams.delete('bundle_payment'); clean.searchParams.delete('reference'); clean.searchParams.delete('trxref')
+        // Also clean hash query if present
+        if (clean.hash.includes('?')) clean.hash = clean.hash.split('?')[0]
+        window.history.replaceState({}, '', clean.toString())
+        if (data?.paid !== true && data?.status !== 'success') {
           setIsError(true)
-          setMsg(data?.error || 'Payment has not been confirmed. Your bundle has not been activated.')
+          setMsg(data?.error || lastError || 'Payment has not been confirmed. Your bundle has not been activated.')
           return
         }
         setMsg('Payment confirmed. Your bundle credits are now active.')
         await loadCredits()
       } catch (e: any) {
+        if (!active) return
         setIsError(true)
         setMsg(e.message)
       }
