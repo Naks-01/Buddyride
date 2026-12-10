@@ -228,7 +228,8 @@ export function DriverHome({ profile }: { profile: Profile }) {
     } catch (error) { setRatingCheckError(error instanceof Error ? error.message : String(error)); setRatingAvailability('error') }
   }
   useEffect(() => () => { if (toastTimer.current !== null) window.clearTimeout(toastTimer.current) }, [])
-  const go = (path: string) => { setShowMenu(false); setTimeout(() => { window.location.assign(path) }, 80) }
+  // ✅ FIXED: No full page reload - uses pushState + popstate, so Vercel never 404s
+  const go = (path: string) => { setShowMenu(false); setTimeout(() => { window.history.pushState(null, '', path); window.dispatchEvent(new PopStateEvent('popstate')) }, 80) }
   const trip = useTripFlow({
     profileId: profile.id,
     location,
@@ -368,7 +369,7 @@ export function DriverHome({ profile }: { profile: Profile }) {
         const [profileResult, vehicleResult, bundlesResult] = await Promise.all([
           supabase.from('profiles').select('role,is_verified,verification_status,is_banned,ride_type').eq('id', profile.id).single(),
           supabase.from('driver_vehicles').select('ride_type').eq('driver_id', profile.id).maybeSingle(),
-          supabase.from('driver_bundles').select('trips_remaining,category').eq('driver_id', profile.id).eq('status', 'active').gt('trips_remaining', 0).gt('expires_at', new Date().toISOString()),
+          supabase.from('driver_bundles').select('trips_remaining,category').eq('driver_id', profile.id).eq('status', 'active').gt('trips_remaining', 0).or(`expires_at.gt.${new Date().toISOString()},expires_at.is.null`),
         ])
         const failedQuery = [profileResult, vehicleResult, bundlesResult].find(result => result.error)
         if (failedQuery?.error) throw failedQuery.error
