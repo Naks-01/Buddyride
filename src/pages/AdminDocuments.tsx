@@ -52,15 +52,14 @@ function displayStatus(doc?: any, optional = false) {
   if (safeStatus(doc.status) === 'expired' || isExpired(doc.expiry_date)) return 'EXPIRED'
   const req = DRIVER_DOCUMENTS.find(r => r.id === fixPdp(doc.document_type || doc.doc_type))
   if (req?.expiryRequired && !doc.expiry_date) return 'EXPIRY MISSING'
-  // FIXED: Check VERIFIED before EXPIRING SOON - was returning EXPIRING SOON first, blocking approval for still-valid docs
+  // FIXED: driver_documents has only `status`, no `verification_status`
   const status = safeStatus(doc.status).toUpperCase()
-  const vStatus = safeStatus(doc.verification_status).toUpperCase()
-  if (status === 'APPROVED' || status === 'VERIFIED' || vStatus === 'APPROVED' || vStatus === 'VERIFIED') return 'VERIFIED'
+  if (status === 'APPROVED' || status === 'VERIFIED') return 'VERIFIED'
   if (doc.expiry_date) {
     const days = Math.ceil((new Date(`${String(doc.expiry_date).slice(0, 10)}T00:00:00`).getTime() - new Date(new Date().toDateString()).getTime()) / 86_400_000)
     if (days < 30) return 'EXPIRING SOON'
   }
-  return status === 'REJECTED' || vStatus === 'REJECTED' ? 'REJECTED' : 'PENDING'
+  return status === 'REJECTED' ? 'REJECTED' : 'PENDING'
 }
 function findDriverRequirementDocument(docs: any[], type: string) {
   const want = fixPdp(type)
@@ -156,9 +155,10 @@ export function AdminDocuments({ profile: _profile, onBack, driverId }: { profil
     try {
       const documentStatus = status === 'approved' ? 'VERIFIED' : 'REJECTED'
       const reviewedAt = new Date().toISOString()
-      const { error: e } = await supabase.from('driver_documents').update({ status: documentStatus, verification_status: documentStatus, rejection_reason: status === 'rejected' ? rejectionReason.trim() : null, reviewed_at: reviewedAt, reviewed_by: _profile.id } as any).eq('id', doc.id)
+      // FIXED: driver_documents has only `status`, NOT `verification_status`
+      const { error: e } = await supabase.from('driver_documents').update({ status: documentStatus, rejection_reason: status === 'rejected' ? rejectionReason.trim() : null, reviewed_at: reviewedAt, reviewed_by: _profile.id } as any).eq('id', doc.id)
       if (e) throw e
-      setDriverDocs(prev => prev.map(i => i.id === doc.id ? { ...i, status: documentStatus, verification_status: documentStatus, rejection_reason: status === 'rejected' ? rejectionReason.trim() || null : null, reviewed_at: reviewedAt, reviewed_by: _profile.id } : i))
+      setDriverDocs(prev => prev.map(i => i.id === doc.id ? { ...i, status: documentStatus, rejection_reason: status === 'rejected' ? rejectionReason.trim() || null : null, reviewed_at: reviewedAt, reviewed_by: _profile.id } : i))
       await load(); return true
     } catch (e: any) { alert(`${status === 'approved' ? 'Approve' : 'Reject'} failed: ${errMsg(e)}`); return false } finally { setLoadingId(null) }
   }
@@ -176,8 +176,8 @@ export function AdminDocuments({ profile: _profile, onBack, driverId }: { profil
       const [p1, p2, p3] = await Promise.all([
         supabase.from('profiles').update({ is_verified: true, verification_status: 'verified', is_approved: true, verified_at: now } as any).eq('id', driverIdParam),
         supabase.from('driver_vehicles').update({ is_approved: true, verification_status: 'verified', approved_at: now } as any).eq('driver_id', driverIdParam),
-        // FIXED: Only normalize already-approved docs - was mass-approving pending docs
-        supabase.from('driver_documents').update({ status: 'VERIFIED', verification_status: 'VERIFIED', reviewed_at: now, reviewed_by: _profile.id } as any).eq('driver_id', driverIdParam).in('status', ['VERIFIED', 'APPROVED', 'verified', 'approved']),
+        // FIXED: Only normalize already-approved docs - was mass-approving pending docs. And driver_documents has only `status`.
+        supabase.from('driver_documents').update({ status: 'VERIFIED', reviewed_at: now, reviewed_by: _profile.id } as any).eq('driver_id', driverIdParam).in('status', ['VERIFIED', 'APPROVED', 'verified', 'approved']),
       ])
       if (p1.error) throw new Error(`Profiles update failed: ${errMsg(p1.error)}`)
       await load()
