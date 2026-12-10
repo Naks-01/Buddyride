@@ -76,7 +76,6 @@ async function getCachedRoute(from: [number, number], to: [number, number]) {
   if (driverRouteCache.size > 100) driverRouteCache.delete(driverRouteCache.keys().next().value as string)
   return data
 }
-// FIXED: Decode encoded polyline + validate coords - was returning empty/invalid Feature before
 function toDriverRouteFeature(r: any) {
   if (!r) return undefined
   const coords = parseRouteCoordinates(r)
@@ -125,6 +124,9 @@ export function DriverHome({ profile }: { profile: Profile }) {
   const incomingSoundLoop = useRef<number | null>(null)
   const [showFix, setShowFix] = useState(false)
   const [showMenu, setShowMenu] = useState(false)
+  // ✅ FIXED 404 - Earnings / Trips open in-app, no window.location.assign
+  const [showEarnings, setShowEarnings] = useState(false)
+  const [showTrips, setShowTrips] = useState(false)
   const [showDocs, setShowDocs] = useState(false)
   const [sheetSnap, setSheetSnap] = useState<25 | 50 | 80 | 90>(25)
   const [allZones, setAllZones] = useState<{id:string, name:string}[]>([])
@@ -172,7 +174,6 @@ export function DriverHome({ profile }: { profile: Profile }) {
   const location = gpsLoc && gpsLoc[0] !== 0 && gpsLoc[1] !== 0 ? gpsLoc : lastLoc.current
   const locationRef = useRef<[number, number] | null>(null)
   useEffect(() => { locationRef.current = location }, [location?.[0], location?.[1]])
-  // FIXED: Must match App.tsx - approved OR verified OR active OR identity_complete OR verified_driver
   const driverApproved = profile.role === 'driver' && profile.is_verified === true && ['approved','verified','active','identity_complete','verified_driver'].includes(String(profile.verification_status || '').toLowerCase()) && profile.is_banned !== true
   const hasGpsFix = Boolean(location && Number.isFinite(location[0]) && Number.isFinite(location[1]) && location[0] !== 0 && location[1] !== 0 && (gpsAccuracy === null || gpsAccuracy <= 100))
   const [activeStepIndex, setActiveStepIndex] = useState(0)
@@ -372,7 +373,6 @@ export function DriverHome({ profile }: { profile: Profile }) {
         const failedQuery = [profileResult, vehicleResult, bundlesResult].find(result => result.error)
         if (failedQuery?.error) throw failedQuery.error
         const currentProfile = profileResult.data
-        // FIXED: Same 5 statuses as App.tsx - was only 'approved' before
         if (currentProfile.role !== 'driver' || currentProfile.is_verified !== true || !['approved','verified','active','identity_complete','verified_driver'].includes(String(currentProfile.verification_status || '').toLowerCase()) || currentProfile.is_banned) { notifyError('Your driver account is waiting for admin approval.'); return }
         const categoryRaw = vehicleResult.data?.ride_type || currentProfile.ride_type || selectedRideType
         const category = CATEGORIES.find(item => item.id === categoryRaw || item.name.toLowerCase() === String(categoryRaw).toLowerCase())?.id
@@ -635,8 +635,8 @@ export function DriverHome({ profile }: { profile: Profile }) {
               </button>
               <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
                 <button onClick={() => go('/driver/bundle')} style={{ flex: 1, padding: 12, borderRadius: 14, border: `1px solid ${THEME_BORDER}`, background: isDark ? '#1e293b' : '#fff', color: THEME_TEXT, fontWeight: 800, fontSize: 12, cursor: 'pointer' }}>📦 Buy Trips</button>
-                <button onClick={() => go('/driver/earnings')} style={{ flex: 1, padding: 12, borderRadius: 14, border: `1px solid ${THEME_BORDER}`, background: isDark ? '#1e293b' : '#fff', color: THEME_TEXT, fontWeight: 800, fontSize: 12, cursor: 'pointer' }}>💰 Earnings</button>
-                <button onClick={() => go('/driver/trips')} style={{ flex: 1, padding: 12, borderRadius: 14, border: `1px solid ${THEME_BORDER}`, background: isDark ? '#1e293b' : '#fff', color: THEME_TEXT, fontWeight: 800, fontSize: 12, cursor: 'pointer' }}>🚕 My Trips</button>
+                <button onClick={() => setShowEarnings(true)} style={{ flex: 1, padding: 12, borderRadius: 14, border: `1px solid ${THEME_BORDER}`, background: isDark ? '#1e293b' : '#fff', color: THEME_TEXT, fontWeight: 800, fontSize: 12, cursor: 'pointer' }}>💰 Earnings</button>
+                <button onClick={() => setShowTrips(true)} style={{ flex: 1, padding: 12, borderRadius: 14, border: `1px solid ${THEME_BORDER}`, background: isDark ? '#1e293b' : '#fff', color: THEME_TEXT, fontWeight: 800, fontSize: 12, cursor: 'pointer' }}>🚕 My Trips</button>
               </div>
               {!hasGpsFix && (
                 <div role="status" style={{ marginTop: 10, textAlign: 'center', color: THEME_SUB, fontSize: 12 }}>
@@ -666,6 +666,21 @@ export function DriverHome({ profile }: { profile: Profile }) {
           )}
         </BottomSheet>
       </div>
+      {showEarnings && (
+        <div style={{ position: 'fixed', inset: 0, zIndex: 6000, background: THEME_BG, padding: 16, overflowY: 'auto' }}>
+          <button onClick={() => setShowEarnings(false)} style={{ padding: '8px 14px', borderRadius: 999, border: `1px solid ${THEME_BORDER}`, background: '#fff', fontWeight: 800 }}>← Back</button>
+          <h2 style={{ color: THEME_TEXT }}>💰 Earnings</h2>
+          <p style={{ color: THEME_SUB }}>Today: R{todayEarnings.toFixed(0)} • {todayTrips} trips</p>
+          <p style={{ color: THEME_SUB, fontSize: 13 }}>Goal: R{DAILY_GOAL} • {Math.min(100, Math.round(todayEarnings / DAILY_GOAL * 100))}% reached</p>
+        </div>
+      )}
+      {showTrips && (
+        <div style={{ position: 'fixed', inset: 0, zIndex: 6000, background: THEME_BG, padding: 16, overflowY: 'auto' }}>
+          <button onClick={() => setShowTrips(false)} style={{ padding: '8px 14px', borderRadius: 999, border: `1px solid ${THEME_BORDER}`, background: '#fff', fontWeight: 800 }}>← Back</button>
+          <h2 style={{ color: THEME_TEXT }}>🚕 My Trips</h2>
+          <p style={{ color: THEME_SUB }}>Today: {todayTrips} trips • R{todayEarnings.toFixed(0)}</p>
+        </div>
+      )}
       {incoming && <IncomingRideSheet ride={incoming} countdown={countdown} onAccept={trip.accept} onDecline={trip.decline} />}
       {toast && <div role="alert" style={{ position: 'fixed', left: 16, right: 16, bottom: 'calc(20px + env(safe-area-inset-bottom))', zIndex: 11000, padding: 14, borderRadius: 12, background: '#B42318', color: '#fff', fontWeight: 700, textAlign: 'center', boxShadow: '0 4px 16px #0003' }}>{toast}</div>}
       <DriverCancelReasonSheet open={showCancelReasonSheet} busy={cancellingRide} onClose={() => setShowCancelReasonSheet(false)} onSelect={reason => void cancelActiveRide(reason)} />
