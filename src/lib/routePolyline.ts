@@ -1,3 +1,4 @@
+// src/lib/routePolyline.ts - FIXED - TomTom + Supabase Google-encoded polyline
 import polyline from '@mapbox/polyline'
 
 export type LngLat = [number, number]
@@ -12,14 +13,11 @@ function isCoordinate(value: unknown): value is LngLat {
     && !(lng === 0 && lat === 0)
 }
 
-// ===== FIXED: SA-AWARE SWAP =====
+// SA-AWARE SWAP
 // Real [lng, lat] for SA = [ +28 , -25 ] (first +, second -)
 // Swapped [lat, lng] = [ -25 , +28 ] (first -, second +)
-// If we see swapped, fix it here — this fixes ALL callers at once
 function fixSAOrder(a: number, b: number): LngLat {
-  // Already correct: lng positive 16-33, lat negative -35 to -22
   if (a > 0 && a <= 40 && b < 0 && b >= -40) return [a, b]
-  // Swapped: lat negative, lng positive
   if (a < 0 && a >= -40 && b > 0 && b <= 40) return [b, a]
   return [a, b]
 }
@@ -38,12 +36,8 @@ function toLngLat(v: any): LngLat | null {
     return isCoordinate(c) ? c : null
   }
   if (v && typeof v === 'object') {
-    // FIXED: handle both {latitude, longitude} and {lat, lng} and [lat, lng] objects
     const lngRaw = v.longitude ?? v.lng ?? v.lon ?? v[0]
     const latRaw = v.latitude ?? v.lat ?? v[1]
-    // If object was built as {latitude: -25, longitude: 28}, lngRaw/latRaw are correct
-    // If object was built as {lat: -25, lng: 28}, also correct
-    // But if someone passed [lat, lng] array as object, fixSAOrder catches it
     const c: LngLat = fixSAOrder(Number(lngRaw), Number(latRaw))
     return isCoordinate(c) ? c : null
   }
@@ -53,14 +47,18 @@ function toLngLat(v: any): LngLat | null {
 export function encodeRoutePolyline(coordinates: LngLat[]) {
   const valid = coordinates.map(toLngLat).filter((c): c is LngLat => !!c)
   if (valid.length < 2) throw new Error('A route requires at least two valid coordinates.')
+  // polyline.encode expects [lat, lng] — we store [lng, lat] so swap here
   return polyline.encode(valid.map(([lng, lat]) => [lat, lng]))
 }
 
+// FIXED: decode now runs through fixSAOrder — old saves that were encoded swapped will now decode correctly
 export function decodeRoutePolyline(encoded: string): LngLat[] {
   if (!encoded || typeof encoded !== 'string') return []
   try {
     const decoded = polyline.decode(encoded.trim())
-    return decoded.map(([lat, lng]) => [lng, lat] as LngLat).filter(isCoordinate)
+    return decoded
+      .map(([lat, lng]) => fixSAOrder(Number(lng), Number(lat)))
+      .filter(isCoordinate)
   } catch {
     return []
   }
@@ -68,12 +66,32 @@ export function decodeRoutePolyline(encoded: string): LngLat[] {
 
 export function parseRouteCoordinates(route: unknown): LngLat[] {
   if (!route) return []
+
+  // FIX 1: Handle wrapped ride objects — parent often passes { ride: {...} } or { data: {...} }
+  const rAny = route as any
+  if (typeof rAny === 'object' && !Array.isArray(rAny)) {
+    if (typeof rAny?.ride?.route_polyline === 'string' && rAny.ride.route_polyline.length > 2) {
+      const d = decodeRoutePolyline(rAny.ride.route_polyline)
+      if (d.length >= 2) return d
+    }
+    if (typeof rAny?.data?.route_polyline === 'string' && rAny.data.route_polyline.length > 2) {
+      const d = decodeRoutePolyline(rAny.data.route_polyline)
+      if (d.length >= 2) return d
+    }
+    if (rAny?.ride?.geometry) {
+      const d = parseRouteCoordinates(rAny.ride.geometry)
+      if (d.length >= 2) return d
+    }
+  }
+
   if (typeof route === 'string') {
     const trimmed = route.trim()
     if (!trimmed) return []
     if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
       try { return parseRouteCoordinates(JSON.parse(trimmed)) } catch {}
     }
+    // FIX 2: Only treat as "lat,lng;lat,lng" list if it has ; or | separators or multiple commas with numbers
+    // Encoded polyline like "jztpC_uzrD..." has no ; or |, so it will fall through to decode correctly
     if (/^-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?\s*[;|]/.test(trimmed) || /^-?\d+(\.\d+)?\s*,\s*-?\d+(\.\d+)?\s*,\s*-?\d/.test(trimmed)) {
       const parts = trimmed.split(/[;|]/).map(s => s.trim()).filter(Boolean)
       if (parts.length >= 2) {
@@ -92,6 +110,7 @@ export function parseRouteCoordinates(route: unknown): LngLat[] {
     }
     return decodeRoutePolyline(trimmed)
   }
+
   if (Array.isArray(route)) {
     if (route.length === 0) return []
     if (isCoordinate(route[0]) || typeof route[0] === 'string') {
@@ -138,6 +157,7 @@ export function parseRouteCoordinates(route: unknown): LngLat[] {
     if (decoded.length >= 2) return decoded
   }
 
+  // FIX 3: TomTom legs — TomTom points are { latitude, longitude } objects, handle them directly
   const tomtomLegs = value.routes?.[0]?.legs || value.legs
   if (Array.isArray(tomtomLegs)) {
     const points = tomtomLegs.flatMap((leg: any) => leg.points || leg.coords || [])

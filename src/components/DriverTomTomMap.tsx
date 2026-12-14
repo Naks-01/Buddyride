@@ -41,14 +41,45 @@ function isValidLocation(location?: [number, number] | null): location is [numbe
     && lng !== 0 && lat !== 0
 }
 
+// FIXED: SA-aware order — SA is [lng +, lat -] = [29, -23]
+// If we get [lat, lng] = [-23, 29], swap it back. Fixes line in ocean + snap-to-route jumping.
+function fixSAOrder(a: number, b: number): [number, number] {
+  if (a > 0 && a <= 40 && b < 0 && b >= -40) return [a, b]
+  if (a < 0 && a >= -40 && b > 0 && b <= 40) return [b, a]
+  return [a, b]
+}
+
+function toFixedCoord(c: any): [number, number] | null {
+  const x = Number(c?.[0])
+  const y = Number(c?.[1])
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null
+  const fixed = fixSAOrder(x, y)
+  if (!isValidLocation(fixed)) return null
+  return fixed
+}
+
+// FIXED: extractCoords now handles ALL formats:
+// 1. Supabase route_polyline string like "jztpC_uzrD..."
+// 2. Whole ride object { route_polyline, ... } or { ride: { route_polyline } }
+// 3. TomTom LineString { geometry: { coordinates: [[lng,lat],...] } }
+// 4. Plain array [[lng,lat],...]
+// And always fixes SA order.
 function extractCoords(route: any): [number, number][] {
   if (!route) return []
   try {
     const parsed = parseRouteCoordinates(route)
-    if (parsed.length >= 2) return parsed
-    if (route.type === 'Feature' && route.geometry?.coordinates?.length) return route.geometry.coordinates.map((c: any) => [Number(c[0]), Number(c[1])] as [number, number]).filter(c => Number.isFinite(c[0]) && Number.isFinite(c[1]))
-    if (route.geometry?.coordinates?.length) return route.geometry.coordinates.map((c: any) => [Number(c[0]), Number(c[1])] as [number, number]).filter(c => Number.isFinite(c[0]) && Number.isFinite(c[1]))
-    if (Array.isArray(route) && Array.isArray(route[0])) return route.map((c: any) => [Number(c[0]), Number(c[1])] as [number, number]).filter(c => Number.isFinite(c[0]) && Number.isFinite(c[1]))
+    if (parsed.length >= 2) {
+      return parsed.map(c => fixSAOrder(Number(c[0]), Number(c[1]))).filter(c => isValidLocation(c))
+    }
+    if (route.type === 'Feature' && route.geometry?.coordinates?.length) {
+      return route.geometry.coordinates.map((c: any) => toFixedCoord(c)).filter((c: any) => !!c) as [number, number][]
+    }
+    if (route.geometry?.coordinates?.length) {
+      return route.geometry.coordinates.map((c: any) => toFixedCoord(c)).filter((c: any) => !!c) as [number, number][]
+    }
+    if (Array.isArray(route) && Array.isArray(route[0])) {
+      return route.map((c: any) => toFixedCoord(c)).filter((c: any) => !!c) as [number, number][]
+    }
     return parsed
   } catch { return [] }
 }
@@ -160,7 +191,6 @@ function drawRoute(map: maplibregl.Map, route: any, isDark: boolean, routeColor:
   }
   const geo = { type: 'Feature', geometry: { type: 'LineString', coordinates: coords }, properties: {} } as any
   try {
-    // FIXED: if style reloaded, sources are gone — recreate them, don't just setData
     if (!map.getSource(routeId) || !map.getSource(outlineId)) {
       remove()
     }
@@ -250,7 +280,6 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
       map.on('load', onLoad)
       map.on('style.load', () => {
         console.log('[DriverMap] style.load, re-drawing')
-        // FIXED: style.load wipes sources — force recreate
         lastRouteKey.current = ''
         tryDraw(false)
         if (markerRef.current && currentPos.current) markerRef.current.addTo(map)
@@ -304,7 +333,9 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
     if (!map || !isValidLocation(driverLocation)) return
     const now = Date.now()
     if (now - lastGPSAt.current < 1000) return
-    const raw: [number, number] = [Number(driverLocation[0]), Number(driverLocation[1])]
+    // FIXED: Fix driver GPS order too — if GPS gives [lat, lng], snapToRoute would jump
+    const rawFixed = fixSAOrder(Number(driverLocation[0]), Number(driverLocation[1]))
+    const raw: [number, number] = [rawFixed[0], rawFixed[1]]
     const { snapped, heading } = snapToRoute(raw, routeCoordsRef.current)
     const offRoute = routeCoordsRef.current.length < 2 ? true : Math.hypot(raw[0] - snapped[0], raw[1] - snapped[1]) * 111000 > 40
     const lngLat: [number, number] = offRoute ? raw : snapped

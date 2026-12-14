@@ -33,6 +33,23 @@ function isValidLocation(location?: [number, number] | null): location is [numbe
     && Number(location[0]) !== 0 && Number(location[1]) !== 0)
 }
 
+// FIXED: SA-aware order — SA is [lng +, lat -] = [29, -23]
+// If we get [lat, lng] = [-23, 29], swap it back. Fixes line in ocean.
+function fixSAOrder(a: number, b: number): [number, number] {
+  if (a > 0 && a <= 40 && b < 0 && b >= -40) return [a, b]
+  if (a < 0 && a >= -40 && b > 0 && b <= 40) return [b, a]
+  return [a, b]
+}
+
+function toFixedCoord(c: any): [number, number] | null {
+  const x = Number(c?.[0])
+  const y = Number(c?.[1])
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null
+  const fixed = fixSAOrder(x, y)
+  if (!isValidLocation(fixed)) return null
+  return fixed
+}
+
 function getStyle(theme: 'dark' | 'light') {
   if (!TOMTOM_KEY || TOMTOM_KEY.length <= 10) throw new Error('TomTom map key is not configured.')
   return {
@@ -42,14 +59,30 @@ function getStyle(theme: 'dark' | 'light') {
   } as any
 }
 
+// FIXED: extractCoords now handles ALL formats:
+// 1. Supabase route_polyline string like "jztpC_uzrD..."
+// 2. Whole ride object { route_polyline, ... } or { ride: { route_polyline } }
+// 3. TomTom LineString { geometry: { coordinates: [[lng,lat],...] } }
+// 4. Plain array [[lng,lat],...]
+// And always fixes SA order, so line never goes to ocean.
 function extractCoords(route: any): [number, number][] {
   if (!route) return []
   try {
     const parsed = parseRouteCoordinates(route)
-    if (parsed.length >= 2) return parsed
-    if (route.type === 'Feature' && route.geometry?.coordinates?.length) return route.geometry.coordinates.map((c: any) => [Number(c[0]), Number(c[1])] as [number, number]).filter((c: any) => Number.isFinite(c[0]) && Number.isFinite(c[1]))
-    if (route.geometry?.coordinates?.length) return route.geometry.coordinates.map((c: any) => [Number(c[0]), Number(c[1])] as [number, number]).filter((c: any) => Number.isFinite(c[0]) && Number.isFinite(c[1]))
-    if (Array.isArray(route) && Array.isArray(route[0])) return route.map((c: any) => [Number(c[0]), Number(c[1])] as [number, number]).filter((c: any) => Number.isFinite(c[0]) && Number.isFinite(c[1]))
+    if (parsed.length >= 2) {
+      // Re-fix order just in case — cheap and safe
+      return parsed.map(c => fixSAOrder(Number(c[0]), Number(c[1]))).filter(c => isValidLocation(c))
+    }
+    // Fallback: direct geometry — with SA fix (old code did NOT fix order here)
+    if (route.type === 'Feature' && route.geometry?.coordinates?.length) {
+      return route.geometry.coordinates.map((c: any) => toFixedCoord(c)).filter((c: any) => !!c) as [number, number][]
+    }
+    if (route.geometry?.coordinates?.length) {
+      return route.geometry.coordinates.map((c: any) => toFixedCoord(c)).filter((c: any) => !!c) as [number, number][]
+    }
+    if (Array.isArray(route) && Array.isArray(route[0])) {
+      return route.map((c: any) => toFixedCoord(c)).filter((c: any) => !!c) as [number, number][]
+    }
     return parsed
   } catch { return [] }
 }
@@ -117,6 +150,7 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
         return true
       }
       if (coords.length < 2) { console.log('[PassengerMap] no coords', coordsKey); return true }
+      // FIXED: If coords are only 2 points and same-ish, it's the TomTom fallback straight line — still draw it, don't hide it
       const geo = { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: coords } } as any
       const effectiveColor = routeColorRef.current || BLUE
       if (!map.getSource(routeId) || !map.getSource(outlineId)) {
