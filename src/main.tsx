@@ -26,24 +26,18 @@ function applyTheme() {
 
 applyTheme()
 
-// FIXED: Old service worker kept serving OLD fake map + old JS after you deploy a fix.
-// Now: if sw.js exists, we register it, but we also force it to update on every load.
-// If you don't use offline mode, delete /public/sw.js to avoid stale maps entirely.
-if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+// FIXED: Was registering /sw.js in PROD - SW cached OLD JS, so after every deploy
+// users kept seeing OLD map + NO polyline. Launch fix: UNREGISTER all SWs + delete caches
+// on load, so users ALWAYS get fresh code from Vercel. Do NOT re-add SW until you have
+// proper versioned caching. Delete /public/sw.js too.
+if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').then((reg) => {
-      // Check for new version immediately, don't wait for next visit
-      void reg.update().catch(() => {})
-    }).catch(error => {
-      console.error('BuddyRide offline support could not be enabled:', error)
-    })
-    // If a new SW takes over, reload once to show new map code
-    let refreshing = false
-    navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (refreshing) return
-      refreshing = true
-      window.location.reload()
-    })
+    navigator.serviceWorker.getRegistrations().then((regs) => {
+      regs.forEach((reg) => reg.unregister().catch(() => {}))
+    }).catch(() => {})
+    if ('caches' in window) {
+      caches.keys().then((names) => Promise.all(names.map((n) => caches.delete(n)))).catch(() => {})
+    }
   })
 }
 
@@ -174,6 +168,5 @@ if (!isSupabaseConfigured) {
       <App />
     </ErrorBoundary>
   )
-  // FIXED: No StrictMode — StrictMode double-mounts maps in DEV and double-calls TomTom.
   root.render(app)
 }
