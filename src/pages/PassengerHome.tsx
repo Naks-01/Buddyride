@@ -1,5 +1,5 @@
 // src/pages/PassengerHome.tsx
-import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { BottomSheet, type BottomSheetSnapPoint } from '../components/BottomSheet'
 import { PassengerNavigationMenu } from '../components/PassengerNavigationMenu'
 import { PassengerSafetyModal } from '../components/PassengerSafetyModal'
@@ -13,6 +13,7 @@ import { useFareEstimate } from '../hooks/useFareEstimate'
 import { usePassengerRide } from '../hooks/usePassengerRide'
 import { usePassengerSafety } from '../hooks/usePassengerSafety'
 import { BLUE, BLUE_DARK, BLUE_LIGHT, cleanAddress, errMsg, firstName, formatDisplayName, normalizeCategory } from '../lib/passengerHelpers'
+import { parseRouteCoordinates } from '../lib/routePolyline'
 
 const PassengerTomTomMap = lazy(() => import('../components/PassengerTomTomMap').then(m => ({ default: m.PassengerTomTomMap })))
 
@@ -21,6 +22,41 @@ const CATEGORIES = [
   { id: 'buddy_plus', name: 'Buddy Plus', icon: '🚗', seats: '3 seats', desc: 'Standard - popular' },
   { id: 'buddy_max', name: 'Buddy Max', icon: '🚐', seats: '7 seats', desc: 'Family van' },
 ]
+
+// ===== FIXED: NORMALIZE TO [lng, lat] =====
+// SA: lng 16-33 positive, lat -35 to -22 negative
+// If we get [lat, lng] = [-25.7, 28.2], swap to [28.2, -25.7]
+function toLngLat(c: any): [number, number] | null {
+  if (!c || !Array.isArray(c) || c.length < 2) return null
+  const a = Number(c[0]), b = Number(c[1])
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return null
+  if (a > 0 && a < 40 && b < 0 && b > -40) return [a, b]
+  if (a < 0 && a > -40 && b > 0 && b < 40) return [b, a]
+  return [a, b]
+}
+function normCoords(list: any[]): [number, number][] {
+  return (list || []).map(toLngLat).filter((x): x is [number, number] => !!x)
+}
+function toRouteFeature(raw: any) {
+  if (!raw) return undefined
+  // Already a Feature with coords
+  const coords = normCoords(parseRouteCoordinates(raw))
+  if (coords.length < 2) return undefined
+  return {
+    type: 'Feature',
+    properties: {},
+    geometry: { type: 'LineString', coordinates: coords },
+    distanceKm: (raw as any)?.distanceKm ?? ((raw as any)?.distance ? (raw as any).distance / 1000 : undefined),
+    durationMin: (raw as any)?.durationMin ?? ((raw as any)?.duration ? (raw as any).duration / 60 : undefined),
+    distance: (raw as any)?.distance,
+    duration: (raw as any)?.duration,
+    steps: (raw as any)?.steps || [],
+  }
+}
+function straightFeature(from: [number, number], to: [number, number]) {
+  const f = toLngLat(from)!, t = toLngLat(to)!
+  return { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: [f, t] }, steps: [] }
+}
 
 export function PassengerHome({ profile }: { profile: Profile }) {
   const [location, setLocation] = useState<[number, number] | null>(null)
@@ -34,7 +70,6 @@ export function PassengerHome({ profile }: { profile: Profile }) {
   const [saved, setSaved] = useState<SavedPlace[]>([])
   const [loading, setLoading] = useState(false)
   const [userPinned, setUserPinned] = useState(false)
-  // FIXED: ref mirrors userPinned so GPS effect (runs once) sees the CURRENT value, not stale false
   const userPinnedRef = useRef(false)
   const setPinned = (v: boolean) => { userPinnedRef.current = v; setUserPinned(v) }
 
@@ -59,6 +94,26 @@ export function PassengerHome({ profile }: { profile: Profile }) {
   const displayPrice = estimate.price
   const selectedCategoryLabel = CATEGORIES.find(c => c.id === normalizeCategory(selectedCat))?.name || 'Buddy Plus'
   const receiptRide = ride.receiptRide
+
+  // ===== FIXED: DISPLAY ROUTE = live ride route OR estimate route OR straight fallback =====
+  // Before: map only got ride.passengerMapRoute, so Estimate never showed a line
+  const displayRoute = useMemo(() => {
+    // 1. Live ride route first
+    const live = toRouteFeature((ride as any).passengerMapRoute)
+    if (live) return live
+    // 2. Estimate route (when user taps Estimate, before requesting)
+    const est = toRouteFeature((estimate as any).route)
+    if (est) return est
+    // 3. Straight fallback: pickup -> dropoff, so map is never empty when both coords exist
+    const p = search.pickupCoords ? toLngLat(search.pickupCoords) : null
+    const d = search.dropoffCoords ? toLngLat(search.dropoffCoords) : null
+    if (p && d && (p[0] !== d[0] || p[1] !== d[1])) return straightFeature(p, d)
+    return undefined
+  }, [(ride as any).passengerMapRoute, (estimate as any).route, search.pickupCoords, search.dropoffCoords])
+
+  // FIXED: route color logic - keep original, but ensure estimate shows solid blue
+  const displayRouteColor = (ride as any).passengerMapRoute ? ride.passengerMapRouteColor : BLUE
+  const displayRouteDashed = (ride as any).passengerMapRoute ? ride.passengerMapRouteDashed : false
 
   useEffect(() => {
     if (rideStatus === 'searching' || rideStatus === 'finding') setSheetSnap(25)
@@ -97,7 +152,6 @@ export function PassengerHome({ profile }: { profile: Profile }) {
     navigator.geolocation.getCurrentPosition(async pos => {
       const p: [number, number] = [pos.coords.longitude, pos.coords.latitude]
       setGpsAccuracy(pos.coords.accuracy ?? null); setLocation(p)
-      // FIXED: use ref, not stale state — if user pinned, GPS must NOT overwrite
       if (!userPinnedRef.current) setMapCenter(p)
       if (!userPinnedRef.current) search.setPickupCoords(p)
       if (!userPinnedRef.current) {
@@ -191,7 +245,6 @@ export function PassengerHome({ profile }: { profile: Profile }) {
 
   const canListenToMapMove = !ride.ride && !ride.completedRide && !ride.completedReceipt && !estimate.route && !ride.passengerMapRoute
   const handleMapMove = (center: any) => {
-    // FIXED: was missing setMapCenter — mapCenter stayed old, so Request jumped back to old center
     setPinned(true)
     setMapCenter(center)
     search.onMapMove?.(center)
@@ -213,7 +266,8 @@ export function PassengerHome({ profile }: { profile: Profile }) {
     {ride.showCancelConfirmation && ride.ride && <div role="dialog" aria-modal="true" style={{ position: 'fixed', inset: 0, zIndex: 120000, display: 'grid', placeItems: 'center', padding: 20, background: 'rgba(10,37,64,0.6)' }}><section style={{ width: '100%', maxWidth: 400, padding: 22, borderRadius: 20, background: bgCard, color: text, border: '1px solid ' + border }}><h2 style={{ margin: '0 0 10px', fontSize: 20, color: text }}>Cancel this ride?</h2><p style={{ margin: '0 0 20px', color: muted }}>{['accepted', 'arrived', 'driver_arrived'].includes(rideStatus) ? 'Driver is on the way. Cancel anyway?' : 'Your ride has been searching for 3 minutes. Cancel anyway?'}</p><div style={{ display: 'flex', gap: 10 }}><button type="button" disabled={ride.cancellingRide} onClick={() => { ride.setShowCancelConfirmation(false); void ride.cancelRide() }} style={{ flex: 1, minHeight: 48, border: 0, borderRadius: 12, background: '#dc2626', color: 'white', fontWeight: 800 }}>{ride.cancellingRide ? 'Cancelling…' : 'Yes, Cancel'}</button><button type="button" disabled={ride.cancellingRide} onClick={() => ride.setShowCancelConfirmation(false)} style={{ flex: 1, minHeight: 48, border: '1px solid ' + border, borderRadius: 12, background: bg2, color: text, fontWeight: 800 }}>Keep ride</button></div></section></div>}
     <div style={{ position: 'absolute', inset: '0 0 0 0', top: 'calc(env(safe-area-inset-top) + 56px)', bottom: 0, zIndex: 1 }}>
       <Suspense fallback={<div style={{ width: '100%', height: '100%', background: bg2 }} />}>
-        <PassengerTomTomMap center={mapCenter} route={ride.passengerMapRoute} routeColor={ride.passengerMapRouteColor} routeDashed={ride.passengerMapRouteDashed} fitRoute={!ride.passengerMapRouteDashed && !ride.ride} pickupLocation={ride.ride && ['searching', 'accepted', 'driver_assigned', 'driver_arriving'].includes(rideStatus) ? ride.pickupLocation : undefined} driverLocation={ride.ride && rideStatus !== 'searching' ? ride.liveDriverLocation?.coordinates : undefined} accuracy={gpsAccuracy} availableCars={!ride.ride && !ride.completedRide && !ride.completedReceipt ? nearbyCars : []} theme={theme} onMapMove={canListenToMapMove ? handleMapMove : undefined} />
+        {/* FIXED: was route={ride.passengerMapRoute} — now route={displayRoute} so Estimate shows line too */}
+        <PassengerTomTomMap center={mapCenter} route={displayRoute} routeColor={displayRouteColor} routeDashed={displayRouteDashed} fitRoute={!displayRouteDashed && !ride.ride} pickupLocation={ride.ride && ['searching', 'accepted', 'driver_assigned', 'driver_arriving'].includes(rideStatus) ? ride.pickupLocation : undefined} driverLocation={ride.ride && rideStatus !== 'searching' ? ride.liveDriverLocation?.coordinates : undefined} accuracy={gpsAccuracy} availableCars={!ride.ride && !ride.completedRide && !ride.completedReceipt ? nearbyCars : []} theme={theme} onMapMove={canListenToMapMove ? handleMapMove : undefined} />
       </Suspense>
       {!ride.ride && !ride.completedRide && !ride.completedReceipt && (<><div aria-hidden="true" style={{ position: 'absolute', left: '50%', top: '50%', zIndex: 300, transform: `translate(-50%, -100%) translateY(${search.isMapMoving ? -8 : 0})`, fontSize: '34px', lineHeight: 1, pointerEvents: 'none', transition: 'transform 0.15s' }}>📍</div>{sheetSnap === 25 && <div style={{ position: 'absolute', left: '50%', top: 'calc(50% + 8px)', transform: 'translateX(-50%)', zIndex: 300, pointerEvents: 'none', background: BLUE, color: 'white', fontSize: 10, fontWeight: 800, padding: '3px 8px', borderRadius: 999, whiteSpace: 'nowrap' }}>{search.pinTarget === 'pickup' ? 'PICKUP PIN - drag map to set pickup' : 'DROP-OFF PIN - drag map'}</div>}</>)}
       <button aria-label="Center map on my location" onClick={useMyLocation} style={{ position: 'absolute', right: '16px', bottom: '100px', zIndex: 400, width: '48px', height: '48px', borderRadius: '24px', background: BLUE, color: 'white', border: 'none', fontSize: '22px', boxShadow: '0 4px 12px rgba(0,102,255,.4)' }}>📍</button>

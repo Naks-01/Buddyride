@@ -12,23 +12,39 @@ function isCoordinate(value: unknown): value is LngLat {
     && !(lng === 0 && lat === 0)
 }
 
+// ===== FIXED: SA-AWARE SWAP =====
+// Real [lng, lat] for SA = [ +28 , -25 ] (first +, second -)
+// Swapped [lat, lng] = [ -25 , +28 ] (first -, second +)
+// If we see swapped, fix it here — this fixes ALL callers at once
+function fixSAOrder(a: number, b: number): LngLat {
+  // Already correct: lng positive 16-33, lat negative -35 to -22
+  if (a > 0 && a <= 40 && b < 0 && b >= -40) return [a, b]
+  // Swapped: lat negative, lng positive
+  if (a < 0 && a >= -40 && b > 0 && b <= 40) return [b, a]
+  return [a, b]
+}
+
 function toLngLat(v: any): LngLat | null {
   if (typeof v === 'string') {
     const parts = v.trim().split(/[,;|\s]+/).filter(Boolean)
     if (parts.length >= 2) {
-      const c: LngLat = [Number(parts[0]), Number(parts[1])]
+      const c: LngLat = fixSAOrder(Number(parts[0]), Number(parts[1]))
       return isCoordinate(c) ? c : null
     }
     return null
   }
   if (Array.isArray(v) && v.length >= 2) {
-    const c: LngLat = [Number(v[0]), Number(v[1])]
+    const c: LngLat = fixSAOrder(Number(v[0]), Number(v[1]))
     return isCoordinate(c) ? c : null
   }
   if (v && typeof v === 'object') {
-    const lng = Number(v.longitude ?? v.lng ?? v.lon ?? v[0])
-    const lat = Number(v.latitude ?? v.lat ?? v[1])
-    const c: LngLat = [lng, lat]
+    // FIXED: handle both {latitude, longitude} and {lat, lng} and [lat, lng] objects
+    const lngRaw = v.longitude ?? v.lng ?? v.lon ?? v[0]
+    const latRaw = v.latitude ?? v.lat ?? v[1]
+    // If object was built as {latitude: -25, longitude: 28}, lngRaw/latRaw are correct
+    // If object was built as {lat: -25, lng: 28}, also correct
+    // But if someone passed [lat, lng] array as object, fixSAOrder catches it
+    const c: LngLat = fixSAOrder(Number(lngRaw), Number(latRaw))
     return isCoordinate(c) ? c : null
   }
   return null
@@ -68,7 +84,7 @@ export function parseRouteCoordinates(route: unknown): LngLat[] {
       if (nums.length >= 4 && nums.length % 2 === 0) {
         const out: LngLat[] = []
         for (let i = 0; i < nums.length; i += 2) {
-          const c: LngLat = [nums[i], nums[i + 1]]
+          const c = fixSAOrder(nums[i], nums[i + 1])
           if (isCoordinate(c)) out.push(c)
         }
         if (out.length >= 2) return out

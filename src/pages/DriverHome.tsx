@@ -30,6 +30,23 @@ const CATEGORIES = [
 const MIN_KM = 2
 const MAX_KM = 50
 
+// ===== FIXED: NORMALIZE ALL COORDS TO [lng, lat] FOR MAPLIBRE / TOMTOM =====
+// South Africa: lng ~ 16-33 (positive), lat ~ -35 to -22 (negative)
+// If we get [lat, lng] like [-25.7, 28.2], first is negative -> swap to [28.2, -25.7]
+function toLngLat(c: any): [number, number] | null {
+  if (!c || !Array.isArray(c) || c.length < 2) return null
+  let a = Number(c[0]), b = Number(c[1])
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return null
+  // Already [lng, lat]: a positive ~28, b negative ~-25
+  if (a > 0 && a < 40 && b < 0 && b > -40) return [a, b]
+  // Swapped [lat, lng]: a negative, b positive
+  if (a < 0 && a > -40 && b > 0 && b < 40) return [b, a]
+  return [a, b]
+}
+function normCoordsList(list: any[]): [number, number][] {
+  return (list || []).map(toLngLat).filter((x): x is [number, number] => !!x)
+}
+
 const ALL_DOCS = REQUIRED_DOCS.map(d => ({
   id: normalizeDocType(d.type),
   label: d.label,
@@ -76,17 +93,21 @@ async function getCachedRoute(from: [number, number], to: [number, number]) {
   if (driverRouteCache.size > 100) driverRouteCache.delete(driverRouteCache.keys().next().value as string)
   return data
 }
+// FIXED: always normalize coords to [lng, lat] before building Feature
 function toDriverRouteFeature(r: any) {
   if (!r) return undefined
-  const coords = parseRouteCoordinates(r)
+  const rawCoords = parseRouteCoordinates(r)
+  const coords = normCoordsList(rawCoords)
   if (!coords || coords.length < 2) return undefined
   const distanceKm = r.distanceKm ?? (typeof r.distance === 'number' ? r.distance / 1000 : undefined)
   const durationMin = r.durationMin ?? (typeof r.duration === 'number' ? r.duration / 60 : undefined)
   return { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: coords }, distanceKm, durationMin, distance: r.distance ?? (distanceKm ? distanceKm * 1000 : undefined), duration: r.duration ?? (durationMin ? durationMin * 60 : undefined), steps: r.steps || [] }
 }
 function makeStraightRoute(from: [number, number], to: [number, number]) {
-  const distanceKm = getDistanceKm(from[1], from[0], to[1], to[0])
-  return toDriverRouteFeature({ geometry: { type: 'LineString', coordinates: [from, to] }, distanceKm, durationMin: distanceKm / 30 * 60, steps: [] })
+  const f = toLngLat(from)!, t = toLngLat(to)!
+  // getDistanceKm expects lat, lng
+  const distanceKm = getDistanceKm(f[1], f[0], t[1], t[0])
+  return toDriverRouteFeature({ geometry: { type: 'LineString', coordinates: [f, t] }, distanceKm, durationMin: distanceKm / 30 * 60, steps: [] })
 }
 function getTurnArrow(step: any): string {
   const t = `${step?.maneuver?.maneuver || ''} ${step?.maneuver?.instruction || ''} ${step?.instruction || ''}`.toLowerCase()
@@ -108,7 +129,6 @@ function formatTurnDistance(m: number): string {
   return `In ${(m / 1000).toFixed(1)}km`
 }
 
-// FIXED: driver now sees a line for driver_assigned too — before it was cleared
 const DRIVER_ROUTE_STATUSES = ['driver_assigned', 'accepted', 'driver_arriving', 'arrived', 'in_progress', 'picked_up', 'en_route', 'on_trip', 'driving_to_destination']
 
 export function DriverHome({ profile }: { profile: Profile }) {
@@ -173,7 +193,9 @@ export function DriverHome({ profile }: { profile: Profile }) {
   const { missingFields, missingLabels, vehicleOk, reloadVehicle, vehicle } = useVehicleCheck(profile.id) as any
   const { docsOk: docsOkHook, verified: verifiedHook } = useDocsCheck(profile.id) as any
   const { location: gpsLoc, lastLoc, accuracy: gpsAccuracy, gpsError, requestLocation } = useDriverLocation(profile.id, isOnline, !!ride)
-  const location = gpsLoc && gpsLoc[0] !== 0 && gpsLoc[1] !== 0 ? gpsLoc : lastLoc.current
+  // FIXED: normalize GPS to [lng, lat] once, use everywhere
+  const rawLocation = gpsLoc && gpsLoc[0] !== 0 && gpsLoc[1] !== 0 ? gpsLoc : lastLoc.current
+  const location = rawLocation ? toLngLat(rawLocation) : null
   const locationRef = useRef<[number, number] | null>(null)
   useEffect(() => { locationRef.current = location }, [location?.[0], location?.[1]])
   const driverApproved = profile.role === 'driver' && profile.is_verified === true && ['approved','verified','active','identity_complete','verified_driver'].includes(String(profile.verification_status || '').toLowerCase()) && profile.is_banned !== true
@@ -386,7 +408,9 @@ export function DriverHome({ profile }: { profile: Profile }) {
       const next = !isOnline
       const coords = location || lastLoc.current
       if (!coords) throw new Error('A current GPS location is required to update availability.')
-      const statusSaved = await safeUpsertDriverStatus({ driver_id: profile.id, lat: coords[1], lng: coords[0], is_online: next, updated_at: new Date().toISOString() })
+      // FIXED: driver_status table expects lat/lng separately - location is [lng, lat]
+      const norm = toLngLat(coords)!
+      const statusSaved = await safeUpsertDriverStatus({ driver_id: profile.id, lat: norm[1], lng: norm[0], is_online: next, updated_at: new Date().toISOString() })
       if (!statusSaved) throw new Error('Could not save your availability to the dispatch system. Check your connection and try again.')
       setIsOnline(next)
     } catch (error) { notifyError(`Could not update your availability: ${error instanceof Error ? error.message : String(error)}`) }
@@ -399,10 +423,11 @@ export function DriverHome({ profile }: { profile: Profile }) {
     const id = window.setInterval(async () => {
       const coords = locationRef.current || lastLoc.current
       if (!coords) return
+      const norm = toLngLat(coords)!
       await supabase.from('driver_status').upsert({
         driver_id: profile.id,
-        lat: coords[1],
-        lng: coords[0],
+        lat: norm[1],
+        lng: norm[0],
         is_online: true,
         updated_at: new Date().toISOString()
       }, { onConflict: 'driver_id' })
@@ -457,18 +482,18 @@ export function DriverHome({ profile }: { profile: Profile }) {
     return () => { void supabase.removeChannel(channel) }
   }, [ride?.id])
   useEffect(() => { setActiveStepIndex(0) }, [ride?.id, ride?.status, route?.geometry?.coordinates?.length])
-  // FIXED DRIVER ROUTE — full logic
+  // ===== FIXED DRIVER ROUTE — always show a line, normalized coords, re-run on GPS =====
   useEffect(() => {
     if (!ride || !DRIVER_ROUTE_STATUSES.includes(normalizeRideStatus(ride.status))) { setRoute(undefined); return }
     const status = normalizeRideStatus(ride.status)
     const navigatingToDropoff = status === 'in_progress' || status === 'picked_up' || status === 'en_route' || status === 'on_trip' || status === 'driving_to_destination'
+    // FIXED: DB stores lng/lat separately, build [lng, lat]
     const destination: [number, number] = navigatingToDropoff ? [Number(ride.dropoff_lng), Number(ride.dropoff_lat)] : [Number(ride.pickup_lng), Number(ride.pickup_lat)]
     if (!destination.every(Number.isFinite)) { setRoute(undefined); notifyError('Could not start navigation because the destination coordinates are invalid.'); return }
 
-    // FIXED: if on trip, use SAVED route first — no TomTom call, no bill, always shows
     const savedRaw: any = (ride as any).route_polyline || (ride as any).routeGeometry || (ride as any).route_geometry
     if (navigatingToDropoff && savedRaw) {
-      const savedCoords = parseRouteCoordinates(savedRaw)
+      const savedCoords = normCoordsList(parseRouteCoordinates(savedRaw))
       if (savedCoords.length >= 2) {
         const saved = toDriverRouteFeature({ geometry: { type: 'LineString', coordinates: savedCoords }, distanceKm: Number((ride as any).distance_km) || undefined, durationMin: Number((ride as any).duration_min) || undefined, steps: [] })
         if (saved) { setRoute(saved); return }
@@ -482,9 +507,9 @@ export function DriverHome({ profile }: { profile: Profile }) {
     let lastOrigin: [number, number] | null = null
     const refreshRoute = async () => {
       if (refreshing) return
-      const origin = locationRef.current || lastLoc.current
+      const rawOrigin = locationRef.current || lastLoc.current
+      const origin = rawOrigin ? toLngLat(rawOrigin) : null
       if (!origin || !origin.every(Number.isFinite)) {
-        // FIXED: no GPS yet — show straight line pickup -> dropoff so map is never empty
         if (!hasRoute) {
           const pickup: [number, number] = [Number(ride.pickup_lng), Number(ride.pickup_lat)]
           const drop: [number, number] = [Number(ride.dropoff_lng), Number(ride.dropoff_lat)]
@@ -493,8 +518,9 @@ export function DriverHome({ profile }: { profile: Profile }) {
         return
       }
       if (lastOrigin && hasRoute) {
+        // getDistanceKm(lat, lng, lat, lng) - origin is [lng, lat]
         const movedM = getDistanceKm(lastOrigin[1], lastOrigin[0], origin[1], origin[0]) * 1000
-        if (movedM < 150) return // BILL FIX: was 100m, now 150m
+        if (movedM < 150) return
       }
       refreshing = true
       const myRequest = ++routeRequestRef.current
@@ -515,10 +541,9 @@ export function DriverHome({ profile }: { profile: Profile }) {
       } finally { refreshing = false }
     }
     void refreshRoute()
-    // BILL FIX: was 30s, now 45s
     const interval = window.setInterval(() => { void refreshRoute() }, 45000)
     return () => { active = false; window.clearInterval(interval) }
-  }, [ride?.id, ride?.status])
+  }, [ride?.id, ride?.status, location?.[0], location?.[1]]) // FIXED: re-run when GPS moves
   useEffect(() => {
     if (!incoming) return
     let active = true
@@ -555,6 +580,7 @@ export function DriverHome({ profile }: { profile: Profile }) {
     return () => { active = false }
   }, [profile.id, ride])
   const pct = ((pickupDistance - MIN_KM) / (MAX_KM - MIN_KM)) * 100
+  // FIXED: getRemainingRouteMetrics expects [lng, lat] location - we now pass normalized location
   const navigationMetrics = ride && route && location ? getRemainingRouteMetrics(route, location, Number((route as any).durationMin ?? (route as any).duration / 60)) : null
   const routeRemaining = normalizeRideStatus(ride?.status) === 'in_progress' ? navigationMetrics : null
   const initials = (profile.full_name || 'N').split(' ').map(w=>w[0]).join('').slice(0,2).toUpperCase()
@@ -564,14 +590,17 @@ export function DriverHome({ profile }: { profile: Profile }) {
   const currentStep = steps[Math.min(activeStepIndex, Math.max(steps.length - 1, 0))]
   const instruction = currentStep?.maneuver?.instruction || currentStep?.instruction || 'Continue to destination'
   const turnArrow = getTurnArrow(currentStep)
-  const turnLoc = currentStep?.maneuver?.location as [number, number] | undefined
+  const turnLocRaw = currentStep?.maneuver?.location as any
+  const turnLoc = turnLocRaw ? toLngLat(turnLocRaw) : undefined
+  // FIXED: distance calc uses lat,lng order - location is [lng, lat] so use [1],[0]
   const distanceToTurn = location && turnLoc ? getDistanceKm(location[1], location[0], turnLoc[1], turnLoc[0]) * 1000 : null
   const distanceLabel = distanceToTurn != null ? formatTurnDistance(distanceToTurn) : ''
   useEffect(() => {
     if (!location || !steps.length) return
     let best = activeStepIndex
     for (let i = activeStepIndex; i < steps.length; i++) {
-      const loc = steps[i]?.maneuver?.location as [number, number] | undefined
+      const locRaw = steps[i]?.maneuver?.location as any
+      const loc = locRaw ? toLngLat(locRaw) : null
       if (!loc) continue
       const d = getDistanceKm(location[1], location[0], loc[1], loc[0]) * 1000
       if (d < 40) best = Math.min(i + 1, steps.length - 1)

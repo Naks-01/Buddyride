@@ -333,8 +333,20 @@ export default function App() {
 
   if (currentPath === '/terms') return <TermsPage />
   if (currentPath === '/privacy') return <PrivacyPage />
-  if (loading || splashVisible) return <main className="splash splash-intro" style={{ background: appBg, color: appText }}><div className="splash-orbit"><Brand /></div><h1 className="splash-title" style={{ color: appText }}>BuddyRide</h1><p style={{ color: appMuted }}>{loading ? 'Getting your ride ready…' : 'Your ride. Your way.'}</p><div className="loading-dots"><i /><i /><i /></div></main>
-  if (passwordRecovery) return <main className="auth-page" style={{ background: appBg, color: appText }}>
+
+  // ===== FIXED: SPLASH AS OVERLAY, NOT EARLY RETURN =====
+  // Old: if (loading || splashVisible) return splash — unmounted DriverHome/PassengerHome,
+  // so MapLibre never mounted and route was lost. Now: render main content UNDERNEATH,
+  // splash sits on top and fades, map mounts immediately and can draw the line.
+  const showSplash = loading || splashVisible
+  const splashOverlay = showSplash ? (
+    <div style={{ position: 'fixed', inset: 0, zIndex: 99999, background: appBg, color: appText, display: 'grid', placeItems: 'center', textAlign: 'center' }}>
+      <div className="splash-orbit"><Brand /></div>
+      <div><h1 className="splash-title" style={{ color: appText }}>BuddyRide</h1><p style={{ color: appMuted }}>{loading ? 'Getting your ride ready…' : 'Your ride. Your way.'}</p><div className="loading-dots"><i /><i /><i /></div></div>
+    </div>
+  ) : null
+
+  if (passwordRecovery) return <><main className="auth-page" style={{ background: appBg, color: appText }}>
     <section className="auth-card" style={{ background: appCard, color: appText, border: `1px solid ${appBorder}` }}>
       <Brand /><h1 style={{ color: appText }}>Set a new password</h1>
       <form onSubmit={handlePasswordRecoverySubmit}>
@@ -343,22 +355,25 @@ export default function App() {
       </form>
       {message && <div role="status" className="notice" style={{ borderColor: BLUE_LIGHT, background: BLUE_LIGHT, color: BLUE_DARK }}>{message}</div>}
     </section>
-  </main>
+  </main>{splashOverlay}</>
 
   if (profile) {
     if (profile.role === 'admin') {
       if (checkedAdminUserId !== profile.id || verifiedAdminUserId !== profile.id) {
-        return <main className="splash splash-intro" style={{ background: appBg, color: appText }}><div className="splash-orbit"><Brand /></div><h1 className="splash-title" style={{ color: appText }}>BuddyRide</h1><p style={{ color: appMuted }}>Verifying admin access…</p><div className="loading-dots"><i /><i /><i /></div></main>
+        return <><main className="splash splash-intro" style={{ background: appBg, color: appText }}><div className="splash-orbit"><Brand /></div><h1 className="splash-title" style={{ color: appText }}>BuddyRide</h1><p style={{ color: appMuted }}>Verifying admin access…</p><div className="loading-dots"><i /><i /><i /></div></main>{splashOverlay}</>
       }
     }
     const navigationRideId = currentPath.match(/^\/driver\/navigation\/([^/]+)\/?$/)?.[1]
     if (navigationRideId) {
       if (profile.role !== 'driver') return <main className="auth-page" style={{ background: appBg }}><section className="auth-card" style={{ background: appCard, color: appText }}><h1 style={{ color: appText }}>Driver access required</h1><p style={{ color: appMuted }}>This navigation screen is only available to the assigned driver.</p><button className="primary" style={{ background: BLUE }} onClick={() => navigateDriverPath('/', true)}>Back to home</button></section></main>
-      // FIXED: was window.location.assign('/') — full reload, re-downloads all map tiles = bill spike. Now uses in-app navigation.
-      return <Suspense fallback={<main className="splash splash-intro" style={{ background: appBg, color: appText }}>Loading driver navigation…</main>}><DriverNavigationView rideId={navigationRideId} profile={profile} onBack={() => navigateDriverPath('/driver', true)} /></Suspense>
+      // FIXED: key by rideId so map remounts cleanly per ride, and use in-app navigation (no full reload)
+      // NOTE: DriverNavigationView must use the SAME fixed DriverTomTomMap + routePolyline + tomtom.ts.
+      // If that file still has its own old map code, paste the fixed DriverTomTomMap into it too.
+      return <Suspense fallback={<main className="splash splash-intro" style={{ background: appBg, color: appText }}>Loading driver navigation…</main>}><DriverNavigationView key={navigationRideId} rideId={navigationRideId} profile={profile} onBack={() => navigateDriverPath('/driver', true)} /></Suspense>
     }
     if (profile.role === 'passenger') {
       return <Suspense fallback={<main className="splash splash-intro" style={{ background: appBg, color: appText }}>Loading passenger tools…</main>}>
+        {splashOverlay}
         {adminToast && <div role="status" style={{ position: 'fixed', top: 'max(16px, calc(env(safe-area-inset-top) + 16px))', left: '50%', transform: 'translateX(-50%)', zIndex: 10000, padding: '12px 18px', borderRadius: 10, background: '#b91c1c', color: 'white', fontWeight: 700 }}>{adminToast}</div>}
         <PassengerHome profile={profile} />
       </Suspense>
@@ -381,7 +396,7 @@ export default function App() {
         return <Suspense fallback={<main className="splash splash-intro" style={{ background: appBg, color: appText }}>Loading bundles…</main>}><DriverBundlePurchase profile={profile} onBack={() => navigateDriverPath('/driver', true)} /></Suspense>
       }
       return <DriverDashboardGuard profile={profile} onRequireOnboarding={() => navigateDriverPath('/driver/onboarding', true)}>
-        <Suspense fallback={<main className="splash splash-intro" style={{ background: appBg, color: appText }}>Loading driver tools…</main>}><DriverHome profile={profile} /></Suspense>
+        <Suspense fallback={<main className="splash splash-intro" style={{ background: appBg, color: appText }}>Loading driver tools…</main>}>{splashOverlay}<DriverHome profile={profile} /></Suspense>
       </DriverDashboardGuard>
     }
     if (profile.role === 'admin') {
@@ -397,12 +412,13 @@ export default function App() {
       return <Suspense fallback={pageLoading}><div style={{ position: 'fixed', top: 0, left: 0, right: 0, zIndex: 9999, paddingTop: 'max(6px, env(safe-area-inset-top))', paddingBottom: 6, background: BLUE, color: 'white', textAlign: 'center', fontSize: 12, fontWeight: 700 }}>Admin: {profile.email}</div><AdminHome profile={profile} onDocs={() => { setSelectedDriverId(null); setPage('admin-docs') }} onAdminModule={(m: any) => setPage(m as any)} /></Suspense>
     }
     return <Suspense fallback={<main className="splash splash-intro" style={{ background: appBg, color: appText }}>Loading passenger tools…</main>}>
+      {splashOverlay}
       {adminToast && <div role="status" style={{ position: 'fixed', top: 'max(16px, calc(env(safe-area-inset-top) + 16px))', left: '50%', transform: 'translateX(-50%)', zIndex: 10000, padding: '12px 18px', borderRadius: 10, background: '#b91c1c', color: 'white', fontWeight: 700 }}>{adminToast}</div>}
       <PassengerHome profile={profile} />
     </Suspense>
   }
 
-  if (showLanding) return <LandingPage
+  if (showLanding) return <><LandingPage
     onLogin={() => {
       try { localStorage.removeItem('buddyride_pending_role') } catch {}
       ;(window as any).__buddyride_role = undefined
@@ -421,9 +437,9 @@ export default function App() {
       setMessage('')
       setOtpStep('details'); setOtpSent(false); setOtpCode('')
     }}
-  />
+  />{splashOverlay}</>
 
-  return <main className="auth-page" style={{ background: appBg, color: appText }}>
+  return <><main className="auth-page" style={{ background: appBg, color: appText }}>
     <section className="auth-card" style={{ position: 'relative', background: appCard, color: appText, border: `1px solid ${appBorder}` }}>
       <button onClick={() => setShowLanding(true)} style={{ marginBottom: '10px', background: 'none', border: 'none', fontSize: '14px', color: BLUE, fontWeight: 700, cursor: 'pointer' }}>← Back to Home</button>
       <Brand /><h1 style={{ color: appText }}>{mode === 'login' ? 'Welcome back' : 'Create your account'}</h1>
@@ -452,5 +468,5 @@ export default function App() {
       {message && <div className="notice" style={{ borderColor: BLUE_LIGHT, background: BLUE_LIGHT, color: BLUE_DARK }}>{message}</div>}
       <p style={{ marginTop: 12, fontSize: 11, color: appMuted, textAlign: 'center' }}>By continuing you agree to our <a href="/terms" style={{ color: BLUE, fontWeight: 700 }}>Terms</a> &amp; <a href="/privacy" style={{ color: BLUE, fontWeight: 700 }}>Privacy Policy (POPIA)</a>. Trip data kept 6 months.</p>
     </section>
-  </main>
+  </main>{splashOverlay}</>
 }
