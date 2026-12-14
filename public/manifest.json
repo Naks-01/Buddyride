@@ -2,17 +2,31 @@
   "name": "BuddyRide",
   "short_name": "BuddyRide",
   "description": "Book and manage rides across Limpopo.",
+  "id": "/",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
+  "orientation": "portrait",
   "background_color": "#f5f5f7",
-  "theme_color": "#111827",
+  "theme_color": "#0066FF",
   "icons": [
     {
       "src": "/buddyride-logo-main.jpg",
-      "sizes": "any",
+      "sizes": "192x192",
       "type": "image/jpeg",
       "purpose": "any"
+    },
+    {
+      "src": "/buddyride-logo-main.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "any"
+    },
+    {
+      "src": "/buddyride-logo-main.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg",
+      "purpose": "maskable"
     }
   ]
 }

@@ -23,7 +23,6 @@ export function useFareEstimate() {
   const [outOfService, setOutOfService] = useState(false)
   const [outOfServicePlace, setOutOfServicePlace] = useState('')
 
-  // Load service zones once
   useEffect(() => {
     let active = true
     void supabase.from('service_zones').select('id,name,latitude,longitude,radius_km').eq('is_active', true).order('name').then(({ data, error }) => {
@@ -58,11 +57,14 @@ export function useFareEstimate() {
     return false
   }, [serviceZonesLoaded, serviceZoneError, serviceZones])
 
+  // FIXED: Was NOT clearing route - old polyline stayed on map after user changed
+  // pickup/dropoff/category. Now clears route too, so map never shows stale line.
   const resetEstimate = useCallback(() => {
     setFareQuote(null)
     setDistance(null)
     setPrice(null)
     setShowEstimate(false)
+    setRoute(undefined)
   }, [])
 
   const calculateEstimate = useCallback(async (pCoords: [number, number] | null, dCoords: [number, number] | null, pickup: string, dropoff: string, selectedCat: string) => {
@@ -77,7 +79,6 @@ export function useFareEstimate() {
         body: { pickup: { lng: pCoords[0], lat: pCoords[1] }, dropoff: { lng: dCoords[0], lat: dCoords[1] }, category: normalizedCat },
       })
       if (error) throw new Error(error.message || 'Fare service unavailable')
-      // FIXED: Accept total_fare OR fare - edge function returns one or the other
       const totalFare = Number(quote?.total_fare ?? quote?.fare)
       const distKm = Number(quote?.distance_km ?? quote?.distance ?? 0)
       const durMin = Number(quote?.duration_min ?? quote?.duration ?? 5)
@@ -87,7 +88,6 @@ export function useFareEstimate() {
       const routeGeometry = (quote as any)?.routeGeometry || roadRoute?.geometry || (quote as any)?.geometry || (quote as any)?.route_polyline
       const quoteWithRoute = { ...quote, total_fare: totalFare, fare: totalFare, distance_km: distKm, duration_min: durMin, pickup: pCoords, dropoff: dCoords, category: normalizedCat, routeGeometry, routeDistanceMeters: roadRoute?.distance, routeDurationSeconds: roadRoute?.duration }
       setFareQuote(quoteWithRoute)
-      // FIXED: Try roadRoute, then quote geometry / polyline, then straight blue line - never undefined
       setRoute(toRouteFeature(roadRoute) || toRouteFeature(routeGeometry) || makeStraightFeature(pCoords, dCoords))
       setDistance(distKm)
       setDuration(durMin)

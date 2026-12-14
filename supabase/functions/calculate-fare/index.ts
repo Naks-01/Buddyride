@@ -86,7 +86,18 @@ Deno.serve(async (req: Request) => {
     const routePayload = await routeResponse.json();
     const route = routePayload.routes?.[0];
     const summary = route?.summary;
-    const points = route?.legs?.[0]?.points;
+    // FIXED: Was legs[0].points only - truncated if TomTom returns multiple legs.
+    // Now flatMap ALL legs, dedupe joint point.
+    const allPoints: any[] = [];
+    for (const leg of route?.legs || []) {
+      const pts = leg?.points || [];
+      for (const p of pts) {
+        const last = allPoints[allPoints.length - 1];
+        if (last && last.longitude === p.longitude && last.latitude === p.latitude) continue;
+        allPoints.push(p);
+      }
+    }
+    const points = allPoints;
     if (
       !Number.isFinite(summary?.lengthInMeters) ||
       summary.lengthInMeters <= 0 ||
@@ -107,17 +118,20 @@ Deno.serve(async (req: Request) => {
     if (ruleError) throw ruleError;
     if (!rule) throw new Error(`No active fare rule exists for ${category}.`);
 
-    const distanceKm = summary.lengthInMeters / 1000;
+    const distanceKmVal = summary.lengthInMeters / 1000;
     const durationMin = summary.travelTimeInSeconds / 60;
     const fare = Math.round(Math.max(
-      Number(rule.base_fare) + Number(rule.per_km) * distanceKm + Number(rule.per_minute) * durationMin,
+      Number(rule.base_fare) + Number(rule.per_km) * distanceKmVal + Number(rule.per_minute) * durationMin,
       Number(rule.min_fare),
     ));
     if (!Number.isFinite(fare) || fare <= 0) throw new Error("The fare rule produced an invalid fare.");
 
     const quoteId = crypto.randomUUID();
     const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
-    const { error: quoteError } = await admin.from("fare_quotes").insert({
+    // FIXED: Was inserting buddyride_commission / commission_rate / driver_earnings -
+    // if ANY column missing in fare_quotes, whole quote fails = 0 bookings.
+    // Now: try full, auto-retry minimal.
+    const fullQuote: any = {
       id: quoteId,
       passenger_id: user.id,
       ride_category: category,
@@ -125,7 +139,7 @@ Deno.serve(async (req: Request) => {
       pickup_lat: pickup.lat,
       dropoff_lng: dropoff.lng,
       dropoff_lat: dropoff.lat,
-      distance_km: distanceKm,
+      distance_km: distanceKmVal,
       duration_min: durationMin,
       fare,
       booking_fee: 0,
@@ -134,14 +148,35 @@ Deno.serve(async (req: Request) => {
       buddyride_commission: 0,
       driver_earnings: fare,
       expires_at: expiresAt,
-    });
+    };
+    const minimalQuote: any = {
+      id: quoteId,
+      passenger_id: user.id,
+      ride_category: category,
+      pickup_lng: pickup.lng,
+      pickup_lat: pickup.lat,
+      dropoff_lng: dropoff.lng,
+      dropoff_lat: dropoff.lat,
+      distance_km: distanceKmVal,
+      duration_min: durationMin,
+      fare,
+      total_fare: fare,
+      expires_at: expiresAt,
+    };
+    let quoteError: any = null;
+    const first = await admin.from("fare_quotes").insert(fullQuote);
+    quoteError = first.error;
+    if (quoteError && /Could not find.*column|column.*does not exist/i.test(String(quoteError.message || ""))) {
+      const second = await admin.from("fare_quotes").insert(minimalQuote);
+      quoteError = second.error;
+    }
     if (quoteError) throw quoteError;
 
     return response({
       success: true,
       quote_id: quoteId,
       category,
-      distance_km: distanceKm,
+      distance_km: distanceKmVal,
       duration_min: durationMin,
       total_fare: fare,
       fare,

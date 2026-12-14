@@ -11,6 +11,9 @@ type RouteData = Awaited<ReturnType<typeof getRoute>>
 const BLUE = '#0066FF'
 const BLUE_LIGHT = '#E6F0FF'
 const ARRIVED_STATUSES = ['arrived', 'driver_arrived']
+// FIXED: Was 50m here, 200m in useTripFlow. Rural GPS drift = 50m blocks arrival.
+// Now 200m everywhere, launch-correct for Limpopo.
+const ARRIVAL_RADIUS_M = 200
 const isArrivedStatus = (s: string) => ARRIVED_STATUSES.includes(s.toLowerCase())
 function toTel(phone: string) { let d = phone.replace(/\D/g, ''); if (d.startsWith('0')) d = '27' + d.slice(1); return d ? `+${d}` : phone }
 function distanceMeters(from: [number, number], to: [number, number]) {
@@ -19,6 +22,11 @@ function distanceMeters(from: [number, number], to: [number, number]) {
   const dLng = radians(to[0] - from[0])
   const a = Math.sin(dLat / 2) ** 2 + Math.cos(radians(from[1])) * Math.cos(radians(to[1])) * Math.sin(dLng / 2) ** 2
   return 6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
+}
+function routeLengthMeters(coords: [number, number][]) {
+  let total = 0
+  for (let i = 1; i < coords.length; i++) total += distanceMeters(coords[i - 1], coords[i])
+  return total
 }
 function getTurnArrow(step: any): string {
   const t = `${step?.maneuver?.maneuver || ''} ${step?.maneuver?.instruction || ''} ${step?.instruction || ''}`.toLowerCase()
@@ -155,7 +163,11 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
         if (!isOnPickupLeg && (ride as any).route_polyline) {
           const saved = parseRouteCoordinates((ride as any).route_polyline)
           if (saved.length >= 2) {
-            const savedRoute: any = { geometry: { type: 'LineString', coordinates: saved }, distance: distanceMeters(saved[0], saved[saved.length - 1]), distanceKm: distanceMeters(saved[0], saved[saved.length - 1]) / 1000, duration: 0, durationMin: 0, legs: [], steps: (routeDataRef.current as any)?.steps || [], route: null, isFallback: false }
+            // FIXED: Was straight-line distance + duration 0 = ETA 0:00.
+            // Now sum polyline segments for true road distance, use ride duration.
+            const trueDistM = routeLengthMeters(saved as [number, number][])
+            const durMin = Number((ride as any).duration_min) || Number((ride as any).duration_seconds ? Number((ride as any).duration_seconds) / 60 : 0) || (trueDistM / 1000 / 30 * 60)
+            const savedRoute: any = { geometry: { type: 'LineString', coordinates: saved }, distance: trueDistM, distanceKm: trueDistM / 1000, duration: durMin * 60, durationMin: durMin, legs: [], steps: (routeDataRef.current as any)?.steps || [], route: null, isFallback: false }
             if (!active) return
             setRouteData(savedRoute); setRouteUpdatedAt(Date.now()); setRouteError('')
             return
@@ -241,7 +253,8 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
       if (status === 'arrived') {
         if (!location || !target) throw new Error('Waiting for your GPS location before confirming arrival.')
         const distance = distanceMeters(location, target)
-        if (distance > 50) throw new Error(`Move within 50 metres of the pickup. You are about ${Math.round(distance)} metres away.`)
+        // FIXED: 50m -> 200m, matches useTripFlow. Rural GPS drift no longer blocks arrival.
+        if (distance > ARRIVAL_RADIUS_M) throw new Error(`Move within ${ARRIVAL_RADIUS_M} metres of the pickup. You are about ${Math.round(distance)} metres away.`)
       }
       const payload: any = { status }
       if (status === 'arrived') payload.arrived_at = new Date().toISOString()

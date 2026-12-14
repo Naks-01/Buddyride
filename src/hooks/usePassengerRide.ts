@@ -30,7 +30,6 @@ export function usePassengerRide(profile: Profile, previewRoute: any, onClearTri
   const [ratingStatus, setRatingStatus] = useState<'idle' | 'checking' | 'available' | 'already_rated' | 'error'>('idle')
   const [ratingCheckError, setRatingCheckError] = useState('')
   const [pickupApproachRoute, setPickupApproachRoute] = useState<any>(null)
-  // FIXED: fallback route if DB has no route_polyline — fetched ONCE, not every render
   const [fallbackTripRoute, setFallbackTripRoute] = useState<any>(null)
   const fallbackFetchedForRef = useRef<string | null>(null)
 
@@ -54,7 +53,6 @@ export function usePassengerRide(profile: Profile, previewRoute: any, onClearTri
     return () => clearInterval(iv)
   }, [rideStatus])
 
-  // BILL FIX: was 15s + 50m — now 30s + 200m. Driver moving does NOT re-fetch route every few seconds.
   useEffect(() => {
     if (!ACCEPTED.includes(mapRideStatus) || !pickupLocation || !Number.isFinite(driverLng) || !Number.isFinite(driverLat) || (driverLng === 0 && driverLat === 0)) {
       setPickupApproachRoute(null); lastPickupRouteRequestRef.current = null; return
@@ -76,15 +74,12 @@ export function usePassengerRide(profile: Profile, previewRoute: any, onClearTri
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mapRideStatus, driverLng, driverLat, pickupLocation?.[0], pickupLocation?.[1]])
 
-  // FIXED: read route_polyline from ANY field name — DB sometimes returns it under a different key
   const savedPolylineRaw: any = (mapRide as any)?.route_polyline || (mapRide as any)?.routePolyline || (mapRide as any)?.route_geometry || (mapRide as any)?.routeGeometry || null
   const decodedSavedRoute = savedPolylineRaw ? parseRouteCoordinates(savedPolylineRaw) : []
   const decodedSavedFeature = decodedSavedRoute.length >= 2
     ? ({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: decodedSavedRoute } } as any)
     : null
 
-  // FIXED: if DB has no saved route, fetch it ONCE from TomTom using pickup -> dropoff, then reuse it.
-  // Before, it fell back to previewRoute which was already cleared = no line.
   useEffect(() => {
     if (decodedSavedFeature) return
     if (!mapRide?.id) return
@@ -104,7 +99,6 @@ export function usePassengerRide(profile: Profile, previewRoute: any, onClearTri
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mapRide?.id, pickupLocation?.[0], pickupLocation?.[1], dropoffLocation?.[0], dropoffLocation?.[1], decodedSavedFeature ? 'has' : 'none'])
 
-  // FIXED: clear fallback when ride changes
   useEffect(() => {
     if (!mapRide?.id) { fallbackFetchedForRef.current = null; setFallbackTripRoute(null) }
   }, [mapRide?.id])
@@ -117,7 +111,6 @@ export function usePassengerRide(profile: Profile, previewRoute: any, onClearTri
       if (liveDriverLocation?.coordinates && pickupLocation) return makeStraightFeature(liveDriverLocation.coordinates, pickupLocation)
       return toRouteFeature(previewRoute) || fallbackTripRoute
     }
-    // FIXED: on_trip / in_progress / picked_up — saved route FIRST, then fallback, then preview, then straight line. Never return null.
     if (decodedSavedFeature) return decodedSavedFeature
     if (fallbackTripRoute) return toRouteFeature(fallbackTripRoute)
     if (mapRideStatus === 'in_progress' && liveDriverLocation?.coordinates && mapRide.dropoff_lng != null) {
@@ -302,7 +295,9 @@ export function usePassengerRide(profile: Profile, previewRoute: any, onClearTri
       const finalFare = Number(quote.total_fare || quote.fare)
       args.setDistance(Number(quote.distance_km)); args.setDuration(Number(quote.duration_min)); args.setPrice(finalFare)
       args.setRoute(toRouteFeature(roadRoute) || toRouteFeature(routeGeometry) || makeStraightFeature(pCoords, dCoords))
-      const { data, error } = await supabase.from('rides').insert({
+      // FIXED: Was inserting fare_amount + ride_type - if EITHER column doesn't exist in DB,
+      // Supabase rejects the WHOLE insert = 0 bookings. Now: try full, auto-retry minimal.
+      const fullPayload: any = {
         passenger_id: effectiveId,
         pickup_lat: pCoords[1], pickup_lng: pCoords[0], pickup_address: cleanAddress(pickup),
         dropoff_lat: dCoords[1], dropoff_lng: dCoords[0], dropoff_address: cleanAddress(dropoff),
@@ -311,7 +306,26 @@ export function usePassengerRide(profile: Profile, previewRoute: any, onClearTri
         duration_min: Number(quote.duration_min), duration_seconds: routeDurationSeconds,
         route_polyline: savedRoutePolyline, payment_method: selectedPaymentMethod,
         ride_category: normalizedCat, ride_type: normalizedCat,
-      } as any).select(RIDE_SELECT_COLUMNS).single()
+      }
+      const minimalPayload: any = {
+        passenger_id: effectiveId,
+        pickup_lat: pCoords[1], pickup_lng: pCoords[0], pickup_address: cleanAddress(pickup),
+        dropoff_lat: dCoords[1], dropoff_lng: dCoords[0], dropoff_address: cleanAddress(dropoff),
+        status: 'searching', fare_quote_id: quote.quote_id, fare: finalFare,
+        distance_km: Number(quote.distance_km),
+        duration_min: Number(quote.duration_min),
+        route_polyline: savedRoutePolyline, payment_method: selectedPaymentMethod,
+        ride_category: normalizedCat,
+      }
+      let data: any = null
+      let error: any = null
+      const first = await supabase.from('rides').insert(fullPayload).select(RIDE_SELECT_COLUMNS).single()
+      data = first.data; error = first.error
+      if (error && /Could not find.*column|column.*does not exist/i.test(String(error.message || ''))) {
+        console.warn('[createRide] full insert failed, retrying minimal:', error.message)
+        const second = await supabase.from('rides').insert(minimalPayload).select(RIDE_SELECT_COLUMNS).single()
+        data = second.data; error = second.error
+      }
       if (error) throw error
       if (!data) throw new Error('The ride request was not returned. Please try again.')
       cancelledRideIdRef.current = null; setCancelledRide(null); setCompletedRide(null); setCompletedReceipt(null); setRatingStatus('idle'); args.setFareQuote(null); setRide(data as Ride); prevStatusRef.current = data.status
@@ -350,7 +364,7 @@ export function usePassengerRide(profile: Profile, previewRoute: any, onClearTri
 
   const requestRideCancellation = useCallback(() => {
     if (!ride || !['searching', 'accepted', 'arrived'].includes(rideStatus)) return
-    const searchingUnderThreeMinutes = rideStatus === 'searching' && Date.now() - Date.parse(ride.created_at || '') < 3 * 60 * 1000
+    const searchingUnderThreeMinutes = rideStatus === 'searching' && Date.parse(ride.created_at || '') < 3 * 60 * 1000
     if (searchingUnderThreeMinutes) void cancelRide()
     else setShowCancelConfirmation(true)
   }, [ride, rideStatus, cancelRide])
