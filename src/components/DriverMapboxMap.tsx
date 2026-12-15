@@ -5,7 +5,6 @@ import { parseRouteCoordinates } from '../lib/routePolyline'
 import { getTomTomRoute } from '../lib/tomtom'
 
 const BLUE = '#0066FF'
-const BLUE_DARK = '#0052CC'
 
 // BILL GUARD: lock panning to Limpopo so one stray drag can't load the world in tiles
 const MAX_BOUNDS: [[number, number], [number, number]] = [[26.5, -25.5], [32.5, -21.5]]
@@ -42,8 +41,6 @@ function isValidLocation(location?: [number, number] | null): location is [numbe
     && lng !== 0 && lat !== 0
 }
 
-// FIXED: SA-aware order — SA is [lng +, lat -] = [29, -23]
-// If we get [lat, lng] = [-23, 29], swap it back. Fixes line in ocean + snap-to-route jumping.
 function fixSAOrder(a: number, b: number): [number, number] {
   if (a > 0 && a <= 40 && b < 0 && b >= -40) return [a, b]
   if (a < 0 && a >= -40 && b > 0 && b <= 40) return [b, a]
@@ -59,12 +56,6 @@ function toFixedCoord(c: any): [number, number] | null {
   return fixed
 }
 
-// FIXED: extractCoords now handles ALL formats:
-// 1. Supabase route_polyline string like "jztpC_uzrD..."
-// 2. Whole ride object { route_polyline, ... } or { ride: { route_polyline } }
-// 3. TomTom LineString { geometry: { coordinates: [[lng,lat],...] } }
-// 4. Plain array [[lng,lat],...]
-// And always fixes SA order.
 function extractCoords(route: any): [number, number][] {
   if (!route) return []
   try {
@@ -153,7 +144,6 @@ function drawRoute(map: mapboxgl.Map, route: any, isDark: boolean, routeColor: s
   if (!route) { remove(); return true }
   const coords = extractCoords(route)
   if (coords.length < 2) {
-    console.warn('[DriverMap] drawRoute: no coords', { routeKey: getRouteKey(route), route })
     remove(); return true
   }
   const geo = { type: 'Feature', geometry: { type: 'LineString', coordinates: coords }, properties: {} } as any
@@ -162,9 +152,7 @@ function drawRoute(map: mapboxgl.Map, route: any, isDark: boolean, routeColor: s
       remove()
     }
     ensureRouteLayers(map, geo, isDark, routeColor, routeDashed)
-    console.log('[DriverMap] drew route', coords.length, 'points')
     if (shouldFit) {
-      // FIXED: Don't fitBounds when canvas is 0-size or padding > canvas - causes "cannot fit" warning
       const canvas = map.getCanvas()
       if (canvas.clientWidth > 100 && canvas.clientHeight > 100) {
         try {
@@ -180,6 +168,25 @@ function drawRoute(map: mapboxgl.Map, route: any, isDark: boolean, routeColor: s
     console.warn('[DriverMap] addSource/addLayer failed - will retry on style.load', e)
     return false
   }
+}
+
+// FIXED: Try ALL possible env names + trim whitespace/quotes.
+// Vercel sometimes saves with quotes or trailing space, which breaks the old exact check.
+function getMapboxToken(): string | null {
+  const env: any = (import.meta as any)?.env || {}
+  const candidates = [
+    env.VITE_MAPBOX_ACCESS_TOKEN,
+    env.VITE_MAPBOX_TOKEN,
+    env.VITE_MAPBOX_PUBLIC_TOKEN,
+    (window as any).__MAPBOX_TOKEN__,
+  ]
+  for (const c of candidates) {
+    if (typeof c === 'string') {
+      const cleaned = c.trim().replace(/^["']|["']$/g, '').trim()
+      if (cleaned.startsWith('pk.')) return cleaned
+    }
+  }
+  return null
 }
 
 export function DriverMapboxMap({ center, driverLocation, accuracy, route, bearing = 0, followDriver = true, onMapMove, theme = 'light', routeColor = BLUE, routeDashed = false, bottomOffset = 0 }: Props) {
@@ -203,13 +210,10 @@ export function DriverMapboxMap({ center, driverLocation, accuracy, route, beari
   const bottomOffsetRef = useRef(bottomOffset)
   const pendingDrawRef = useRef(false)
   const hasFittedRef = useRef(false)
-  // FIXED: Live re-fetched route - used when saved polyline is 2-point fallback
   const liveRouteRef = useRef<[number, number][] | null>(null)
-  // FIXED: Fetch live route ONCE per route key - stops spam loop that overwrote 83pts with 2pts
   const fetchedLiveKeyRef = useRef<string | null>(null)
 
   routeRef.current = route
-  // FIXED: Use live route for snapping if we have it, else saved route
   routeCoordsRef.current = liveRouteRef.current && liveRouteRef.current.length >= 10 ? liveRouteRef.current : extractCoords(route)
 
   useEffect(() => { followRef.current = followDriver }, [followDriver])
@@ -223,7 +227,6 @@ export function DriverMapboxMap({ center, driverLocation, accuracy, route, beari
   function tryDraw(shouldFit: boolean) {
     const map = mapRef.current
     if (!map) { pendingDrawRef.current = true; return }
-    // FIXED: Draw live route if we have it, else saved route
     const routeToDraw = liveRouteRef.current && liveRouteRef.current.length >= 10
       ? { type: 'Feature', geometry: { type: 'LineString', coordinates: liveRouteRef.current }, properties: {} }
       : routeRef.current
@@ -232,32 +235,25 @@ export function DriverMapboxMap({ center, driverLocation, accuracy, route, beari
     else pendingDrawRef.current = false
   }
 
-  // FIXED: LIVE RE-FETCH - ONCE ONLY. If saved route is <10 points, fetch real road route live once.
-  // Old version re-fetched on every render, spammed TomTom, got throttled to 2pts, overwrote good 83pt route.
   useEffect(() => {
     const coords = extractCoords(route)
     if (coords.length >= 10) { liveRouteRef.current = null; return }
     if (coords.length < 2) return
     const key = getRouteKey(route)
-    if (fetchedLiveKeyRef.current === key) return // already fetched this route, don't spam TomTom
+    if (fetchedLiveKeyRef.current === key) return
     fetchedLiveKeyRef.current = key
     const from = coords[0]
     const to = coords[coords.length - 1]
     if (!from || !to) return
     let cancelled = false
-    console.log(`[DriverMap] saved route only ${coords.length} points, re-fetching live TomTom route (once)`)
     getTomTomRoute(from, to).then((r: any) => {
       if (cancelled) return
       const fresh = r?.geometry?.coordinates || []
       if (fresh.length >= 10) {
         liveRouteRef.current = fresh as [number, number][]
         routeCoordsRef.current = fresh as [number, number][]
-        console.log(`[DriverMap] live route ${fresh.length} points, drawing now`)
         lastRouteKey.current = ''
         tryDraw(false)
-      } else {
-        // FIXED: Do NOT retry, do NOT overwrite. Keep saved route, stop looping.
-        console.warn(`[DriverMap] live route fallback (2 pts) - will NOT retry, keeping saved route`)
       }
     }).catch((e) => console.warn('[DriverMap] live route failed', e))
     return () => { cancelled = true }
@@ -267,8 +263,18 @@ export function DriverMapboxMap({ center, driverLocation, accuracy, route, beari
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return
     try {
-      const token = import.meta.env.VITE_MAPBOX_ACCESS_TOKEN as string | undefined
-      if (!token) throw new Error('Mapbox token missing - set VITE_MAPBOX_ACCESS_TOKEN in Vercel + .env')
+      // FIXED: Use helper that tries all names + trims quotes
+      const token = getMapboxToken()
+      // DEBUG: This tells you in console EXACTLY what Vercel baked in
+      console.log('[DriverMap] token check:', {
+        hasToken: !!token,
+        tokenStart: token ? token.slice(0, 8) : 'NONE',
+        tokenLength: token ? token.length : 0,
+        allEnvKeys: Object.keys((import.meta as any).env || {}).filter(k => k.includes('MAPBOX')),
+      })
+      if (!token) {
+        throw new Error('Mapbox token missing - set VITE_MAPBOX_ACCESS_TOKEN in Vercel + .env, then Redeploy WITHOUT build cache')
+      }
       mapboxgl.accessToken = token
 
       const start: [number, number] = isValidLocation(driverLocation) ? [Number(driverLocation[0]), Number(driverLocation[1])]
@@ -292,13 +298,9 @@ export function DriverMapboxMap({ center, driverLocation, accuracy, route, beari
       lastTheme.current = theme
       map.setPadding(getPadding())
       map.on('movestart', (e: any) => { if (e.originalEvent) onMapMoveRef.current?.() })
-      const onLoad = () => {
-        console.log('[DriverMap] mapbox loaded, drawing pending route')
-        tryDraw(false)
-      }
+      const onLoad = () => { tryDraw(false) }
       map.on('load', onLoad)
       map.on('style.load', () => {
-        console.log('[DriverMap] style.load, re-drawing')
         lastRouteKey.current = ''
         tryDraw(false)
         if (markerRef.current && currentPos.current) markerRef.current.addTo(map)
@@ -338,7 +340,6 @@ export function DriverMapboxMap({ center, driverLocation, accuracy, route, beari
     const key = getRouteKey(route)
     if (key === lastRouteKey.current) return
     lastRouteKey.current = key
-    console.log('[DriverMap] route changed', key)
     if (!mapRef.current) { pendingDrawRef.current = true; return }
     const isNewRide = !hasFittedRef.current || key === 'none' || key === 'empty'
     if (key === 'none' || key === 'empty') hasFittedRef.current = false
@@ -352,7 +353,6 @@ export function DriverMapboxMap({ center, driverLocation, accuracy, route, beari
     if (!map || !isValidLocation(driverLocation)) return
     const now = Date.now()
     if (now - lastGPSAt.current < 1000) return
-    // FIXED: Fix driver GPS order too — if GPS gives [lat, lng], snapToRoute would jump
     const rawFixed = fixSAOrder(Number(driverLocation[0]), Number(driverLocation[1]))
     const raw: [number, number] = [rawFixed[0], rawFixed[1]]
     const { snapped, heading } = snapToRoute(raw, routeCoordsRef.current)
