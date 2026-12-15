@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import * as maplibregl from 'maplibre-gl'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import { parseRouteCoordinates } from '../lib/routePolyline'
+import { getTomTomRoute } from '../lib/tomtom'
 
 const BLUE = '#0066FF'
 const BLUE_DARK = '#0052CC'
@@ -229,9 +230,12 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
   const bottomOffsetRef = useRef(bottomOffset)
   const pendingDrawRef = useRef(false)
   const hasFittedRef = useRef(false)
+  // FIXED: Live re-fetched route - used when saved polyline is 2-point fallback
+  const liveRouteRef = useRef<[number, number][] | null>(null)
 
   routeRef.current = route
-  routeCoordsRef.current = extractCoords(route)
+  // FIXED: Use live route for snapping if we have it, else saved route
+  routeCoordsRef.current = liveRouteRef.current && liveRouteRef.current.length >= 10 ? liveRouteRef.current : extractCoords(route)
 
   useEffect(() => { followRef.current = followDriver }, [followDriver])
   useEffect(() => { onMapMoveRef.current = onMapMove }, [onMapMove])
@@ -244,10 +248,42 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
   function tryDraw(shouldFit: boolean) {
     const map = mapRef.current
     if (!map) { pendingDrawRef.current = true; return }
-    const ok = drawRoute(map, routeRef.current, theme === 'dark', routeColor || BLUE, routeDashed, shouldFit)
+    // FIXED: Draw live route if we have it, else saved route
+    const routeToDraw = liveRouteRef.current && liveRouteRef.current.length >= 10
+      ? { type: 'Feature', geometry: { type: 'LineString', coordinates: liveRouteRef.current }, properties: {} }
+      : routeRef.current
+    const ok = drawRoute(map, routeToDraw, theme === 'dark', routeColor || BLUE, routeDashed, shouldFit)
     if (!ok) pendingDrawRef.current = true
     else pendingDrawRef.current = false
   }
+
+  // FIXED: LIVE RE-FETCH - If saved route is <10 points (old 2-point fallback), fetch real road route live
+  // This fixes OLD rides + estimate + driver + passenger - driver gets road route even if DB has 2 points
+  useEffect(() => {
+    const coords = extractCoords(route)
+    if (coords.length >= 10) { liveRouteRef.current = null; return }
+    if (coords.length < 2) return
+    const from = coords[0]
+    const to = coords[coords.length - 1]
+    if (!from || !to) return
+    let cancelled = false
+    console.log(`[DriverMap] saved route only ${coords.length} points, re-fetching live TomTom route`)
+    getTomTomRoute(from, to).then((r: any) => {
+      if (cancelled) return
+      const fresh = r?.geometry?.coordinates || []
+      if (fresh.length >= 10) {
+        liveRouteRef.current = fresh as [number, number][]
+        routeCoordsRef.current = fresh as [number, number][]
+        console.log(`[DriverMap] live route ${fresh.length} points, drawing now`)
+        lastRouteKey.current = ''
+        tryDraw(false)
+      } else {
+        console.warn(`[DriverMap] live route also fallback (${fresh.length} pts) - check TomTom key / localStorage`)
+      }
+    }).catch((e) => console.warn('[DriverMap] live route failed', e))
+    return () => { cancelled = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [getRouteKey(route)])
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return

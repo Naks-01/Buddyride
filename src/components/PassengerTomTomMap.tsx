@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import * as maplibregl from 'maplibre-gl'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import { parseRouteCoordinates } from '../lib/routePolyline'
+import { getTomTomRoute } from '../lib/tomtom'
 
 const TOMTOM_KEY = import.meta.env.VITE_TOMTOM_API_KEY as string
 const BLUE = '#0066FF'
@@ -70,10 +71,8 @@ function extractCoords(route: any): [number, number][] {
   try {
     const parsed = parseRouteCoordinates(route)
     if (parsed.length >= 2) {
-      // Re-fix order just in case — cheap and safe
       return parsed.map(c => fixSAOrder(Number(c[0]), Number(c[1]))).filter(c => isValidLocation(c))
     }
-    // Fallback: direct geometry — with SA fix (old code did NOT fix order here)
     if (route.type === 'Feature' && route.geometry?.coordinates?.length) {
       return route.geometry.coordinates.map((c: any) => toFixedCoord(c)).filter((c: any) => !!c) as [number, number][]
     }
@@ -121,6 +120,8 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
   const fitRouteRef = useRef(fitRoute)
   const pendingDrawRef = useRef(false)
   const programmaticMoveRef = useRef(false)
+  // FIXED: Live re-fetched route - used when saved polyline is 2-point fallback
+  const liveRouteRef = useRef<[number, number][] | null>(null)
 
   routeRef.current = route
   routeColorRef.current = routeColor || BLUE
@@ -129,12 +130,42 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
 
   useEffect(() => { onMapMoveRef.current = onMapMove }, [onMapMove])
 
+  // FIXED: LIVE RE-FETCH - If saved route is <10 points (old 2-point fallback), fetch real road route live
+  // This fixes OLD rides + estimate + passenger + driver - passenger gets road route even if DB has 2 points
+  useEffect(() => {
+    const coords = extractCoords(route)
+    if (coords.length >= 10) { liveRouteRef.current = null; return }
+    if (coords.length < 2) return
+    const from = coords[0]
+    const to = coords[coords.length - 1]
+    if (!from || !to) return
+    let cancelled = false
+    console.log(`[PassengerMap] saved route only ${coords.length} points, re-fetching live TomTom route`)
+    getTomTomRoute(from, to).then((r: any) => {
+      if (cancelled) return
+      const fresh = r?.geometry?.coordinates || []
+      if (fresh.length >= 10) {
+        liveRouteRef.current = fresh as [number, number][]
+        console.log(`[PassengerMap] live route ${fresh.length} points, drawing now`)
+        lastRouteKey.current = ''
+        drawRouteNow(true)
+      } else {
+        console.warn(`[PassengerMap] live route also fallback (${fresh.length} pts) - check TomTom key / localStorage`)
+      }
+    }).catch((e) => console.warn('[PassengerMap] live route failed', e))
+    return () => { cancelled = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [route ? getRouteKey(extractCoords(route)) : 'none'])
+
   function drawRouteNow(forceFit = false) {
     const map = mapRef.current
     if (!map) { pendingDrawRef.current = true; return false }
     const routeId = 'passenger-route'
     const outlineId = 'passenger-route-outline'
-    const curRoute = routeRef.current
+    // FIXED: Draw live route if we have it, else saved route
+    const curRoute = liveRouteRef.current && liveRouteRef.current.length >= 10
+      ? { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: liveRouteRef.current } }
+      : routeRef.current
     const coords = extractCoords(curRoute)
     const coordsKey = curRoute ? getRouteKey(coords) : 'none'
     try {
@@ -150,7 +181,6 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
         return true
       }
       if (coords.length < 2) { console.log('[PassengerMap] no coords', coordsKey); return true }
-      // FIXED: If coords are only 2 points and same-ish, it's the TomTom fallback straight line — still draw it, don't hide it
       const geo = { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: coords } } as any
       const effectiveColor = routeColorRef.current || BLUE
       if (!map.getSource(routeId) || !map.getSource(outlineId)) {
@@ -314,8 +344,7 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
 
   useEffect(() => {
     const map = mapRef.current
-    if (!map) return
-    if (!isValidLocation(driverLocation)) {
+    if (!map || !isValidLocation(driverLocation)) {
       driverMarkerRef.current?.remove()
       driverMarkerRef.current = null
       driverPositionRef.current = null
