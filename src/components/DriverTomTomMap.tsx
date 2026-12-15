@@ -4,6 +4,10 @@ import 'maplibre-gl/dist/maplibre-gl.css'
 import { parseRouteCoordinates } from '../lib/routePolyline'
 import { getTomTomRoute } from '../lib/tomtom'
 
+// FIXED: Don't fetch maplibre worker .mjs file - SPA hosts + immutable cache return index.html for it (MIME error).
+// Run worker on main thread instead. Must be before any new maplibregl.Map().
+;(maplibregl as any).workerClass = null
+
 const BLUE = '#0066FF'
 const BLUE_DARK = '#0052CC'
 
@@ -198,9 +202,16 @@ function drawRoute(map: maplibregl.Map, route: any, isDark: boolean, routeColor:
     ensureRouteLayers(map, geo, isDark, routeColor, routeDashed)
     console.log('[DriverMap] drew route', coords.length, 'points')
     if (shouldFit) {
-      const bounds = new maplibregl.LngLatBounds()
-      coords.forEach(c => bounds.extend(c))
-      map.fitBounds(bounds, { padding: { top: 72, bottom: 240, left: 36, right: 36 }, duration: 0, maxZoom: 16.5 })
+      // FIXED: Don't fitBounds when canvas is 0-size or padding > canvas - causes "cannot fit" warning
+      const canvas = map.getCanvas()
+      if (canvas.clientWidth > 100 && canvas.clientHeight > 100) {
+        try {
+          map.resize()
+          const bounds = new maplibregl.LngLatBounds()
+          coords.forEach(c => bounds.extend(c))
+          map.fitBounds(bounds, { padding: { top: 72, bottom: 240, left: 36, right: 36 }, duration: 0, maxZoom: 16.5 })
+        } catch {}
+      }
     }
     return true
   } catch (e) {

@@ -91,7 +91,13 @@ export async function reverseTomTom(coords: [number, number]): Promise<string> {
   if (!isKeyOk()) { reverseCache.set(key, plus); return plus }
   try {
     await throttle('reverse')
-    const res = await fetch(`https://api.tomtom.com/search/2/reverseGeocode/${lat},${lng}.json?key=${KEY}&entityType=Address`)
+    // FIXED: Was `${lat},${lng}.json?key=...&entityType=Address`
+    // 1. lat had 17 decimals like -23.868225499999998 -> TomTom 400
+    // 2. entityType=Address is not a valid TomTom entityType -> TomTom 400
+    // Now: 6 decimals + no invalid entityType + language.
+    const lat6 = lat.toFixed(6)
+    const lng6 = lng.toFixed(6)
+    const res = await fetch(`https://api.tomtom.com/search/2/reverseGeocode/${lat6},${lng6}.json?key=${KEY}&language=en-GB&radius=100`)
     if (res.ok) {
       const a = (await res.json()).addresses?.[0]?.address
       if (a) {
@@ -107,6 +113,8 @@ export async function reverseTomTom(coords: [number, number]): Promise<string> {
           return out
         }
       }
+    } else {
+      console.warn('[TomTom] reverseGeocode failed', res.status, `${lat6},${lng6}`)
     }
   } catch {}
   reverseCache.set(key, plus)

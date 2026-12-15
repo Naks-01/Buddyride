@@ -4,6 +4,10 @@ import 'maplibre-gl/dist/maplibre-gl.css'
 import { parseRouteCoordinates } from '../lib/routePolyline'
 import { getTomTomRoute } from '../lib/tomtom'
 
+// FIXED: Don't fetch maplibre worker .mjs file - SPA hosts + immutable cache return index.html for it (MIME error).
+// Run worker on main thread instead. Must be before any new maplibregl.Map().
+;(maplibregl as any).workerClass = null
+
 const TOMTOM_KEY = import.meta.env.VITE_TOMTOM_API_KEY as string
 const BLUE = '#0066FF'
 const BLUE_DARK = '#0052CC'
@@ -222,11 +226,18 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
         routeMarkersRef.current[1].setLngLat(coords[coords.length - 1])
       }
       if (fitRouteRef.current && !routeDashedRef.current && (isNew || forceFit)) {
-        const bounds = new maplibregl.LngLatBounds()
-        coords.forEach(coordinate => bounds.extend(coordinate))
-        programmaticMoveRef.current = true
-        map.fitBounds(bounds, { padding: { top: 80, bottom: 280, left: 40, right: 40 } })
-        setTimeout(() => { programmaticMoveRef.current = false }, 600)
+        // FIXED: Don't fitBounds when canvas is 0-size or padding > canvas - causes "cannot fit" warning
+        const canvas = map.getCanvas()
+        if (canvas.clientWidth > 100 && canvas.clientHeight > 100) {
+          try {
+            map.resize()
+            const bounds = new maplibregl.LngLatBounds()
+            coords.forEach(coordinate => bounds.extend(coordinate))
+            programmaticMoveRef.current = true
+            map.fitBounds(bounds, { padding: { top: 80, bottom: 280, left: 40, right: 40 } })
+            setTimeout(() => { programmaticMoveRef.current = false }, 600)
+          } catch {}
+        }
       }
       pendingDrawRef.current = false
       return true
