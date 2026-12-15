@@ -4,10 +4,6 @@ import 'maplibre-gl/dist/maplibre-gl.css'
 import { parseRouteCoordinates } from '../lib/routePolyline'
 import { getTomTomRoute } from '../lib/tomtom'
 
-// FIXED: Don't fetch maplibre worker .mjs file - SPA hosts + immutable cache return index.html for it (MIME error).
-// Run worker on main thread instead. Must be before any new maplibregl.Map().
-;(maplibregl as any).workerClass = null
-
 const TOMTOM_KEY = import.meta.env.VITE_TOMTOM_API_KEY as string
 const BLUE = '#0066FF'
 const BLUE_DARK = '#0052CC'
