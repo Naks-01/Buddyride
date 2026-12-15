@@ -89,6 +89,8 @@ async function getCachedRoute(from: [number, number], to: [number, number]) {
   const hit = driverRouteCache.get(key)
   if (hit && Date.now() - hit.at < 10 * 60 * 1000) return hit.data
   const data = await getRoute(from, to)
+  // FIXED: Don't cache 2-point fallback - it poisons all future calls for 10 mins
+  if ((data as any)?.fallback) return data
   driverRouteCache.set(key, { at: Date.now(), data })
   if (driverRouteCache.size > 100) driverRouteCache.delete(driverRouteCache.keys().next().value as string)
   return data
@@ -494,10 +496,13 @@ export function DriverHome({ profile }: { profile: Profile }) {
     const savedRaw: any = (ride as any).route_polyline || (ride as any).routeGeometry || (ride as any).route_geometry
     if (navigatingToDropoff && savedRaw) {
       const savedCoords = normCoordsList(parseRouteCoordinates(savedRaw))
-      if (savedCoords.length >= 2) {
+      // FIXED: Was >=2, so 2-point fallback was treated as real route and TomTom never called.
+      // Now: only trust saved if real road route (>=10 points), else fall through to TomTom below.
+      if (savedCoords.length >= 10) {
         const saved = toDriverRouteFeature({ geometry: { type: 'LineString', coordinates: savedCoords }, distanceKm: Number((ride as any).distance_km) || undefined, durationMin: Number((ride as any).duration_min) || undefined, steps: [] })
         if (saved) { setRoute(saved); return }
       }
+      console.log(`[DriverHome] saved route only ${savedCoords.length} points, ignoring, fetching live TomTom route`)
     }
 
     let active = true

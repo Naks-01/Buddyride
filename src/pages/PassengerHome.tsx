@@ -96,15 +96,17 @@ export function PassengerHome({ profile }: { profile: Profile }) {
   const receiptRide = ride.receiptRide
 
   // ===== FIXED: DISPLAY ROUTE = live ride route OR estimate route OR straight fallback =====
-  // Before: map only got ride.passengerMapRoute, so Estimate never showed a line
+  // FIXED: Was returning 2-point fallback as if it was real. Now: ignore <10 point routes,
+  // fall through to straight pickup->dropoff, so PassengerTomTomMap can re-fetch live TomTom route.
   const displayRoute = useMemo(() => {
-    // 1. Live ride route first
+    // 1. Live ride route first - ONLY if real road route (>=10 points)
     const live = toRouteFeature((ride as any).passengerMapRoute)
-    if (live) return live
-    // 2. Estimate route (when user taps Estimate, before requesting)
+    if (live && live.geometry?.coordinates?.length >= 10) return live
+    // 2. Estimate route (when user taps Estimate, before requesting) - ONLY if real road route (>=10 points)
     const est = toRouteFeature((estimate as any).route)
-    if (est) return est
+    if (est && est.geometry?.coordinates?.length >= 10) return est
     // 3. Straight fallback: pickup -> dropoff, so map is never empty when both coords exist
+    // PassengerTomTomMap will see 2 points and re-fetch live TomTom route once.
     const p = search.pickupCoords ? toLngLat(search.pickupCoords) : null
     const d = search.dropoffCoords ? toLngLat(search.dropoffCoords) : null
     if (p && d && (p[0] !== d[0] || p[1] !== d[1])) return straightFeature(p, d)

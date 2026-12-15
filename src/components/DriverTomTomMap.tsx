@@ -232,6 +232,8 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
   const hasFittedRef = useRef(false)
   // FIXED: Live re-fetched route - used when saved polyline is 2-point fallback
   const liveRouteRef = useRef<[number, number][] | null>(null)
+  // FIXED: Fetch live route ONCE per route key - stops spam loop that overwrote 83pts with 2pts
+  const fetchedLiveKeyRef = useRef<string | null>(null)
 
   routeRef.current = route
   // FIXED: Use live route for snapping if we have it, else saved route
@@ -257,17 +259,20 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
     else pendingDrawRef.current = false
   }
 
-  // FIXED: LIVE RE-FETCH - If saved route is <10 points (old 2-point fallback), fetch real road route live
-  // This fixes OLD rides + estimate + driver + passenger - driver gets road route even if DB has 2 points
+  // FIXED: LIVE RE-FETCH - ONCE ONLY. If saved route is <10 points, fetch real road route live once.
+  // Old version re-fetched on every render, spammed TomTom, got throttled to 2pts, overwrote good 83pt route.
   useEffect(() => {
     const coords = extractCoords(route)
     if (coords.length >= 10) { liveRouteRef.current = null; return }
     if (coords.length < 2) return
+    const key = getRouteKey(route)
+    if (fetchedLiveKeyRef.current === key) return // already fetched this route, don't spam TomTom
+    fetchedLiveKeyRef.current = key
     const from = coords[0]
     const to = coords[coords.length - 1]
     if (!from || !to) return
     let cancelled = false
-    console.log(`[DriverMap] saved route only ${coords.length} points, re-fetching live TomTom route`)
+    console.log(`[DriverMap] saved route only ${coords.length} points, re-fetching live TomTom route (once)`)
     getTomTomRoute(from, to).then((r: any) => {
       if (cancelled) return
       const fresh = r?.geometry?.coordinates || []
@@ -278,7 +283,8 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
         lastRouteKey.current = ''
         tryDraw(false)
       } else {
-        console.warn(`[DriverMap] live route also fallback (${fresh.length} pts) - check TomTom key / localStorage`)
+        // FIXED: Do NOT retry, do NOT overwrite. Keep saved route, stop looping.
+        console.warn(`[DriverMap] live route fallback (2 pts) - will NOT retry, keeping saved route`)
       }
     }).catch((e) => console.warn('[DriverMap] live route failed', e))
     return () => { cancelled = true }

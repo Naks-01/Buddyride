@@ -57,6 +57,8 @@ async function getCachedNavRoute(from: [number, number], to: [number, number]) {
   const hit = navRouteCache.get(key)
   if (hit && Date.now() - hit.at < 10 * 60 * 1000) return hit.data
   const data = await getRoute(from, to)
+  // FIXED: Don't cache 2-point fallback - it would poison all future calls for 10 mins
+  if ((data as any)?.fallback) return data
   navRouteCache.set(key, { at: Date.now(), data })
   if (navRouteCache.size > 100) navRouteCache.delete(navRouteCache.keys().next().value as string)
   return data
@@ -162,9 +164,9 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
       try {
         if (!isOnPickupLeg && (ride as any).route_polyline) {
           const saved = parseRouteCoordinates((ride as any).route_polyline)
-          if (saved.length >= 2) {
-            // FIXED: Was straight-line distance + duration 0 = ETA 0:00.
-            // Now sum polyline segments for true road distance, use ride duration.
+          // FIXED: Was >=2, so 2-point fallback was treated as real route and TomTom was never called.
+          // Now: only trust saved if it's a real road route (>=10 points). Otherwise fall through to TomTom.
+          if (saved.length >= 10) {
             const trueDistM = routeLengthMeters(saved as [number, number][])
             const durMin = Number((ride as any).duration_min) || Number((ride as any).duration_seconds ? Number((ride as any).duration_seconds) / 60 : 0) || (trueDistM / 1000 / 30 * 60)
             const savedRoute: any = { geometry: { type: 'LineString', coordinates: saved }, distance: trueDistM, distanceKm: trueDistM / 1000, duration: durMin * 60, durationMin: durMin, legs: [], steps: (routeDataRef.current as any)?.steps || [], route: null, isFallback: false }
@@ -172,6 +174,8 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
             setRouteData(savedRoute); setRouteUpdatedAt(Date.now()); setRouteError('')
             return
           }
+          // FIXED: Saved is <10 points (2-point fallback) - do NOT return, fall through to TomTom below
+          console.log(`[Nav] saved route only ${saved.length} points, ignoring, fetching live TomTom route`)
         }
         const nextRoute = await getCachedNavRoute(origin, [targetLng, targetLat])
         if (!active) return
@@ -253,7 +257,6 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
       if (status === 'arrived') {
         if (!location || !target) throw new Error('Waiting for your GPS location before confirming arrival.')
         const distance = distanceMeters(location, target)
-        // FIXED: 50m -> 200m, matches useTripFlow. Rural GPS drift no longer blocks arrival.
         if (distance > ARRIVAL_RADIUS_M) throw new Error(`Move within ${ARRIVAL_RADIUS_M} metres of the pickup. You are about ${Math.round(distance)} metres away.`)
       }
       const payload: any = { status }
