@@ -1,4 +1,4 @@
-// src/lib/tomtom.ts - FINAL - ANTI-SPIKE - GPS 9 Marmer Street - FIXED 30s route cache
+// src/lib/tomtom.ts - FULL FIXED - No fake daily limit, SA-aware
 import { OpenLocationCode } from 'open-location-code'
 const KEY = import.meta.env.VITE_TOMTOM_API_KEY as string
 const olc = new OpenLocationCode()
@@ -19,27 +19,11 @@ const searchCache = new Map<string, any[]>()
 const routeCache = new Map<string, { at: number, data: any }>()
 const nearestCache = new Map<string, string | null>()
 
-const DAILY_LIMITS = { search: 800, reverse: 300, route: 300 }
+// FIXED: Removed fake DAILY_LIMITS (300/day) - that was blocking all routes after 300 calls
+// and forcing fallback 2-point straight lines. TomTom free tier is per-month, not 300/day.
+// canCall is now a no-op so existing calls don't break.
+function canCall(_kind: 'search' | 'reverse' | 'route'): boolean { return true }
 
-function loadCounts() {
-  try {
-    const raw = localStorage.getItem('tomtom_counts')
-    if (!raw) return { search: 0, reverse: 0, route: 0, day: new Date().toDateString() }
-    const p = JSON.parse(raw)
-    if (p.day !== new Date().toDateString()) return { search: 0, reverse: 0, route: 0, day: new Date().toDateString() }
-    return p
-  } catch { return { search: 0, reverse: 0, route: 0, day: new Date().toDateString() } }
-}
-const counts = loadCounts()
-function saveCounts() { try { localStorage.setItem('tomtom_counts', JSON.stringify(counts)) } catch {} }
-function canCall(kind: 'search' | 'reverse' | 'route'): boolean {
-  const today = new Date().toDateString()
-  if (counts.day !== today) { counts.day = today; counts.search = 0; counts.reverse = 0; counts.route = 0 }
-  if (counts[kind] >= DAILY_LIMITS[kind]) return false
-  counts[kind]++
-  saveCounts()
-  return true
-}
 let lastSearchAt = 0
 let lastReverseAt = 0
 let lastRouteAt = 0
@@ -55,13 +39,11 @@ async function throttle(kind: 'search' | 'reverse' | 'route') {
 const inflight = new Map<string, Promise<any>>()
 function toNum(v: any): number { return Number(v) }
 
-// ===== FIXED: SA-AWARE NORMALIZE =====
-// Input everywhere in this app is [lng, lat] = [+, -] for SA
-// If we get [lat, lng] = [-, +], swap it back. This fixes the "line in ocean" bug.
+// SA-AWARE NORMALIZE - Input everywhere is [lng, lat] = [+, -] for SA
 function normalizeLngLat(pair: [number, number]): [number, number] {
   const a = toNum(pair[0]), b = toNum(pair[1])
-  if (a > 0 && a <= 40 && b < 0 && b >= -40) return [a, b] // already [lng, lat]
-  if (a < 0 && a >= -40 && b > 0 && b <= 40) return [b, a] // swapped [lat, lng] -> fix
+  if (a > 0 && a <= 40 && b < 0 && b >= -40) return [a, b]
+  if (a < 0 && a >= -40 && b > 0 && b <= 40) return [b, a]
   return [a, b]
 }
 function isValidSA(lng: number, lat: number) {
@@ -75,7 +57,6 @@ async function getNearestNumber(coords: [number, number], street: string): Promi
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null
     const ck = `${street.toLowerCase()}|${lng.toFixed(4)},${lat.toFixed(4)}`
     if (nearestCache.has(ck)) return nearestCache.get(ck)!
-    if (!canCall('search')) return null
     await throttle('search')
     const r = await fetch(`https://api.tomtom.com/search/2/fuzzySearch/${encodeURIComponent(street)}.json?key=${KEY}&countrySet=ZA&lat=${lat}&lon=${lng}&radius=300&limit=15&idxSet=Addr`)
     if (!r.ok) { nearestCache.set(ck, null); return null }
@@ -108,7 +89,6 @@ export async function reverseTomTom(coords: [number, number]): Promise<string> {
   const key = `${lng.toFixed(5)},${lat.toFixed(5)}`
   if (reverseCache.has(key)) return reverseCache.get(key)!
   if (!isKeyOk()) { reverseCache.set(key, plus); return plus }
-  if (!canCall('reverse')) { reverseCache.set(key, plus); return plus }
   try {
     await throttle('reverse')
     const res = await fetch(`https://api.tomtom.com/search/2/reverseGeocode/${lat},${lng}.json?key=${KEY}&entityType=Address`)
@@ -146,7 +126,6 @@ export async function geocodeTomTom(q: string, bias?: [number, number]) {
     searchCache.set(ck, o); return o
   }
   if (!isKeyOk()) return []
-  if (!canCall('search')) return []
   if (inflight.has(ck)) return inflight.get(ck)!
   try { lastSearchController?.abort() } catch {}
   const controller = new AbortController()
@@ -208,7 +187,6 @@ function parseGuidance(route: any, pts: [number, number][]) {
 }
 
 function straightDistM(from: [number, number], to: [number, number]) {
-  // from/to are [lng, lat] — lng diff * 98000, lat diff * 111000
   return Math.hypot((to[0] - from[0]) * 98000, (to[1] - from[1]) * 111000)
 }
 
@@ -230,7 +208,6 @@ function fallbackRoute(from: [number, number], to: [number, number]) {
 }
 
 export async function getTomTomRoute(from: [number, number], to: [number, number]) {
-  // FIXED: normalize BOTH inputs — caller may pass [lat, lng] by mistake
   const f: [number, number] = normalizeLngLat([toNum(from?.[0]), toNum(from?.[1])])
   const t: [number, number] = normalizeLngLat([toNum(to?.[0]), toNum(to?.[1])])
   if (!f || !t || !f.every(Number.isFinite) || !t.every(Number.isFinite) || (f[0] === 0 && f[1] === 0) || (t[0] === 0 && t[1] === 0)) {
@@ -247,7 +224,7 @@ export async function getTomTomRoute(from: [number, number], to: [number, number
   if (hit) routeCache.delete(routeKey)
   if (inflight.has('route_' + routeKey)) return inflight.get('route_' + routeKey)!
   if (!isKeyOk()) return fallbackRoute(f, t)
-  if (!canCall('route')) { console.warn('[TomTom] daily route limit, using fallback straight line'); return fallbackRoute(f, t) }
+  // FIXED: No more canCall('route') check here - old code returned 2-point fallback after 300 calls
   const p = (async () => {
     try {
       await throttle('route')
@@ -268,7 +245,6 @@ export async function getTomTomRoute(from: [number, number], to: [number, number
       }
       if (pts.length < 2) pts = [f, t]
       const steps = parseGuidance(route, pts)
-      // FIXED: was Math.hypot(...) with wrong brackets — now uses helper
       const lenM = route.summary?.lengthInMeters ?? straightDistM(f, t)
       const timeS = route.summary?.travelTimeInSeconds ?? (lenM / 11.11)
       const out = { geometry: { type: 'LineString', coordinates: pts }, distance: lenM, distanceKm: lenM / 1000, duration: timeS, durationMin: timeS / 60, legs: route.legs || [], steps, route, fallback: false }

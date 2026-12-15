@@ -32,8 +32,6 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           if (id.includes('node_modules')) {
-            if (id.includes('leaflet')) return 'leaflet-vendor'
-            if (id.includes('mapbox-gl')) return 'mapbox-vendor'
             if (id.includes('maplibre')) return 'maplibre-vendor'
             if (id.includes('supabase')) return 'supabase-vendor'
             return 'vendor'

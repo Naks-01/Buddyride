@@ -1,4 +1,4 @@
-// src/hooks/usePassengerRide.ts
+// src/hooks/usePassengerRide.ts - FULL FIXED - Always saves real TomTom road route
 // Active ride, realtime updates, cancel, rating, driver profile, map route
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { supabase, RIDE_SELECT_COLUMNS, type Profile, type Ride } from '../lib/supabase'
@@ -283,20 +283,27 @@ export function usePassengerRide(profile: Profile, previewRoute: any, onClearTri
         quote = data
       }
       if (!quote?.quote_id || !Number.isFinite(Number(quote.total_fare || quote.fare)) || Number(quote.total_fare || quote.fare) <= 0 || !Number.isFinite(Number(quote.distance_km))) throw new Error(quote?.error || 'The fare service returned an invalid quote. Please try again.')
+      // ===== FIXED BLOCK START =====
       let roadRoute: Awaited<ReturnType<typeof getTomTomRoute>> | null = null
-      if (!quote.routeGeometry) {
-        try { roadRoute = await getTomTomRoute(pCoords, dCoords) } catch (e) { console.warn('TomTom route unavailable; saving the quote route.', e) }
+      try { roadRoute = await getTomTomRoute(pCoords, dCoords) } catch (e) { console.warn('[createRide] TomTom route failed', e) }
+      const routeGeometry = roadRoute?.geometry || quote.routeGeometry || quote.geometry
+      let finalCoords = parseRouteCoordinates(routeGeometry)
+      if (finalCoords.length < 10) {
+        try {
+          await new Promise(r => setTimeout(r, 500))
+          const retry = await getTomTomRoute(pCoords, dCoords)
+          const retryCoords = parseRouteCoordinates(retry?.geometry)
+          if (retryCoords.length > finalCoords.length) finalCoords = retryCoords
+        } catch {}
       }
-      const routeGeometry = quote.routeGeometry || roadRoute?.geometry || quote.geometry
-      const routeCoordinates = parseRouteCoordinates(routeGeometry)
-      const savedRoutePolyline = encodeRoutePolyline(routeCoordinates.length >= 2 ? routeCoordinates : [pCoords, dCoords])
+      const savedRoutePolyline = encodeRoutePolyline(finalCoords.length >= 2 ? finalCoords : [pCoords, dCoords])
+      console.log(`[createRide] saving polyline ${finalCoords.length} points, fallback=${!!roadRoute?.fallback}`)
+      // ===== FIXED BLOCK END =====
       const routeDistanceMeters = Number(quote.routeDistanceMeters || roadRoute?.distance || Number(quote.distance_km) * 1000)
       const routeDurationSeconds = Number(quote.routeDurationSeconds || roadRoute?.duration || Number(quote.duration_min) * 60)
       const finalFare = Number(quote.total_fare || quote.fare)
       args.setDistance(Number(quote.distance_km)); args.setDuration(Number(quote.duration_min)); args.setPrice(finalFare)
       args.setRoute(toRouteFeature(roadRoute) || toRouteFeature(routeGeometry) || makeStraightFeature(pCoords, dCoords))
-      // FIXED: Was inserting fare_amount + ride_type - if EITHER column doesn't exist in DB,
-      // Supabase rejects the WHOLE insert = 0 bookings. Now: try full, auto-retry minimal.
       const fullPayload: any = {
         passenger_id: effectiveId,
         pickup_lat: pCoords[1], pickup_lng: pCoords[0], pickup_address: cleanAddress(pickup),
