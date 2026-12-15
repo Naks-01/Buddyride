@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import * as maplibregl from 'maplibre-gl'
-import 'maplibre-gl/dist/maplibre-gl.css'
+import mapboxgl from 'mapbox-gl'
+import 'mapbox-gl/dist/mapbox-gl.css'
 import { parseRouteCoordinates } from '../lib/routePolyline'
 import { getTomTomRoute } from '../lib/tomtom'
 
@@ -119,41 +119,7 @@ function snapToRoute(pos: [number, number], coords: [number, number][]): { snapp
   return { snapped: best, heading }
 }
 
-function getMapStyle(theme: string | undefined) {
-  const isDark = theme === 'dark'
-  const tomtomKey = import.meta.env.VITE_TOMTOM_API_KEY as string | undefined
-  if (tomtomKey) {
-    const tomtomStyle = isDark ? 'night' : 'main'
-    return {
-      version: 8,
-      sources: {
-        tomtom: {
-          type: 'raster',
-          tiles: [`https://api.tomtom.com/map/1/tile/basic/${tomtomStyle}/{z}/{x}/{y}.png?key=${tomtomKey}`],
-          tileSize: 256,
-          attribution: '© TomTom © OpenStreetMap',
-          maxzoom: 17,
-        },
-      },
-      layers: [{ id: 'tomtom', type: 'raster', source: 'tomtom', paint: { 'raster-fade-duration': 0 } }],
-    } as any
-  }
-  return {
-    version: 8,
-    sources: {
-      osm: {
-        type: 'raster',
-        tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
-        tileSize: 256,
-        attribution: '© OpenStreetMap',
-        maxzoom: 17,
-      },
-    },
-    layers: [{ id: 'osm', type: 'raster', source: 'osm', paint: { 'raster-fade-duration': 0 } }],
-  } as any
-}
-
-function ensureRouteLayers(map: maplibregl.Map, geo: any, isDark: boolean, routeColor: string, routeDashed: boolean) {
+function ensureRouteLayers(map: mapboxgl.Map, geo: any, isDark: boolean, routeColor: string, routeDashed: boolean) {
   const routeId = 'route'
   const outlineId = 'route-outline'
   const effectiveColor = routeColor || BLUE
@@ -173,7 +139,7 @@ function ensureRouteLayers(map: maplibregl.Map, geo: any, isDark: boolean, route
   }
 }
 
-function drawRoute(map: maplibregl.Map, route: any, isDark: boolean, routeColor: string, routeDashed: boolean, shouldFit: boolean): boolean {
+function drawRoute(map: mapboxgl.Map, route: any, isDark: boolean, routeColor: string, routeDashed: boolean, shouldFit: boolean): boolean {
   const routeId = 'route'
   const outlineId = 'route-outline'
   const remove = () => {
@@ -203,8 +169,8 @@ function drawRoute(map: maplibregl.Map, route: any, isDark: boolean, routeColor:
       if (canvas.clientWidth > 100 && canvas.clientHeight > 100) {
         try {
           map.resize()
-          const bounds = new maplibregl.LngLatBounds()
-          coords.forEach(c => bounds.extend(c))
+          const bounds = new mapboxgl.LngLatBounds()
+          coords.forEach(c => bounds.extend(c as any))
           map.fitBounds(bounds, { padding: { top: 72, bottom: 240, left: 36, right: 36 }, duration: 0, maxZoom: 16.5 })
         } catch {}
       }
@@ -216,12 +182,12 @@ function drawRoute(map: maplibregl.Map, route: any, isDark: boolean, routeColor:
   }
 }
 
-export function DriverTomTomMap({ center, driverLocation, accuracy, route, bearing = 0, followDriver = true, onMapMove, theme = 'light', routeColor = BLUE, routeDashed = false, bottomOffset = 0 }: Props) {
+export function DriverMapboxMap({ center, driverLocation, accuracy, route, bearing = 0, followDriver = true, onMapMove, theme = 'light', routeColor = BLUE, routeDashed = false, bottomOffset = 0 }: Props) {
   const [mapFailed, setMapFailed] = useState(false)
   const [mapFallbackReason, setMapFallbackReason] = useState('')
-  const mapRef = useRef<maplibregl.Map | null>(null)
+  const mapRef = useRef<mapboxgl.Map | null>(null)
   const containerRef = useRef<HTMLDivElement>(null)
-  const markerRef = useRef<maplibregl.Marker | null>(null)
+  const markerRef = useRef<mapboxgl.Marker | null>(null)
   const markerElRef = useRef<HTMLDivElement | null>(null)
   const followRef = useRef(followDriver)
   const onMapMoveRef = useRef(onMapMove)
@@ -251,7 +217,7 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
   useEffect(() => { bottomOffsetRef.current = bottomOffset }, [bottomOffset])
 
   function getPadding() {
-    return { top: 56, bottom: bottomOffsetRef.current, left: 0, right: 0 }
+    return { top: 56, bottom: bottomOffsetRef.current, left: 0, right: 0 } as any
   }
 
   function tryDraw(shouldFit: boolean) {
@@ -301,19 +267,23 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return
     try {
+      const token = import.meta.env.VITE_MAPBOX_ACCESS_TOKEN as string | undefined
+      if (!token) throw new Error('Mapbox token missing - set VITE_MAPBOX_ACCESS_TOKEN in Vercel + .env')
+      mapboxgl.accessToken = token
+
       const start: [number, number] = isValidLocation(driverLocation) ? [Number(driverLocation[0]), Number(driverLocation[1])]
         : isValidLocation(center) ? [Number(center![0]), Number(center![1])]
         : [29.4689, -23.9045] as any
       const initial: [number, number] = [start[0], start[1]]
       setMapFailed(false)
       setMapFallbackReason('')
-      const map = new maplibregl.Map({
+      const map = new mapboxgl.Map({
         container: containerRef.current,
-        style: getMapStyle(theme),
+        style: theme === 'dark' ? 'mapbox://styles/mapbox/navigation-night-v1' : 'mapbox://styles/mapbox/navigation-day-v1',
         center: initial,
         zoom: 16.5,
         attributionControl: false,
-        maxBounds: MAX_BOUNDS,
+        maxBounds: MAX_BOUNDS as any,
         maxZoom: 17,
         minZoom: 10,
         fadeDuration: 0,
@@ -323,7 +293,7 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
       map.setPadding(getPadding())
       map.on('movestart', (e: any) => { if (e.originalEvent) onMapMoveRef.current?.() })
       const onLoad = () => {
-        console.log('[DriverMap] map loaded, drawing pending route')
+        console.log('[DriverMap] mapbox loaded, drawing pending route')
         tryDraw(false)
       }
       map.on('load', onLoad)
@@ -339,7 +309,7 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
       return () => { if (animRef.current) cancelAnimationFrame(animRef.current); try { map.remove() } catch {}; mapRef.current = null }
     } catch (e) {
       console.warn('Map initialization failed', e)
-      setMapFallbackReason('The map could not start on this device.')
+      setMapFallbackReason(e instanceof Error ? e.message : 'The map could not start on this device.')
       setMapFailed(true)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -354,7 +324,7 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
       const centerNow = map.getCenter()
       const zoomNow = map.getZoom()
       const bearingNow = map.getBearing()
-      map.setStyle(getMapStyle(theme))
+      map.setStyle(theme === 'dark' ? 'mapbox://styles/mapbox/navigation-night-v1' : 'mapbox://styles/mapbox/navigation-day-v1')
       map.once('style.load', () => {
         map.setPadding(getPadding())
         map.jumpTo({ center: [centerNow.lng, centerNow.lat], zoom: zoomNow, bearing: bearingNow, padding: getPadding() })
@@ -405,8 +375,8 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
       el.appendChild(arrow)
       markerElRef.current = el
       currentPos.current = lngLat; currentBearing.current = useBearing
-      markerRef.current = new maplibregl.Marker({ element: el, anchor: 'center' }).setLngLat(lngLat).addTo(map)
-      map.jumpTo({ center: lngLat, padding: getPadding() })
+      markerRef.current = new mapboxgl.Marker({ element: el, anchor: 'center' }).setLngLat(lngLat as any).addTo(map)
+      map.jumpTo({ center: lngLat as any, padding: getPadding() })
       return
     }
     const start = currentPos.current || lngLat
@@ -420,9 +390,9 @@ export function DriverTomTomMap({ center, driverLocation, accuracy, route, beari
       const lat = start[1] + (lngLat[1] - start[1]) * eased
       const b = lerpAngle(startB, useBearing, eased)
       currentPos.current = [lng, lat]; currentBearing.current = b
-      markerRef.current?.setLngLat([lng, lat])
+      markerRef.current?.setLngLat([lng, lat] as any)
       if (markerElRef.current) markerElRef.current.style.transform = `rotate(${b}deg)`
-      if (followRef.current) { try { map.jumpTo({ center: [lng, lat], padding: getPadding() }) } catch {} }
+      if (followRef.current) { try { map.jumpTo({ center: [lng, lat] as any, padding: getPadding() }) } catch {} }
       if (t < 1) animRef.current = requestAnimationFrame(animate)
     }
     animRef.current = requestAnimationFrame(animate)

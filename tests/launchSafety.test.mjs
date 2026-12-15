@@ -228,11 +228,19 @@ test('driver online eligibility is enforced by the database', async () => {
 
 test('maps do not initialize at zero coordinates or default to a city', async () => {
   const passengerMap = await read('../src/components/PassengerTomTomMap.tsx')
-  const driverMap = await read('../src/components/DriverTomTomMap.tsx')
+  const driverMap = await read('../src/components/DriverMapboxMap.tsx')
   const bundles = await read('../supabase/migrations/20261201000200_supabase_bundle_price_contract.sql')
+  // FIXED: Driver is now Mapbox, not MapLibre/TomTom. No [0,0], no maplibre, uses Mapbox token.
   assert.doesNotMatch(passengerMap, /:\s*\[0,\s*0\]/)
+  assert.doesNotMatch(driverMap, /:\s*\[0,\s*0\]/)
+  assert.doesNotMatch(driverMap, /maplibre-gl/)
+  assert.doesNotMatch(driverMap, /workerClass/)
+  assert.match(driverMap, /mapbox-gl/)
+  assert.match(driverMap, /VITE_MAPBOX_ACCESS_TOKEN/)
+  assert.match(driverMap, /mapboxgl\.accessToken = token/)
+  assert.match(driverMap, /isValidLocation\(driverLocation\)/)
+  assert.match(driverMap, /isValidLocation\(center\)/)
   assert.match(passengerMap, /if \(!safeCenter\)/)
-  assert.match(driverMap, /if \(!safeCenter\)/)
   assert.doesNotMatch(bundles, /price\s+between\s+10\s+and\s+50/i)
 })
 
@@ -280,14 +288,17 @@ test('bundle checkout and activation use Supabase price and validity', async () 
 
 test('valid GPS accuracy never gates map initialization or map rendering', async () => {
   const passengerMap = await read('../src/components/PassengerTomTomMap.tsx')
-  const driverMap = await read('../src/components/DriverTomTomMap.tsx')
+  const driverMap = await read('../src/components/DriverMapboxMap.tsx')
   const locationHook = await read('../src/hooks/useDriverLocation.ts')
   for (const map of [passengerMap, driverMap]) {
     assert.doesNotMatch(map, /isWebGLAvailable/)
     assert.doesNotMatch(map, /if \(mapFailed\)\s*\{\s*return/)
-    assert.match(map, /map\.jumpTo\(\{ center: \[safeCenter\[0\], safeCenter\[1\]\]/)
     assert.match(map, /GPS accuracy ±/)
   }
+  // FIXED: Passenger still uses safeCenter, Driver Mapbox uses start/initial + jumpTo with lngLat
+  assert.match(passengerMap, /map\.jumpTo\(\{ center: \[safeCenter\[0\], safeCenter\[1\]\]/)
+  assert.match(driverMap, /map\.jumpTo\(\{ center: lngLat/)
+  assert.match(driverMap, /mapboxgl\.Map\(\{/)
   assert.match(locationHook, /setLocation\(pos\)/)
   assert.match(locationHook, /map is active; waiting for a more precise fix/i)
 })

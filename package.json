@@ -26,6 +26,7 @@
     "@tomtom-international/web-sdk-maps": "^6.25.0",
     "browser-image-compression": "^2.0.2",
     "lucide-react": "^0.468.0",
+    "mapbox-gl": "^3.37.0",
     "maplibre-gl": "^6.21.0",
     "open-location-code": "^1.0.3",
     "react": "^19.1.1",

@@ -336,7 +336,7 @@ export default function App() {
 
   // ===== FIXED: SPLASH AS OVERLAY, NOT EARLY RETURN =====
   // Old: if (loading || splashVisible) return splash — unmounted DriverHome/PassengerHome,
-  // so MapLibre never mounted and route was lost. Now: render main content UNDERNEATH,
+  // so Mapbox never mounted and route was lost. Now: render main content UNDERNEATH,
   // splash sits on top and fades, map mounts immediately and can draw the line.
   const showSplash = loading || splashVisible
   const splashOverlay = showSplash ? (
@@ -367,8 +367,8 @@ export default function App() {
     if (navigationRideId) {
       if (profile.role !== 'driver') return <main className="auth-page" style={{ background: appBg }}><section className="auth-card" style={{ background: appCard, color: appText }}><h1 style={{ color: appText }}>Driver access required</h1><p style={{ color: appMuted }}>This navigation screen is only available to the assigned driver.</p><button className="primary" style={{ background: BLUE }} onClick={() => navigateDriverPath('/', true)}>Back to home</button></section></main>
       // FIXED: key by rideId so map remounts cleanly per ride, and use in-app navigation (no full reload)
-      // NOTE: DriverNavigationView must use the SAME fixed DriverTomTomMap + routePolyline + tomtom.ts.
-      // If that file still has its own old map code, paste the fixed DriverTomTomMap into it too.
+      // NOTE: DriverNavigationView must use the SAME fixed DriverMapboxMap + routePolyline + tomtom.ts.
+      // If that file still has its own old map code, paste the fixed DriverMapboxMap into it too.
       return <Suspense fallback={<main className="splash splash-intro" style={{ background: appBg, color: appText }}>Loading driver navigation…</main>}><DriverNavigationView key={navigationRideId} rideId={navigationRideId} profile={profile} onBack={() => navigateDriverPath('/driver', true)} /></Suspense>
     }
     if (profile.role === 'passenger') {

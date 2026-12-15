@@ -4,7 +4,7 @@ import { createRealtimeChannel } from '../lib/realtime'
 import { supabase, RIDE_SELECT_COLUMNS, type Profile, type Ride } from '../lib/supabase'
 import { DriverCancelReasonSheet, type DriverCancellationReason } from '../components/DriverCancelReasonSheet'
 import { parseRouteCoordinates } from '../lib/routePolyline'
-import { DriverTomTomMap } from '../components/DriverTomTomMap'
+import { DriverMapboxMap } from '../components/DriverMapboxMap'
 
 const PASSENGER_WAIT_SECONDS = 5 * 60
 type RouteData = Awaited<ReturnType<typeof getRoute>>
@@ -310,7 +310,7 @@ export function DriverNavigationView({ rideId, profile, onBack }: { rideId: stri
   return (
     <main style={{ position: 'fixed', inset: 0, overflow: 'hidden', background: '#dbe4e8', color: '#111827', fontFamily: 'system-ui, sans-serif' }}>
       <div style={{ position: 'absolute', inset: 0 }}>
-        <DriverTomTomMap
+        <DriverMapboxMap
           center={location}
           driverLocation={location || undefined}
           route={routeData}

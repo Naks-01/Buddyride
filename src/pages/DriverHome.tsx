@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react'
 import { BottomSheet } from '../components/BottomSheet'
-import { DriverTomTomMap } from '../components/DriverTomTomMap'
+import { DriverMapboxMap } from '../components/DriverMapboxMap'
 import { DriverMenu } from '../components/DriverMenu'
 import { RideChat } from '../components/RideChat'
 import { getTomTomRoute as getRoute } from '../lib/tomtom'
@@ -30,7 +30,7 @@ const CATEGORIES = [
 const MIN_KM = 2
 const MAX_KM = 50
 
-// ===== FIXED: NORMALIZE ALL COORDS TO [lng, lat] FOR MAPLIBRE / TOMTOM =====
+// ===== FIXED: NORMALIZE ALL COORDS TO [lng, lat] FOR MAPBOX / TOMTOM =====
 // South Africa: lng ~ 16-33 (positive), lat ~ -35 to -22 (negative)
 // If we get [lat, lng] like [-25.7, 28.2], first is negative -> swap to [28.2, -25.7]
 function toLngLat(c: any): [number, number] | null {
@@ -645,7 +645,7 @@ export function DriverHome({ profile }: { profile: Profile }) {
     <div style={{ height: '100dvh', position: 'relative', overflow: 'hidden', background: THEME_BG }}>
       <input ref={fileRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={handlePhoto} />
       <div style={{ position: 'absolute', top: 56, left: 0, right: 0, bottom: 0 }}>
-        <DriverTomTomMap center={location} driverLocation={location || undefined} accuracy={gpsAccuracy} route={route} followDriver={Boolean(ride)} routeColor={BLUE} routeDashed={normalizeRideStatus(ride?.status) === 'accepted' || normalizeRideStatus(ride?.status) === 'driver_assigned'} theme={theme} />
+        <DriverMapboxMap center={location} driverLocation={location || undefined} accuracy={gpsAccuracy} route={route} followDriver={Boolean(ride)} routeColor={BLUE} routeDashed={normalizeRideStatus(ride?.status) === 'accepted' || normalizeRideStatus(ride?.status) === 'driver_assigned'} theme={theme} />
         {ride && <div role="status" style={{ position: 'absolute', top: 12, left: 12, right: 68, zIndex: 4, padding: '12px 14px', borderRadius: 16, background: BLUE, color: 'white', boxShadow: '0 4px 16px #0004', display: 'flex', gap: 12, alignItems: 'center' }}>
           <div style={{ width: 42, height: 42, flex: 'none', borderRadius: 12, background: 'rgba(255,255,255,0.2)', display: 'grid', placeItems: 'center', fontSize: 26 }}>{turnArrow}</div>
           <div style={{ minWidth: 0 }}>
