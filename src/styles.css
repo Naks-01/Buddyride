@@ -711,3 +711,40 @@ form { display: grid; gap: 15px; }
 .maplibregl-map {
   overflow: hidden !important;
 }
+
+/* ===== FIXED: Map containers used by PassengerHome / DriverHome / Navigation ===== */
+/* FIXED: .ride-app had touch-action pan-y + overflow-y auto which swallowed map drags and clipped canvas. */
+/* Map wrappers are position:absolute with their own bounds - they must be overflow:hidden + touch-action:none, */
+/* while the page/sheet outside keeps scrolling. */
+.ride-app > div[style*="absolute"] { overflow: visible; }
+.ride-app .maplibregl-map,
+.ride-app .maplibre-map,
+.ride-app .leaflet-container {
+  position: absolute !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  min-height: 320px !important;
+  touch-action: none !important;
+  overflow: hidden !important;
+  z-index: 0 !important;
+}
+/* FIXED: Generic button min-width/min-height was stretching MapLibre controls + markers */
+.maplibregl-ctrl button,
+.maplibregl-ctrl-group button,
+.leaflet-control button,
+.leaflet-bar a {
+  min-width: 0 !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+  background: #fff !important;
+  color: #111 !important;
+  border-radius: 0 !important;
+}
+/* FIXED: Route polyline canvas must paint above tiles, below markers/sheet/buttons */
+.maplibregl-canvas-container { z-index: 0 !important; }
+.maplibregl-canvas-container canvas { display: block !important; visibility: visible !important; opacity: 1 !important; }
+.maplibregl-marker { z-index: 2 !important; pointer-events: none !important; }
+.maplibregl-popup { z-index: 3 !important; }
+/* FIXED: Don't let landing-page rule clip fixed map pages */
+main:not(.splash) { overflow-y: visible; }
