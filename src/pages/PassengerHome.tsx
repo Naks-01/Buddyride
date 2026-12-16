@@ -23,9 +23,6 @@ const CATEGORIES = [
   { id: 'buddy_max', name: 'Buddy Max', icon: '🚐', seats: '7 seats', desc: 'Family van' },
 ]
 
-// ===== FIXED: NORMALIZE TO [lng, lat] =====
-// SA: lng 16-33 positive, lat -35 to -22 negative
-// If we get [lat, lng] = [-25.7, 28.2], swap to [28.2, -25.7]
 function toLngLat(c: any): [number, number] | null {
   if (!c || !Array.isArray(c) || c.length < 2) return null
   const a = Number(c[0]), b = Number(c[1])
@@ -39,7 +36,6 @@ function normCoords(list: any[]): [number, number][] {
 }
 function toRouteFeature(raw: any) {
   if (!raw) return undefined
-  // Already a Feature with coords
   const coords = normCoords(parseRouteCoordinates(raw))
   if (coords.length < 2) return undefined
   return {
@@ -95,25 +91,17 @@ export function PassengerHome({ profile }: { profile: Profile }) {
   const selectedCategoryLabel = CATEGORIES.find(c => c.id === normalizeCategory(selectedCat))?.name || 'Buddy Plus'
   const receiptRide = ride.receiptRide
 
-  // ===== FIXED: DISPLAY ROUTE = live ride route OR estimate route OR straight fallback =====
-  // FIXED: Was returning 2-point fallback as if it was real. Now: ignore <10 point routes,
-  // fall through to straight pickup->dropoff, so PassengerTomTomMap can re-fetch live TomTom route.
   const displayRoute = useMemo(() => {
-    // 1. Live ride route first - ONLY if real road route (>=10 points)
     const live = toRouteFeature((ride as any).passengerMapRoute)
     if (live && live.geometry?.coordinates?.length >= 10) return live
-    // 2. Estimate route (when user taps Estimate, before requesting) - ONLY if real road route (>=10 points)
     const est = toRouteFeature((estimate as any).route)
     if (est && est.geometry?.coordinates?.length >= 10) return est
-    // 3. Straight fallback: pickup -> dropoff, so map is never empty when both coords exist
-    // PassengerTomTomMap will see 2 points and re-fetch live TomTom route once.
     const p = search.pickupCoords ? toLngLat(search.pickupCoords) : null
     const d = search.dropoffCoords ? toLngLat(search.dropoffCoords) : null
     if (p && d && (p[0] !== d[0] || p[1] !== d[1])) return straightFeature(p, d)
     return undefined
   }, [(ride as any).passengerMapRoute, (estimate as any).route, search.pickupCoords, search.dropoffCoords])
 
-  // FIXED: route color logic - keep original, but ensure estimate shows solid blue
   const displayRouteColor = (ride as any).passengerMapRoute ? ride.passengerMapRouteColor : BLUE
   const displayRouteDashed = (ride as any).passengerMapRoute ? ride.passengerMapRouteDashed : false
 
@@ -149,9 +137,11 @@ export function PassengerHome({ profile }: { profile: Profile }) {
     }
   }, [estimate.serviceZonesLoaded, estimate.serviceZones, mapCenter])
 
+  // FIXED: Ignore bad GPS >100m
   useEffect(() => {
     if (!('geolocation' in navigator)) { estimate.setRideError('Location is not available in this browser. Search for a pickup location to continue.'); return }
     navigator.geolocation.getCurrentPosition(async pos => {
+      if (pos.coords.accuracy && pos.coords.accuracy > 100) return
       const p: [number, number] = [pos.coords.longitude, pos.coords.latitude]
       setGpsAccuracy(pos.coords.accuracy ?? null); setLocation(p)
       if (!userPinnedRef.current) setMapCenter(p)
@@ -246,9 +236,9 @@ export function PassengerHome({ profile }: { profile: Profile }) {
   const rideError = estimate.rideError || ride.rideError
 
   const canListenToMapMove = !ride.ride && !ride.completedRide && !ride.completedReceipt && !estimate.route && !ride.passengerMapRoute
+  // FIXED: DO NOT setMapCenter here - this was the flicker loop
   const handleMapMove = (center: any) => {
     setPinned(true)
-    setMapCenter(center)
     search.onMapMove?.(center)
   }
 
@@ -268,11 +258,8 @@ export function PassengerHome({ profile }: { profile: Profile }) {
     {ride.showCancelConfirmation && ride.ride && <div role="dialog" aria-modal="true" style={{ position: 'fixed', inset: 0, zIndex: 120000, display: 'grid', placeItems: 'center', padding: 20, background: 'rgba(10,37,64,0.6)' }}><section style={{ width: '100%', maxWidth: 400, padding: 22, borderRadius: 20, background: bgCard, color: text, border: '1px solid ' + border }}><h2 style={{ margin: '0 0 10px', fontSize: 20, color: text }}>Cancel this ride?</h2><p style={{ margin: '0 0 20px', color: muted }}>{['accepted', 'arrived', 'driver_arrived'].includes(rideStatus) ? 'Driver is on the way. Cancel anyway?' : 'Your ride has been searching for 3 minutes. Cancel anyway?'}</p><div style={{ display: 'flex', gap: 10 }}><button type="button" disabled={ride.cancellingRide} onClick={() => { ride.setShowCancelConfirmation(false); void ride.cancelRide() }} style={{ flex: 1, minHeight: 48, border: 0, borderRadius: 12, background: '#dc2626', color: 'white', fontWeight: 800 }}>{ride.cancellingRide ? 'Cancelling…' : 'Yes, Cancel'}</button><button type="button" disabled={ride.cancellingRide} onClick={() => ride.setShowCancelConfirmation(false)} style={{ flex: 1, minHeight: 48, border: '1px solid ' + border, borderRadius: 12, background: bg2, color: text, fontWeight: 800 }}>Keep ride</button></div></section></div>}
     <div style={{ position: 'absolute', inset: '0 0 0 0', top: 'calc(env(safe-area-inset-top) + 56px)', bottom: 0, zIndex: 1 }}>
       <Suspense fallback={<div style={{ width: '100%', height: '100%', background: bg2 }} />}>
-        {/* FIXED: was route={ride.passengerMapRoute} — now route={displayRoute} so Estimate shows line too */}
-        {/* BOLT FIX: showPickupPin={false} — Home already renders the ONE centre pin below. Map must NOT render a 2nd pin. */}
         <PassengerTomTomMap center={mapCenter} route={displayRoute} routeColor={displayRouteColor} routeDashed={displayRouteDashed} fitRoute={!displayRouteDashed && !ride.ride} pickupLocation={ride.ride && ['searching', 'accepted', 'driver_assigned', 'driver_arriving'].includes(rideStatus) ? ride.pickupLocation : undefined} driverLocation={ride.ride && rideStatus !== 'searching' ? ride.liveDriverLocation?.coordinates : undefined} accuracy={gpsAccuracy} availableCars={!ride.ride && !ride.completedRide && !ride.completedReceipt ? nearbyCars : []} theme={theme} showPickupPin={false} onMapMove={canListenToMapMove ? handleMapMove : undefined} />
       </Suspense>
-      {/* BOLT FIX: Only ONE pin — Home's pin. Hide it when route is shown, so pin + blue line never show together. */}
       {!ride.ride && !ride.completedRide && !ride.completedReceipt && !displayRoute && (<><div aria-hidden="true" style={{ position: 'absolute', left: '50%', top: '50%', zIndex: 300, transform: `translate(-50%, -100%) translateY(${search.isMapMoving ? -8 : 0})`, fontSize: '34px', lineHeight: 1, pointerEvents: 'none', transition: 'transform 0.15s' }}>📍</div>{sheetSnap === 25 && <div style={{ position: 'absolute', left: '50%', top: 'calc(50% + 8px)', transform: 'translateX(-50%)', zIndex: 300, pointerEvents: 'none', background: BLUE, color: 'white', fontSize: 10, fontWeight: 800, padding: '3px 8px', borderRadius: 999, whiteSpace: 'nowrap' }}>{search.pinTarget === 'pickup' ? 'PICKUP PIN - drag map to set pickup' : 'DROP-OFF PIN - drag map'}</div>}</>)}
       <button aria-label="Center map on my location" onClick={useMyLocation} style={{ position: 'absolute', right: '16px', bottom: '100px', zIndex: 400, width: '48px', height: '48px', borderRadius: '24px', background: BLUE, color: 'white', border: 'none', fontSize: '22px', boxShadow: '0 4px 12px rgba(0,102,255,.4)' }}>📍</button>
     </div>
@@ -284,8 +271,8 @@ export function PassengerHome({ profile }: { profile: Profile }) {
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
             <button onClick={() => void requestFromCurrentLocation()} disabled={loading} style={{ width: '100%', padding: 14, borderRadius: 16, border: `1px solid ${BLUE_DARK}`, background: loading ? BLUE_DARK : BLUE, color: 'white', fontWeight: 800, fontSize: 14, boxShadow: '0 4px 12px rgba(0,102,255,.3)' }}>{loading ? '⏳ Getting GPS & Sending...' : '📍 Tap to Send — Request from Current Location'}</button>
             <div style={{ textAlign: 'center', fontSize: 11, color: muted, marginTop: -4 }}>If destination is already typed, this sends instantly. If not, it sets your GPS as Pickup.</div>
-            <div style={{ position: 'relative' }}><div style={{ position: 'absolute', left: 14, top: 13, zIndex: 2, fontSize: 14 }}>🟢</div><input value={search.pickup} onFocus={() => { search.setPinTarget('pickup'); setSheetSnap(25) }} onChange={e => search.onPickupChange(e.target.value, () => estimate.resetEstimate())} placeholder="Pickup location" style={{ width: '100%', height: 48, padding: '14px 14px 14px 38px', borderRadius: '16px', border: '1px solid ' + border, background: bgCard, color: text, boxSizing: 'border-box', fontSize: 14, fontWeight: 600 }} />{search.showPickupSug && <div style={sugStyle}>{search.pickupSuggestions.map((s, i) => (<div key={i} onClick={() => { const r = search.selectPickupSuggestion(s); setMapCenter(r.coords); setPinned(true); estimate.resetEstimate(); setSheetSnap(50) }} style={sugItemStyle}>📍 {s.place_name}</div>))}</div>}</div>
-            <div style={{ position: 'relative' }}><div style={{ position: 'absolute', left: 14, top: 13, zIndex: 2, fontSize: 14 }}>🔴</div><input value={search.dropoff} onFocus={() => { search.setPinTarget('dropoff'); setSheetSnap(50) }} onChange={e => search.onDropoffChange(e.target.value, () => estimate.resetEstimate())} placeholder="Where to?" style={{ width: '100%', height: 48, padding: '14px 14px 14px 38px', borderRadius: '16px', border: '1px solid ' + border, background: bgCard, color: text, boxSizing: 'border-box', fontSize: 14, fontWeight: 600 }} />{search.showDropoffSug && <div style={sugStyle}>{search.dropoffSuggestions.map((s, i) => (<div key={i} onClick={() => { const r = search.selectDropoffSuggestion(s); setMapCenter(r.coords); setPinned(true); estimate.resetEstimate(); setSheetSnap(50); if (!estimate.checkServiceArea(r.address, r.coords)) return }} style={sugItemStyle}>📍 {s.place_name}</div>))}</div>}</div>
+            <div style={{ position: 'relative' }}><div style={{ position: 'absolute', left: 14, top: 13, zIndex: 2, fontSize: 14 }}>🟢</div><input value={search.pickup} onFocus={() => { search.setPinTarget('pickup') }} onChange={e => search.onPickupChange(e.target.value, () => estimate.resetEstimate())} placeholder="Pickup location" style={{ width: '100%', height: 48, padding: '14px 14px 14px 38px', borderRadius: '16px', border: '1px solid ' + border, background: bgCard, color: text, boxSizing: 'border-box', fontSize: 14, fontWeight: 600 }} />{search.showPickupSug && <div style={sugStyle}>{search.pickupSuggestions.map((s, i) => (<div key={i} onClick={() => { const r = search.selectPickupSuggestion(s); setMapCenter(r.coords); setPinned(true); estimate.resetEstimate(); setSheetSnap(50) }} style={sugItemStyle}>📍 {s.place_name}</div>))}</div>}</div>
+            <div style={{ position: 'relative' }}><div style={{ position: 'absolute', left: 14, top: 13, zIndex: 2, fontSize: 14 }}>🔴</div><input value={search.dropoff} onFocus={() => { search.setPinTarget('dropoff') }} onChange={e => search.onDropoffChange(e.target.value, () => estimate.resetEstimate())} placeholder="Where to?" style={{ width: '100%', height: 48, padding: '14px 14px 14px 38px', borderRadius: '16px', border: '1px solid ' + border, background: bgCard, color: text, boxSizing: 'border-box', fontSize: 14, fontWeight: 600 }} />{search.showDropoffSug && <div style={sugStyle}>{search.dropoffSuggestions.map((s, i) => (<div key={i} onClick={() => { const r = search.selectDropoffSuggestion(s); setMapCenter(r.coords); setPinned(true); estimate.resetEstimate(); setSheetSnap(50); if (!estimate.checkServiceArea(r.address, r.coords)) return }} style={sugItemStyle}>📍 {s.place_name}</div>))}</div>}</div>
             <div style={{ display: 'flex', gap: 8 }}><button onClick={() => saveCurrentPlace('pickup')} style={{ fontSize: 12, fontWeight: 700, color: BLUE, background: 'none', border: 'none' }}>⭐ Save Pickup</button><button onClick={() => saveCurrentPlace('dropoff')} style={{ fontSize: 12, fontWeight: 700, color: BLUE, background: 'none', border: 'none' }}>⭐ Save Destination</button></div>
             <div><h3 style={{ margin: '8px 0 8px', fontSize: 15, fontWeight: 800, color: text }}>Choose a ride</h3><div style={{ display: 'flex', gap: '8px', overflowX: 'auto', paddingBottom: 4 }}>{CATEGORIES.map(cat => { const isSel = selectedCat === cat.id; return <button key={cat.id} onClick={() => { setSelectedCat(cat.id); estimate.resetEstimate() }} style={{ minWidth: '120px', padding: '12px 10px', borderRadius: '16px', border: isSel ? `2px solid ${BLUE}` : '1px solid ' + border, background: isSel ? BLUE : bgCard, color: isSel ? 'white' : text, textAlign: 'left' }}><div style={{ fontSize: '22px' }}>{cat.icon}</div><div style={{ fontWeight: '800', fontSize: '13px', marginTop: 6 }}>{cat.name}</div><div style={{ fontSize: '11px', color: isSel ? 'rgba(255,255,255,0.85)' : muted }}>{cat.seats} • {cat.desc}</div>{isSel && estimate.showEstimate && displayPrice !== null && <div style={{ fontWeight: '900', color: 'white', fontSize: '13px', marginTop: 4 }}>R {displayPrice}</div>}</button> })}</div></div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
