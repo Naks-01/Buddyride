@@ -7,9 +7,6 @@ import { getTomTomRoute } from '../lib/tomtom'
 const TOMTOM_KEY = import.meta.env.VITE_TOMTOM_API_KEY as string
 const BLUE = '#0066FF'
 const BLUE_DARK = '#0052CC'
-
-// LIMPOPO ONLY — BuddyRide launch area
-// Slight padding so border towns (Makhado / Mokopane) don't snap back
 const MAX_BOUNDS: [[number, number], [number, number]] = [[26.0, -25.8], [32.8, -21.0]]
 
 function makeMarker(bg: string, size: number, emoji?: string) {
@@ -34,8 +31,6 @@ function isValidLocation(location?: [number, number] | null): location is [numbe
     && Number(location[0]) !== 0 && Number(location[1]) !== 0)
 }
 
-// FIXED: SA-aware order — SA is [lng +, lat -] = [29, -23]
-// If we get [lat, lng] = [-23, 29], swap it back. Fixes line in ocean.
 function fixSAOrder(a: number, b: number): [number, number] {
   if (a > 0 && a <= 40 && b < 0 && b >= -40) return [a, b]
   if (a < 0 && a >= -40 && b > 0 && b <= 40) return [b, a]
@@ -60,12 +55,6 @@ function getStyle(theme: 'dark' | 'light') {
   } as any
 }
 
-// FIXED: extractCoords now handles ALL formats:
-// 1. Supabase route_polyline string like "jztpC_uzrD..."
-// 2. Whole ride object { route_polyline, ... } or { ride: { route_polyline } }
-// 3. TomTom LineString { geometry: { coordinates: [[lng,lat],...] } }
-// 4. Plain array [[lng,lat],...]
-// And always fixes SA order, so line never goes to ocean.
 function extractCoords(route: any): [number, number][] {
   if (!route) return []
   try {
@@ -95,14 +84,15 @@ function getRouteKey(coords: [number, number][]): string {
   return `${coords.length}|${fmt(first)}|${fmt(mid)}|${fmt(last)}`
 }
 
-export function PassengerTomTomMap({ center, route, driverLocation, pickupLocation, accuracy, availableCars = [], theme = 'light', routeColor = BLUE, routeDashed = false, fitRoute = true, onMapMove }: { center: [number, number] | null; route?: any; driverLocation?: [number, number]; pickupLocation?: [number, number]; accuracy?: number | null; availableCars?: any[]; theme?: 'dark' | 'light'; routeColor?: string; routeDashed?: boolean; fitRoute?: boolean; onMapMove?: (coords: [number, number]) => void }) {
+// BOLT: Added showPickupPin prop
+export function PassengerTomTomMap({ center, route, driverLocation, pickupLocation, showPickupPin = true, accuracy, availableCars = [], theme = 'light', routeColor = BLUE, routeDashed = false, fitRoute = true, onMapMove }: { center: [number, number] | null; route?: any; driverLocation?: [number, number]; pickupLocation?: [number, number]; showPickupPin?: boolean; accuracy?: number | null; availableCars?: any[]; theme?: 'dark' | 'light'; routeColor?: string; routeDashed?: boolean; fitRoute?: boolean; onMapMove?: (coords: [number, number]) => void }) {
   const [mapFailed, setMapFailed] = useState(false)
   const [mapFallbackReason, setMapFallbackReason] = useState('')
   const mapRef = useRef<maplibregl.Map | null>(null)
   const containerRef = useRef<HTMLDivElement>(null)
   const routeMarkersRef = useRef<maplibregl.Marker[]>([])
   const driverMarkerRef = useRef<maplibregl.Marker | null>(null)
-  const pickupMarkerRef = useRef<maplibregl.Marker | null>(null)
+  // BOLT: DELETED pickupMarkerRef - no more floating marker
   const carMarkersRef = useRef<maplibregl.Marker[]>([])
   const driverAnimationRef = useRef<number | null>(null)
   const driverPositionRef = useRef<[number, number] | null>(null)
@@ -120,9 +110,7 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
   const fitRouteRef = useRef(fitRoute)
   const pendingDrawRef = useRef(false)
   const programmaticMoveRef = useRef(false)
-  // FIXED: Live re-fetched route - used when saved polyline is 2-point fallback
   const liveRouteRef = useRef<[number, number][] | null>(null)
-  // FIXED: Fetch live route ONCE per route key - stops the spam loop that overwrote 83pts with 2pts
   const fetchedLiveKeyRef = useRef<string | null>(null)
 
   routeRef.current = route
@@ -132,31 +120,24 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
 
   useEffect(() => { onMapMoveRef.current = onMapMove }, [onMapMove])
 
-  // FIXED: LIVE RE-FETCH - ONCE ONLY. If saved route is <10 points, fetch real road route live once.
-  // Old version re-fetched on every render, spammed TomTom, got throttled to 2pts, overwrote good 83pt route.
   useEffect(() => {
     const coords = extractCoords(route)
     if (coords.length >= 10) { liveRouteRef.current = null; return }
     if (coords.length < 2) return
     const key = getRouteKey(coords)
-    if (fetchedLiveKeyRef.current === key) return // already fetched this route, don't spam TomTom
+    if (fetchedLiveKeyRef.current === key) return
     fetchedLiveKeyRef.current = key
     const from = coords[0]
     const to = coords[coords.length - 1]
     if (!from || !to) return
     let cancelled = false
-    console.log(`[PassengerMap] saved route only ${coords.length} points, re-fetching live TomTom route (once)`)
     getTomTomRoute(from, to).then((r: any) => {
       if (cancelled) return
       const fresh = r?.geometry?.coordinates || []
       if (fresh.length >= 10) {
         liveRouteRef.current = fresh as [number, number][]
-        console.log(`[PassengerMap] live route ${fresh.length} points, drawing now`)
         lastRouteKey.current = ''
         drawRouteNow(true)
-      } else {
-        // FIXED: Do NOT retry, do NOT overwrite. Keep saved route, stop looping.
-        console.warn(`[PassengerMap] live route fallback (2 pts) - will NOT retry, keeping saved route`)
       }
     }).catch((e) => console.warn('[PassengerMap] live route failed', e))
     return () => { cancelled = true }
@@ -168,7 +149,6 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
     if (!map) { pendingDrawRef.current = true; return false }
     const routeId = 'passenger-route'
     const outlineId = 'passenger-route-outline'
-    // FIXED: Draw live route if we have it, else saved route
     const curRoute = liveRouteRef.current && liveRouteRef.current.length >= 10
       ? { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: liveRouteRef.current } }
       : routeRef.current
@@ -186,7 +166,7 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
         pendingDrawRef.current = false
         return true
       }
-      if (coords.length < 2) { console.log('[PassengerMap] no coords', coordsKey); return true }
+      if (coords.length < 2) return true
       const geo = { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: coords } } as any
       const effectiveColor = routeColorRef.current || BLUE
       if (!map.getSource(routeId) || !map.getSource(outlineId)) {
@@ -207,7 +187,6 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
         map.addLayer({ id: outlineId, type: 'line', source: outlineId, layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': 'white', 'line-width': 10 } })
         map.addLayer({ id: routeId, type: 'line', source: routeId, layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': effectiveColor, 'line-width': 6, ...(routeDashedRef.current ? { 'line-dasharray': [2, 1.5] } : {}) } })
       }
-      console.log('[PassengerMap] drew route', coords.length, 'points')
       const isNew = coordsKey !== lastRouteKey.current
       lastRouteKey.current = coordsKey
       if (routeDashedRef.current) {
@@ -222,7 +201,6 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
         routeMarkersRef.current[1].setLngLat(coords[coords.length - 1])
       }
       if (fitRouteRef.current && !routeDashedRef.current && (isNew || forceFit)) {
-        // FIXED: Don't fitBounds when canvas is 0-size or padding > canvas - causes "cannot fit" warning
         const canvas = map.getCanvas()
         if (canvas.clientWidth > 100 && canvas.clientHeight > 100) {
           try {
@@ -238,7 +216,7 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
       pendingDrawRef.current = false
       return true
     } catch (e) {
-      console.warn('[PassengerMap] draw failed - will retry on style.load', e)
+      console.warn('[PassengerMap] draw failed', e)
       pendingDrawRef.current = true
       return false
     }
@@ -282,13 +260,10 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
         }, 3000)
       })
       map.on('load', () => {
-        console.log('[PassengerMap] map loaded')
-        errorCount = 0
         setMapFallbackReason('')
         drawRouteNow(false)
       })
       map.on('style.load', () => {
-        console.log('[PassengerMap] style.load, re-drawing')
         lastRouteKey.current = ''
         drawRouteNow(false)
       })
@@ -296,6 +271,7 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
         if (pendingDrawRef.current) drawRouteNow(false)
       })
       map.on('movestart', (e: any) => { if (e.originalEvent && !programmaticMoveRef.current) userHasDraggedRef.current = true })
+      // BOLT: Pickup = map centre
       map.on('moveend', (e: any) => {
         if (programmaticMoveRef.current) return
         if (userHasDraggedRef.current && onMapMoveRef.current && e.originalEvent) {
@@ -310,7 +286,6 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
         routeMarkersRef.current.forEach(m => m.remove()); routeMarkersRef.current = []
         carMarkersRef.current.forEach(m => m.remove()); carMarkersRef.current = []
         driverMarkerRef.current?.remove(); driverMarkerRef.current = null
-        pickupMarkerRef.current?.remove(); pickupMarkerRef.current = null
         if (driverAnimationRef.current !== null) cancelAnimationFrame(driverAnimationRef.current)
         try { map.remove() } catch {}
         mapRef.current = null
@@ -325,6 +300,7 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
   useEffect(() => {
     const map = mapRef.current
     if (!map || !isValidLocation(center)) return
+    if (userHasDraggedRef.current) return
     if (lastCenter.current) {
       const dLat = (Number(center[1]) - Number(lastCenter.current[1])) * 111000
       const dLng = (Number(center[0]) - Number(lastCenter.current[0])) * 98000
@@ -334,7 +310,6 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
     programmaticMoveRef.current = true
     map.jumpTo({ center })
     setTimeout(() => { programmaticMoveRef.current = false }, 300)
-    userHasDraggedRef.current = false
   }, [center])
 
   useEffect(() => {
@@ -357,7 +332,8 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
 
   useEffect(() => {
     const map = mapRef.current
-    if (!map || !isValidLocation(driverLocation)) {
+    if (!map) return
+    if (!isValidLocation(driverLocation)) {
       driverMarkerRef.current?.remove()
       driverMarkerRef.current = null
       driverPositionRef.current = null
@@ -399,22 +375,7 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
     } catch {}
   }, [driverLocation])
 
-  useEffect(() => {
-    const map = mapRef.current
-    if (!map) return
-    if (!isValidLocation(pickupLocation)) {
-      pickupMarkerRef.current?.remove()
-      pickupMarkerRef.current = null
-      return
-    }
-    if (!pickupMarkerRef.current) {
-      pickupMarkerRef.current = new maplibregl.Marker({ element: makeMarker(BLUE, 36, '📍') })
-        .setLngLat(pickupLocation)
-        .addTo(map)
-    } else {
-      pickupMarkerRef.current.setLngLat(pickupLocation)
-    }
-  }, [pickupLocation])
+  // BOLT: DELETED the whole pickupMarker useEffect - no more floating pin
 
   useEffect(() => {
     const map = mapRef.current; if (!map) return
@@ -457,10 +418,19 @@ export function PassengerTomTomMap({ center, route, driverLocation, pickupLocati
       {(mapFallbackReason || accuracy != null) && <div role="status" style={{ position: 'absolute', top: 8, left: 12, right: 72, zIndex: 2, padding: '8px 12px', borderRadius: 10, background: mapFallbackReason || (accuracy != null && accuracy > 100) ? '#FFF4CE' : '#E8F5E9', color: mapFallbackReason || (accuracy != null && accuracy > 100) ? '#663C00' : '#14532D', fontSize: 12, fontWeight: 700 }}>
         {mapFallbackReason || (accuracy != null ? `GPS accuracy ±${Math.round(accuracy)}m${accuracy > 100 ? '. Map is active; waiting for a more precise fix.' : ''}` : '')}
       </div>}
+
+      {/* BOLT-STYLE CENTRE PIN - Fixed to screen, map moves under it */}
+      {showPickupPin && (
+        <div style={{ position: 'absolute', left: '50%', top: '50%', transform: 'translate(-50%, -100%)', zIndex: 10, pointerEvents: 'none', textAlign: 'center' }}>
+          <div style={{ fontSize: 44, lineHeight: 1, filter: 'drop-shadow(0 6px 8px rgba(0,0,0,0.35))' }}>📍</div>
+          <div style={{ width: 12, height: 12, borderRadius: '50%', background: 'rgba(0,0,0,0.25)', margin: '2px auto 0', filter: 'blur(2px)' }} />
+        </div>
+      )}
+
       <div style={{ position: 'absolute', top: 80, right: 12, zIndex: 500, display: 'flex', flexDirection: 'column', gap: 8 }}>
         <button onClick={() => mapRef.current?.zoomIn()} style={{ width: 44, height: 44, borderRadius: 12, background: isDark ? '#242426' : '#ffffff', color: isDark ? 'white' : '#111111', border: `1px solid ${isDark ? '#38383a' : '#ddd'}`, fontSize: 22, fontWeight: 900, display: 'grid', placeItems: 'center', boxShadow: '0 4px 16px rgba(0,0,0,.14)', cursor: 'pointer' }}>+</button>
         <button onClick={() => mapRef.current?.zoomOut()} style={{ width: 44, height: 44, borderRadius: 12, background: isDark ? '#242426' : '#ffffff', color: isDark ? 'white' : '#111111', border: `1px solid ${isDark ? '#38383a' : '#ddd'}`, fontSize: 22, fontWeight: 900, display: 'grid', placeItems: 'center', boxShadow: '0 4px 16px rgba(0,0,0,.14)', cursor: 'pointer' }}>−</button>
-        <button onClick={() => { const target = isValidLocation(center) ? center : lastDraggedCenterRef.current || driverLocation; if (mapRef.current && isValidLocation(target)) { lastDraggedCenterRef.current = null; userHasDraggedRef.current = false; programmaticMoveRef.current = true; mapRef.current.setCenter(target); mapRef.current.setZoom(15); setTimeout(() => { programmaticMoveRef.current = false }, 300) } }} style={{ width: 44, height: 44, borderRadius: 12, background: BLUE, color: 'white', border: 'none', fontSize: 18, display: 'grid', placeItems: 'center', boxShadow: '0 4px 16px rgba(0,0,0,.14)', cursor: 'pointer' }}>📍</button>
+        <button onClick={() => { const target = isValidLocation(center) ? center : lastDraggedCenterRef.current || driverLocation; if (mapRef.current && isValidLocation(target)) { lastDraggedCenterRef.current = null; userHasDraggedRef.current = false; lastCenter.current = target; programmaticMoveRef.current = true; mapRef.current.setCenter(target); mapRef.current.setZoom(15); setTimeout(() => { programmaticMoveRef.current = false }, 300) } }} style={{ width: 44, height: 44, borderRadius: 12, background: BLUE, color: 'white', border: 'none', fontSize: 18, display: 'grid', placeItems: 'center', boxShadow: '0 4px 16px rgba(0,0,0,.14)', cursor: 'pointer' }}>📍</button>
       </div>
     </div>
   )
