@@ -1,357 +1,258 @@
 import { useEffect, useRef, useState } from 'react'
-import { getTomTomRoute as getRoute } from '../lib/tomtom'
-import { createRealtimeChannel } from '../lib/realtime'
-import { supabase, RIDE_SELECT_COLUMNS, type Profile, type Ride } from '../lib/supabase'
-import { DriverCancelReasonSheet, type DriverCancellationReason } from '../components/DriverCancelReasonSheet'
+import mapboxgl from 'mapbox-gl'
+import 'mapbox-gl/dist/mapbox-gl.css'
 import { parseRouteCoordinates } from '../lib/routePolyline'
-import { DriverMapboxMap } from '../components/DriverMapboxMap'
+import { getTomTomRouteWithNav } from '../lib/tomtom'
 
-const PASSENGER_WAIT_SECONDS = 5 * 60
-type RouteData = Awaited<ReturnType<typeof getRoute>>
 const BLUE = '#0066FF'
-const BLUE_LIGHT = '#E6F0FF'
-const ARRIVED_STATUSES = ['arrived', 'driver_arrived']
-// FIXED: Was 50m here, 200m in useTripFlow. Rural GPS drift = 50m blocks arrival.
-// Now 200m everywhere, launch-correct for Limpopo.
-const ARRIVAL_RADIUS_M = 200
-const isArrivedStatus = (s: string) => ARRIVED_STATUSES.includes(s.toLowerCase())
-function toTel(phone: string) { let d = phone.replace(/\D/g, ''); if (d.startsWith('0')) d = '27' + d.slice(1); return d ? `+${d}` : phone }
-function distanceMeters(from: [number, number], to: [number, number]) {
-  const radians = (degrees: number) => degrees * Math.PI / 180
-  const dLat = radians(to[1] - from[1])
-  const dLng = radians(to[0] - from[0])
-  const a = Math.sin(dLat / 2) ** 2 + Math.cos(radians(from[1])) * Math.cos(radians(to[1])) * Math.sin(dLng / 2) ** 2
-  return 6371000 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
-}
-function routeLengthMeters(coords: [number, number][]) {
-  let total = 0
-  for (let i = 1; i < coords.length; i++) total += distanceMeters(coords[i - 1], coords[i])
-  return total
-}
-function getTurnArrow(step: any): string {
-  const t = `${step?.maneuver?.maneuver || ''} ${step?.maneuver?.instruction || ''} ${step?.instruction || ''}`.toLowerCase()
-  if (t.includes('u-turn') || t.includes('uturn') || t.includes('make a u')) return '↩'
-  if (t.includes('sharp left') || t.includes('turn sharp left')) return '↰'
-  if (t.includes('sharp right') || t.includes('turn sharp right')) return '↱'
-  if (t.includes('slight left') || t.includes('keep left') || t.includes('bear left')) return '↖'
-  if (t.includes('slight right') || t.includes('keep right') || t.includes('bear right')) return '↗'
-  if (t.includes('left')) return '←'
-  if (t.includes('right')) return '→'
-  if (t.includes('roundabout') || t.includes('circle')) return '↻'
-  if (t.includes('arrive') || t.includes('destination') || t.includes('finish')) return '🏁'
-  return '↑'
-}
-function formatTurnDistance(m: number): string {
-  if (!Number.isFinite(m) || m <= 0) return ''
-  if (m < 100) return `In ${Math.round(m / 10) * 10}m`
-  if (m < 1000) return `In ${Math.round(m / 50) * 50}m`
-  return `In ${(m / 1000).toFixed(1)}km`
-}
-function makeStraightRoute(from: [number, number], to: [number, number]): any {
-  const distM = distanceMeters(from, to)
-  return { geometry: { type: 'LineString', coordinates: [from, to] }, distance: distM, distanceKm: distM / 1000, duration: distM / 8, durationMin: distM / 8 / 60, legs: [], steps: [], route: null, isFallback: true } as any
-}
-const navRouteCache = new Map<string, { at: number, data: any }>()
-async function getCachedNavRoute(from: [number, number], to: [number, number]) {
-  const key = `${from[0].toFixed(4)},${from[1].toFixed(4)}->${to[0].toFixed(4)},${to[1].toFixed(4)}`
-  const hit = navRouteCache.get(key)
-  if (hit && Date.now() - hit.at < 10 * 60 * 1000) return hit.data
-  const data = await getRoute(from, to)
-  // FIXED: Don't cache 2-point fallback - it would poison all future calls for 10 mins
-  if ((data as any)?.fallback) return data
-  navRouteCache.set(key, { at: Date.now(), data })
-  if (navRouteCache.size > 100) navRouteCache.delete(navRouteCache.keys().next().value as string)
-  return data
+const MAX_BOUNDS: [[number, number], [number, number]] = [[26.5, -25.5], [32.5, -21.5]]
+
+type Props = {
+  center?: [number, number] | null
+  driverLocation?: [number, number]
+  accuracy?: number | null
+  route?: any
+  bearing?: number
+  speedKmh?: number
+  followDriver?: boolean
+  theme?: string
+  routeColor?: string
+  routeDashed?: boolean
+  onMapMove?: () => void
+  bottomOffset?: number
 }
 
-export function DriverNavigationView({ rideId, profile, onBack }: { rideId: string; profile: Profile; onBack: () => void }) {
-  const latestLocationRef = useRef<[number, number] | null>(null)
-  const lastLocationSyncRef = useRef(0)
-  const lastProfileSyncRef = useRef(0)
-  const arrivedAtRef = useRef<number | null>(null)
-  const routeDataRef = useRef<RouteData | null>(null)
-  const lastSpokenRef = useRef('')
-  const lastVoiceAtRef = useRef(0)
-  const lastVoiceBucketRef = useRef(-1)
-
-  const [effectiveId, setEffectiveId] = useState(profile.id)
-  useEffect(() => { supabase.auth.getUser().then(({ data }) => { if (data.user?.id) setEffectiveId(data.user.id) }) }, [profile.id])
-  const [ride, setRide] = useState<Ride | null>(null)
-  const [rideLoading, setRideLoading] = useState(true)
-  const [rideError, setRideError] = useState('')
-  const [location, setLocation] = useState<[number, number] | null>(null)
-  const [bearing, setBearing] = useState(0)
-  const [locationError, setLocationError] = useState('')
-  const [routeData, setRouteData] = useState<RouteData | null>(null)
-  const [routeUpdatedAt, setRouteUpdatedAt] = useState(0)
-  const [routeError, setRouteError] = useState('')
-  const [followDriver, setFollowDriver] = useState(true)
-  const [threeDimensional, setThreeDimensional] = useState(true)
-  const [activeStepIndex, setActiveStepIndex] = useState(0)
-  const [now, setNow] = useState(Date.now())
-  const [actionBusy, setActionBusy] = useState(false)
-  const [showCancelReasonSheet, setShowCancelReasonSheet] = useState(false)
-  const [passenger, setPassenger] = useState<{ full_name?: string, phone?: string } | null>(null)
-  const [arrivedAt, setArrivedAt] = useState<number | null>(null)
-  const [voiceOn, setVoiceOn] = useState(true)
-
-  const rideStatus = String(ride?.status || '').toLowerCase()
-  const isOnPickupLeg = ['accepted', 'driver_arriving', 'arrived', 'driver_arrived', 'driver_assigned'].includes(rideStatus)
-  const targetLng = ride ? (isOnPickupLeg ? ride.pickup_lng : ride.dropoff_lng) : null
-  const targetLat = ride ? (isOnPickupLeg ? ride.pickup_lat : ride.dropoff_lat) : null
-  const target: [number, number] | null = (targetLng != null && targetLat != null) ? [targetLng, targetLat] : null
-
-  useEffect(() => { const interval = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(interval) }, [])
-  useEffect(() => { routeDataRef.current = routeData }, [routeData])
-
-  useEffect(() => {
-    let active = true; setRideLoading(true)
-    supabase.from('rides').select(RIDE_SELECT_COLUMNS).eq('id', rideId).eq('driver_id', effectiveId).single().then(({ data, error }) => {
-      if (!active) return
-      if (error || !data) setRideError(error?.message || 'Ride not assigned to you')
-      else {
-        setRide(data as Ride)
-        if ((data as any).passenger_id) supabase.from('profiles').select('full_name,phone').eq('id', (data as any).passenger_id).single().then(({ data: p }) => { if (active && p) setPassenger(p as any) })
-        if (isArrivedStatus(String((data as any).status)) && (data as any).arrived_at) { const t = new Date((data as any).arrived_at).getTime(); arrivedAtRef.current = t; setArrivedAt(t) }
+function lerpAngle(a: number, b: number, t: number) {
+  let diff = (b - a) % 360
+  if (diff > 180) diff -= 360
+  if (diff < -180) diff += 360
+  return a + diff * t
+}
+function isValidLocation(location?: [number, number] | null): location is [number, number] {
+  if (!location) return false
+  const lng = Number(location[0]); const lat = Number(location[1])
+  return Number.isFinite(lng) && Number.isFinite(lat) && lng >= -180 && lng <= 180 && lat >= -90 && lat <= 90 && lng !== 0 && lat !== 0
+}
+function fixSAOrder(a: number, b: number): [number, number] {
+  if (a > 0 && a <= 40 && b < 0 && b >= -40) return [a, b]
+  if (a < 0 && a >= -40 && b > 0 && b <= 40) return [b, a]
+  return [a, b]
+}
+function toFixedCoord(c: any): [number, number] | null {
+  const x = Number(c?.[0]); const y = Number(c?.[1])
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null
+  const fixed = fixSAOrder(x, y)
+  if (!isValidLocation(fixed)) return null
+  return fixed
+}
+function fixRouteDirection(coords: [number, number][], ref?: [number, number] | null): [number, number][] {
+  if (coords.length < 2 || !ref || !isValidLocation(ref)) return coords
+  const d = (a: [number, number], b: [number, number]) => Math.hypot(a[0] - b[0], a[1] - b[1])
+  if (d(ref, coords[coords.length - 1]) < d(ref, coords[0])) return [...coords].reverse()
+  return coords
+}
+function extractCoords(route: any): [number, number][] {
+  if (!route) return []
+  try {
+    const parsed = parseRouteCoordinates(route)
+    if (parsed.length >= 2) return parsed.map(c => fixSAOrder(Number(c[0]), Number(c[1]))).filter(c => isValidLocation(c))
+    if (route.type === 'Feature' && route.geometry?.coordinates?.length) return route.geometry.coordinates.map((c: any) => toFixedCoord(c)).filter((c: any) => !!c) as [number, number][]
+    if (route.geometry?.coordinates?.length) return route.geometry.coordinates.map((c: any) => toFixedCoord(c)).filter((c: any) => !!c) as [number, number][]
+    if (route.coords?.length) return route.coords.map((c: any) => toFixedCoord(c)).filter((c: any) => !!c) as [number, number][]
+    if (Array.isArray(route) && Array.isArray(route[0])) return route.map((c: any) => toFixedCoord(c)).filter((c: any) => !!c) as [number, number][]
+    return parsed
+  } catch { return [] }
+}
+function getRouteKey(route: any): string {
+  if (!route) return 'none'
+  const coords = extractCoords(route)
+  if (!coords.length) return 'empty'
+  const first = coords[0]; const last = coords[coords.length - 1]; const mid = coords[Math.floor(coords.length / 2)]
+  const fmt = (c: [number, number]) => `${Number(c[0]).toFixed(4)},${Number(c[1]).toFixed(4)}`
+  return `${coords.length}|${fmt(first)}|${fmt(mid)}|${fmt(last)}`
+}
+function snapToRoute(pos: [number, number], coords: [number, number][]): { snapped: [number, number], heading: number } {
+  if (coords.length < 2) return { snapped: pos, heading: 0 }
+  let best: [number, number] = coords[0]; let bestDist = Infinity; let bestIdx = 0
+  for (let i = 0; i < coords.length - 1; i++) {
+    const a = coords[i]; const b = coords[i + 1]
+    const dx = b[0] - a[0]; const dy = b[1] - a[1]; const len2 = dx * dx + dy * dy || 1
+    let t = ((pos[0] - a[0]) * dx + (pos[1] - a[1]) * dy) / len2
+    t = Math.max(0, Math.min(1, t))
+    const p: [number, number] = [a[0] + dx * t, a[1] + dy * t]
+    const d = Math.hypot(p[0] - pos[0], p[1] - pos[1])
+    if (d < bestDist) { bestDist = d; best = p; bestIdx = i }
+  }
+  const a = coords[bestIdx]; const b = coords[Math.min(bestIdx + 1, coords.length - 1)]
+  let heading = Math.atan2(b[0] - a[0], b[1] - a[1]) * 180 / Math.PI
+  if (heading < 0) heading += 360
+  return { snapped: best, heading }
+}
+function ensureRouteLayers(map: mapboxgl.Map, geo: any, isDark: boolean, routeColor: string, routeDashed: boolean) {
+  const routeId = 'route'; const outlineId = 'route-outline'; const effectiveColor = routeColor || BLUE
+  if (!map.getSource(routeId)) {
+    map.addSource(outlineId, { type: 'geojson', data: geo }); map.addSource(routeId, { type: 'geojson', data: geo })
+    map.addLayer({ id: outlineId, type: 'line', source: outlineId, layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': isDark ? '#0e0e10' : 'white', 'line-width': 10 } })
+    map.addLayer({ id: routeId, type: 'line', source: routeId, layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': effectiveColor, 'line-width': 6, ...(routeDashed ? { 'line-dasharray': [2, 1.5] } : {}) } })
+  } else {
+    ;(map.getSource(routeId) as any).setData(geo); ;(map.getSource(outlineId) as any).setData(geo)
+    try { map.setPaintProperty(routeId, 'line-color', effectiveColor); if (routeDashed) map.setPaintProperty(routeId, 'line-dasharray', [2, 1.5]); else { try { map.setPaintProperty(routeId, 'line-dasharray', undefined as any) } catch {} } } catch {}
+  }
+}
+function drawRoute(map: mapboxgl.Map, route: any, isDark: boolean, routeColor: string, routeDashed: boolean, shouldFit: boolean): boolean {
+  const routeId = 'route'; const outlineId = 'route-outline'
+  const remove = () => { try { if (map.getLayer(routeId)) map.removeLayer(routeId); if (map.getLayer(outlineId)) map.removeLayer(outlineId); if (map.getSource(routeId)) map.removeSource(routeId); if (map.getSource(outlineId)) map.removeSource(outlineId) } catch {} }
+  if (!route) { remove(); return true }
+  const coords = extractCoords(route)
+  if (coords.length < 2) { remove(); return true }
+  const geo = { type: 'Feature', geometry: { type: 'LineString', coordinates: coords }, properties: {} } as any
+  try {
+    if (!map.getSource(routeId) || !map.getSource(outlineId)) { remove() }
+    ensureRouteLayers(map, geo, isDark, routeColor, routeDashed)
+    if (shouldFit) {
+      const canvas = map.getCanvas()
+      if (canvas.clientWidth > 100 && canvas.clientHeight > 100) {
+        try { map.resize(); const bounds = new mapboxgl.LngLatBounds(); coords.forEach(c => bounds.extend(c as any)); map.fitBounds(bounds, { padding: { top: 72, bottom: 240, left: 36, right: 36 }, duration: 0, maxZoom: 16.5 }) } catch {}
       }
-      setRideLoading(false)
-    })
-    const channel = createRealtimeChannel(`driver-nav-${rideId}`).on('postgres_changes', { event: '*', schema: 'public', table: 'rides', filter: `id=eq.${rideId}` }, p => { if (active && p.new) { setRide(p.new as Ride); if (isArrivedStatus(String((p.new as any).status)) && !arrivedAtRef.current) { const t = Date.now(); arrivedAtRef.current = t; setArrivedAt(t) } } }).subscribe()
-    return () => { active = false; void supabase.removeChannel(channel) }
-  }, [effectiveId, rideId])
-
-  useEffect(() => {
-    if (!navigator.geolocation) { setLocationError('Location not available'); return }
-    const watchId = navigator.geolocation.watchPosition(pos => {
-      const coords: [number, number] = [pos.coords.longitude, pos.coords.latitude]
-      if (!Number.isFinite(coords[0]) || !Number.isFinite(coords[1]) || (coords[0] === 0 && coords[1] === 0)) return
-      if (latestLocationRef.current) {
-        const [oldLng, oldLat] = latestLocationRef.current
-        const dLng = coords[0] - oldLng; const dLat = coords[1] - oldLat
-        if (Math.abs(dLng) > 0.000005 || Math.abs(dLat) > 0.000005) setBearing((Math.atan2(dLng, dLat) * 180 / Math.PI + 360) % 360)
-      }
-      latestLocationRef.current = coords; setLocation(coords); setLocationError('')
-      const now = Date.now()
-      if (now - lastLocationSyncRef.current < 10000) return
-      lastLocationSyncRef.current = now
-      const updatedAt = new Date(now).toISOString()
-      void Promise.all([
-        supabase.from('driver_locations').upsert({ driver_id: effectiveId, lat: coords[1], lng: coords[0], is_online: true, updated_at: updatedAt }, { onConflict: 'driver_id' }),
-        supabase.from('driver_status').update({ lat: coords[1], lng: coords[0], updated_at: updatedAt }).eq('driver_id', effectiveId),
-      ]).then(([locationsResult, statusResult]) => {
-        if (locationsResult.error) console.warn('Driver navigation location update failed:', locationsResult.error.message)
-        if (statusResult.error) console.warn('Driver navigation location update failed:', statusResult.error.message)
-      })
-      if (now - lastProfileSyncRef.current >= 30000) {
-        lastProfileSyncRef.current = now
-        void supabase.from('profiles').update({ current_lat: coords[1], current_lng: coords[0] } as any).eq('id', effectiveId).then(({ error }) => {
-          if (error) console.warn('Driver navigation profile location update failed:', error.message)
-        })
-      }
-    }, err => setLocationError(err.message), { enableHighAccuracy: true, maximumAge: 1000, timeout: 10000 })
-    return () => navigator.geolocation.clearWatch(watchId)
-  }, [effectiveId])
-
-  const hasLocation = location !== null
-
-  useEffect(() => {
-    if (!ride || targetLng == null || targetLat == null) return
-    let active = true; let refreshing = false
-    const refresh = async (force = false) => {
-      if (refreshing && !force) return
-      const origin = latestLocationRef.current; if (!origin) return
-      refreshing = true
-      try {
-        if (!isOnPickupLeg && (ride as any).route_polyline) {
-          const saved = parseRouteCoordinates((ride as any).route_polyline)
-          // FIXED: Was >=2, so 2-point fallback was treated as real route and TomTom was never called.
-          // Now: only trust saved if it's a real road route (>=10 points). Otherwise fall through to TomTom.
-          if (saved.length >= 10) {
-            const trueDistM = routeLengthMeters(saved as [number, number][])
-            const durMin = Number((ride as any).duration_min) || Number((ride as any).duration_seconds ? Number((ride as any).duration_seconds) / 60 : 0) || (trueDistM / 1000 / 30 * 60)
-            const savedRoute: any = { geometry: { type: 'LineString', coordinates: saved }, distance: trueDistM, distanceKm: trueDistM / 1000, duration: durMin * 60, durationMin: durMin, legs: [], steps: (routeDataRef.current as any)?.steps || [], route: null, isFallback: false }
-            if (!active) return
-            setRouteData(savedRoute); setRouteUpdatedAt(Date.now()); setRouteError('')
-            return
-          }
-          // FIXED: Saved is <10 points (2-point fallback) - do NOT return, fall through to TomTom below
-          console.log(`[Nav] saved route only ${saved.length} points, ignoring, fetching live TomTom route`)
-        }
-        const nextRoute = await getCachedNavRoute(origin, [targetLng, targetLat])
-        if (!active) return
-        setRouteData(nextRoute); setRouteUpdatedAt(Date.now()); setRouteError(''); if (force) setActiveStepIndex(0)
-      } catch (e: any) {
-        console.warn('[Nav] TomTom failed, using straight fallback', e.message)
-        if (!active) return
-        setRouteData(makeStraightRoute(origin, [targetLng, targetLat]) as any)
-        setRouteUpdatedAt(Date.now())
-        setRouteError(`TomTom: ${e.message} - showing direct line`)
-        if (force) setActiveStepIndex(0)
-      } finally { refreshing = false }
     }
-    void refresh(true)
-    const interval = window.setInterval(() => void refresh(), 45000)
-    const offRouteCheck = window.setInterval(() => {
-      const current = routeDataRef.current
-      if (!current?.geometry?.coordinates || !latestLocationRef.current) return
-      if ((current as any).isFallback) return
-      const coords = current.geometry.coordinates as [number, number][]
-      const [lng, lat] = latestLocationRef.current
-      let minDist = Infinity
-      for (const [rlng, rlat] of coords.slice(0, 200)) { const d = distanceMeters([lng, lat], [rlng, rlat]); if (d < minDist) minDist = d }
-      if (minDist > 150) void refresh(true)
-    }, 30000)
-    return () => { active = false; window.clearInterval(interval); window.clearInterval(offRouteCheck) }
-  }, [ride?.id, ride?.status, targetLng, targetLat, hasLocation])
-
+    return true
+  } catch { return false }
+}
+function getMapboxToken(): string | null {
+  const env: any = (import.meta as any)?.env || {}
+  const candidates = [env.VITE_MAPBOX_ACCESS_TOKEN, env.VITE_MAPBOX_TOKEN, env.VITE_MAPBOX_PUBLIC_TOKEN, (window as any).__MAPBOX_TOKEN__]
+  for (const c of candidates) { if (typeof c === 'string') { const cleaned = c.trim().replace(/^["']|["']$/g, '').trim(); if (cleaned.startsWith('pk.')) return cleaned } }
+  return null
+}
+export function DriverMapboxMap({ center, driverLocation, accuracy, route, bearing = 0, followDriver = true, onMapMove, theme = 'light', routeColor = BLUE, routeDashed = false, bottomOffset = 0 }: Props) {
+  const [mapFailed, setMapFailed] = useState(false)
+  const [mapFallbackReason, setMapFallbackReason] = useState('')
+  const mapRef = useRef<mapboxgl.Map | null>(null)
+  const containerRef = useRef<HTMLDivElement>(null)
+  const markerRef = useRef<mapboxgl.Marker | null>(null)
+  const markerElRef = useRef<HTMLDivElement | null>(null)
+  const followRef = useRef(followDriver)
+  const onMapMoveRef = useRef(onMapMove)
+  const animRef = useRef<number | null>(null)
+  const currentPos = useRef<[number, number] | null>(null)
+  const currentBearing = useRef(0)
+  const routeRef = useRef(route)
+  const routeCoordsRef = useRef<[number, number][]>([])
+  const lastRouteKey = useRef('')
+  const lastTheme = useRef(theme)
+  const lastGPSAt = useRef(0)
+  const isDark = theme === 'dark'
+  const bottomOffsetRef = useRef(bottomOffset)
+  const pendingDrawRef = useRef(false)
+  const hasFittedRef = useRef(false)
+  const liveRouteRef = useRef<[number, number][] | null>(null)
+  const fetchedLiveKeyRef = useRef<string | null>(null)
+  routeRef.current = route
+  const rawCoords = liveRouteRef.current && liveRouteRef.current.length >= 10 ? liveRouteRef.current : extractCoords(route)
+  routeCoordsRef.current = fixRouteDirection(rawCoords, driverLocation)
+  useEffect(() => { followRef.current = followDriver }, [followDriver])
+  useEffect(() => { onMapMoveRef.current = onMapMove }, [onMapMove])
+  useEffect(() => { bottomOffsetRef.current = bottomOffset }, [bottomOffset])
+  function getPadding() { return { top: 56, bottom: bottomOffsetRef.current, left: 0, right: 0 } as any }
+  function tryDraw(shouldFit: boolean) {
+    const map = mapRef.current
+    if (!map) { pendingDrawRef.current = true; return }
+    const routeToDraw = liveRouteRef.current && liveRouteRef.current.length >= 10 ? { type: 'Feature', geometry: { type: 'LineString', coordinates: liveRouteRef.current }, properties: {} } : routeRef.current
+    const ok = drawRoute(map, routeToDraw, theme === 'dark', routeColor || BLUE, routeDashed, shouldFit)
+    if (!ok) pendingDrawRef.current = true; else pendingDrawRef.current = false
+  }
   useEffect(() => {
-    if (!location || !routeData?.steps?.length) return
-    const steps = routeData.steps as any[]
-    let best = activeStepIndex
-    for (let i = activeStepIndex; i < steps.length; i++) {
-      const loc = steps[i]?.maneuver?.location as [number, number] | undefined
-      if (!loc) continue
-      const dist = distanceMeters(location, loc)
-      if (dist < 40) best = Math.min(i + 1, steps.length - 1)
-      else break
+    const coords = extractCoords(route)
+    if (coords.length < 2) return
+    const key = getRouteKey(route)
+    if (fetchedLiveKeyRef.current === key) return
+    fetchedLiveKeyRef.current = key
+    const fixedCoords = fixRouteDirection(coords, driverLocation)
+    const dest = fixedCoords[fixedCoords.length - 1]
+    const from: [number, number] = isValidLocation(driverLocation) ? [Number(driverLocation[0]), Number(driverLocation[1])] : fixedCoords[0]
+    const to = dest
+    if (!from || !to) return
+    let cancelled = false
+    getTomTomRouteWithNav(from, to).then((r: any) => {
+      if (cancelled || !r) return
+      const fresh = r.coords || r.geometry?.coordinates || []
+      const freshFixed = fresh.map((c: any) => toFixedCoord(c)).filter((c: any) => !!c) as [number, number][]
+      const oriented = fixRouteDirection(freshFixed, from)
+      if (oriented.length >= 10) { liveRouteRef.current = oriented; routeCoordsRef.current = oriented; lastRouteKey.current = ''; tryDraw(false) }
+    }).catch((e) => console.warn('[DriverMap] live route failed', e))
+    return () => { cancelled = true }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [getRouteKey(route)])
+  useEffect(() => {
+    if (!containerRef.current || mapRef.current) return
+    try {
+      const token = getMapboxToken()
+      if (!token) throw new Error('Mapbox token missing')
+      mapboxgl.accessToken = token
+      const start: [number, number] = isValidLocation(driverLocation) ? [Number(driverLocation[0]), Number(driverLocation[1])] : isValidLocation(center) ? [Number(center![0]), Number(center![1])] : [29.4689, -23.9045] as any
+      setMapFailed(false); setMapFallbackReason('')
+      const map = new mapboxgl.Map({ container: containerRef.current, style: theme === 'dark' ? 'mapbox://styles/mapbox/navigation-night-v1' : 'mapbox://styles/mapbox/navigation-day-v1', center: start, zoom: 16.5, attributionControl: false, maxBounds: MAX_BOUNDS as any, maxZoom: 17, minZoom: 10, fadeDuration: 0 })
+      mapRef.current = map; lastTheme.current = theme; map.setPadding(getPadding())
+      map.on('movestart', (e: any) => { if (e.originalEvent) onMapMoveRef.current?.() })
+      map.on('load', () => { tryDraw(false) })
+      map.on('style.load', () => { lastRouteKey.current = ''; tryDraw(false); if (markerRef.current && currentPos.current) markerRef.current.addTo(map) })
+      map.on('styledata', () => { if (pendingDrawRef.current) tryDraw(false) })
+      return () => { if (animRef.current) cancelAnimationFrame(animRef.current); try { map.remove() } catch {}; mapRef.current = null }
+    } catch (e) { console.warn('Map initialization failed', e); setMapFallbackReason(e instanceof Error ? e.message : 'The map could not start on this device.'); setMapFailed(true) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  useEffect(() => {
+    const map = mapRef.current; if (!map) return; if (lastTheme.current === theme) return; lastTheme.current = theme
+    try {
+      const centerNow = map.getCenter(); const zoomNow = map.getZoom(); const bearingNow = map.getBearing()
+      map.setStyle(theme === 'dark' ? 'mapbox://styles/mapbox/navigation-night-v1' : 'mapbox://styles/mapbox/navigation-day-v1')
+      map.once('style.load', () => { map.setPadding(getPadding()); map.jumpTo({ center: [centerNow.lng, centerNow.lat], zoom: zoomNow, bearing: bearingNow, padding: getPadding() }); tryDraw(false); if (markerRef.current && currentPos.current) markerRef.current.addTo(map) })
+    } catch (e) { console.error('[DriverMap] theme switch failed', e) }
+  }, [theme])
+  useEffect(() => {
+    const key = getRouteKey(route); if (key === lastRouteKey.current) return; lastRouteKey.current = key
+    if (!mapRef.current) { pendingDrawRef.current = true; return }
+    const isNewRide = !hasFittedRef.current || key === 'none' || key === 'empty'
+    if (key === 'none' || key === 'empty') hasFittedRef.current = false
+    if (isNewRide) hasFittedRef.current = true
+    tryDraw(isNewRide)
+  }, [route, isDark, routeColor, routeDashed])
+  useEffect(() => {
+    const map = mapRef.current; if (!map || !isValidLocation(driverLocation)) return
+    const now = Date.now(); if (now - lastGPSAt.current < 1000) return
+    const rawFixed = fixSAOrder(Number(driverLocation[0]), Number(driverLocation[1])); const raw: [number, number] = [rawFixed[0], rawFixed[1]]
+    const { snapped, heading } = snapToRoute(raw, routeCoordsRef.current)
+    const offRoute = routeCoordsRef.current.length < 2 ? true : Math.hypot(raw[0] - snapped[0], raw[1] - snapped[1]) * 111000 > 40
+    const lngLat: [number, number] = offRoute ? raw : snapped
+    const useBearing = offRoute ? bearing : heading
+    if (currentPos.current) { const dLat = (lngLat[1] - currentPos.current[1]) * 111000; const dLng = (lngLat[0] - currentPos.current[0]) * 98000; if (Math.hypot(dLat, dLng) < 5) return }
+    lastGPSAt.current = now
+    if (!markerRef.current) {
+      const el = document.createElement('div'); el.style.width = '48px'; el.style.height = '48px'; el.style.background = BLUE; el.style.borderRadius = '14px'; el.style.border = '3px solid white'; el.style.boxShadow = '0 6px 20px rgba(0,0,0,0.4)'; el.style.display = 'grid'; el.style.placeItems = 'center'; el.style.transform = `rotate(${useBearing}deg)`
+      const arrow = document.createElement('div'); arrow.textContent = '▲'; arrow.style.color = 'white'; arrow.style.fontSize = '22px'; el.appendChild(arrow); markerElRef.current = el
+      currentPos.current = lngLat; currentBearing.current = useBearing
+      markerRef.current = new mapboxgl.Marker({ element: el, anchor: 'center' }).setLngLat(lngLat as any).addTo(map); map.jumpTo({ center: lngLat as any, padding: getPadding() }); return
     }
-    if (best !== activeStepIndex) setActiveStepIndex(best)
-  }, [location, routeData])
-
-  const steps = (routeData?.steps || []) as any[]
-  const currentStep = steps[Math.min(activeStepIndex, Math.max(steps.length - 1, 0))]
-  const instruction = currentStep?.maneuver?.instruction || currentStep?.instruction || 'Continue to destination'
-  const turnArrow = getTurnArrow(currentStep)
-  const turnLoc = currentStep?.maneuver?.location as [number, number] | undefined
-  const distanceToTurn = location && turnLoc ? distanceMeters(location, turnLoc) : null
-  const distanceLabel = distanceToTurn != null ? formatTurnDistance(distanceToTurn) : ''
-
-  useEffect(() => {
-    if (!voiceOn || !instruction) return
-    const bucket = distanceToTurn == null ? -1
-      : distanceToTurn > 500 ? 500
-      : distanceToTurn > 200 ? 200
-      : distanceToTurn > 100 ? 100
-      : distanceToTurn > 50 ? 50 : 0
-    const spokenKey = `${activeStepIndex}|${bucket}`
-    if (lastSpokenRef.current === spokenKey) return
-    if (Date.now() - lastVoiceAtRef.current < 15000 && bucket === lastVoiceBucketRef.current) return
-    lastSpokenRef.current = spokenKey
-    lastVoiceBucketRef.current = bucket
-    lastVoiceAtRef.current = Date.now()
-    try {
-      window.speechSynthesis?.cancel()
-      const text = bucket > 0 ? `In ${bucket} meters, ${instruction}` : instruction
-      const u = new SpeechSynthesisUtterance(text); u.rate = 1.05; u.volume = 0.9
-      window.speechSynthesis?.speak(u)
-    } catch {}
-  }, [instruction, activeStepIndex, voiceOn, distanceToTurn])
-
-  async function updateRideStatus(status: 'arrived' | 'in_progress') {
-    if (!ride) return
-    setActionBusy(true); setRideError('')
-    try {
-      const current = String(ride.status).toLowerCase()
-      if (status === 'arrived' && !['accepted', 'driver_assigned', 'driver_arriving', 'arrived', 'driver_arrived'].includes(current)) throw new Error(`Cannot mark arrived from ${current}`)
-      if (status === 'in_progress' && !isArrivedStatus(current)) throw new Error(`Cannot start trip from ${current}`)
-      if (status === 'arrived') {
-        if (!location || !target) throw new Error('Waiting for your GPS location before confirming arrival.')
-        const distance = distanceMeters(location, target)
-        if (distance > ARRIVAL_RADIUS_M) throw new Error(`Move within ${ARRIVAL_RADIUS_M} metres of the pickup. You are about ${Math.round(distance)} metres away.`)
-      }
-      const payload: any = { status }
-      if (status === 'arrived') payload.arrived_at = new Date().toISOString()
-      const { data, error } = await supabase.from('rides').update(payload).eq('id', ride.id).eq('driver_id', effectiveId).select(RIDE_SELECT_COLUMNS).maybeSingle()
-      if (error) throw error
-      if (!data) throw new Error('Ride changed - refresh and try again')
-      setRide(data as Ride)
-      if (status === 'arrived') { const t = Date.now(); arrivedAtRef.current = t; setArrivedAt(t) }
-    } catch (e: any) { setRideError(e.message) } finally { setActionBusy(false) }
-  }
-  async function cancelTrip(reason: DriverCancellationReason) {
-    if (!ride || actionBusy) return
-    setActionBusy(true)
-    try {
-      const { data: { user }, error: authError } = await supabase.auth.getUser()
-      if (authError) throw authError
-      if (!user) throw new Error('Your session has expired. Please log in again.')
-      const { data, error } = await supabase.from('rides')
-        .update({ status: 'cancelled', cancelled_by: 'driver', cancelled_at: new Date().toISOString(), cancelled_reason: reason, cancellation_fee: 0 })
-        .eq('id', ride.id).eq('driver_id', user.id)
-        .select('id,status,cancelled_by,cancelled_at,cancelled_reason,cancellation_fee').maybeSingle()
-      if (error) throw error
-      if (!data || data.status !== 'cancelled') throw new Error('Ride could not be cancelled. It may already be finished or you may not have permission.')
-      setShowCancelReasonSheet(false)
-      onBack()
-    } catch (e: any) { setRideError(e.message) } finally { setActionBusy(false) }
-  }
-  async function sendSos() {
-    if (!confirm('Send SOS alert to admin?')) return
-    try { const { error } = await supabase.from('sos_reports').insert({ user_id: effectiveId, ride_id: ride?.id, message: 'Driver SOS from navigation.', status: 'open', type: 'driver_sos', latitude: location?.[1] ?? null, longitude: location?.[0] ?? null } as any); if (error) throw error; alert('SOS sent to BuddyRide support. If in immediate danger, call 10111 (police) or 10177 (ambulance).') } catch (e: any) { alert(`SOS failed: ${e.message || String(e)}.`) }
-  }
-
-  if (rideLoading) return <main style={{ padding: 24, background: '#0b0b0c', color: 'white', minHeight: '100dvh' }}>Loading navigation…</main>
-  if (rideError || !ride) return <main style={{ padding: 24, background: '#0b0b0c', color: 'white', minHeight: '100dvh' }}><button onClick={onBack} style={{ padding: '10px 16px', borderRadius: 12, background: '#222', color: 'white', border: 0 }}>← Back</button><p style={{ color: '#ff5555', marginTop: 20 }}>{rideError || 'Ride not found'}</p></main>
-
-  const durationSec = (() => {
-    if (!routeData) return 0
-    const r: any = routeData
-    if (r.durationSec != null) return Math.ceil(r.durationSec)
-    if (r.durationMin != null) return Math.ceil(r.durationMin * 60)
-    if (r.duration != null) return Math.ceil(r.duration)
-    return 0
-  })()
-  const etaSeconds = routeData ? Math.max(0, durationSec - Math.floor((Date.now() - routeUpdatedAt) / 1000)) : null
-  const waitedSeconds = arrivedAt ? Math.floor((now - arrivedAt) / 1000) : 0
-  const isArrived = isArrivedStatus(rideStatus)
-  const canNoShow = isArrived && waitedSeconds >= PASSENGER_WAIT_SECONDS
-  const waitLeft = isArrived ? Math.max(0, PASSENGER_WAIT_SECONDS - waitedSeconds) : 0
-
+    const start = currentPos.current || lngLat; const startB = currentBearing.current; const startTime = performance.now()
+    if (animRef.current) cancelAnimationFrame(animRef.current)
+    const animate = (now2: number) => {
+      const t = Math.min((now2 - startTime) / 600, 1); const eased = 1 - Math.pow(1 - t, 3)
+      const lng = start[0] + (lngLat[0] - start[0]) * eased; const lat = start[1] + (lngLat[1] - start[1]) * eased; const b = lerpAngle(startB, useBearing, eased)
+      currentPos.current = [lng, lat]; currentBearing.current = b; markerRef.current?.setLngLat([lng, lat] as any)
+      if (markerElRef.current) markerElRef.current.style.transform = `rotate(${b}deg)`
+      if (followRef.current) { try { map.jumpTo({ center: [lng, lat] as any, padding: getPadding() }) } catch {} }
+      if (t < 1) animRef.current = requestAnimationFrame(animate)
+    }
+    animRef.current = requestAnimationFrame(animate)
+  }, [driverLocation, bearing])
   return (
-    <main style={{ position: 'fixed', inset: 0, overflow: 'hidden', background: '#dbe4e8', color: '#111827', fontFamily: 'system-ui, sans-serif' }}>
-      <div style={{ position: 'absolute', inset: 0 }}>
-        <DriverMapboxMap
-          center={location}
-          driverLocation={location || undefined}
-          route={routeData}
-          followDriver={followDriver}
-          routeColor={BLUE}
-          routeDashed={isOnPickupLeg}
-          theme="light"
-        />
+    <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, width: '100%', background: isDark ? '#0e0e10' : '#F8F9FA', overflow: 'hidden' }}>
+      <div ref={containerRef} style={{ width: '100%', height: '100%' }} />
+      {(mapFallbackReason || accuracy != null) && <div role="status" style={{ position: 'absolute', top: 8, left: 12, right: 72, zIndex: 2, padding: '8px 12px', borderRadius: 10, background: mapFallbackReason || (accuracy != null && accuracy > 100) ? '#FFF4CE' : '#E8F5E9', color: mapFallbackReason || (accuracy != null && accuracy > 100) ? '#663C00' : '#14532D', fontSize: 12, fontWeight: 700 }}>{mapFallbackReason || (accuracy != null ? `GPS accuracy ±${Math.round(accuracy)}m${accuracy > 100 ? '. Map is active; waiting for a more precise fix.' : ''}` : '')}</div>}
+      <div style={{ position: 'absolute', top: 80, right: 12, zIndex: 500, display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <button onClick={() => mapRef.current?.zoomIn()} style={{ width: 44, height: 44, borderRadius: 12, background: isDark ? '#1c1c1e' : '#ffffff', color: isDark ? 'white' : '#111111', border: `1px solid ${isDark ? '#333' : '#ddd'}`, fontSize: 22, fontWeight: 900, display: 'grid', placeItems: 'center', boxShadow: '0 4px 16px rgba(0,0,0,.14)' }}>+</button>
+        <button onClick={() => mapRef.current?.zoomOut()} style={{ width: 44, height: 44, borderRadius: 12, background: isDark ? '#1c1c1e' : '#ffffff', color: isDark ? 'white' : '#111111', border: `1px solid ${isDark ? '#333' : '#ddd'}`, fontSize: 22, fontWeight: 900, display: 'grid', placeItems: 'center', boxShadow: '0 4px 16px rgba(0,0,0,.14)' }}>−</button>
       </div>
-      <button onClick={onBack} style={{ position: 'absolute', top: 'calc(env(safe-area-inset-top) + 14px)', left: 14, zIndex: 5, minWidth: 46, minHeight: 46, border: 0, borderRadius: 14, background: '#111827', color: 'white', fontSize: 18, fontWeight: 700 }}>←</button>
-      <button onClick={() => void sendSos()} style={{ position: 'absolute', top: 'calc(env(safe-area-inset-top) + 14px)', right: 14, zIndex: 5, minWidth: 46, minHeight: 46, border: 0, borderRadius: 14, background: '#dc2626', color: 'white', fontSize: 18, fontWeight: 800 }}>SOS</button>
-      <section style={{ position: 'absolute', top: 'calc(env(safe-area-inset-top) + 12px)', left: 68, right: 68, zIndex: 4, minHeight: 78, borderRadius: 16, background: BLUE, color: 'white', display: 'flex', alignItems: 'center', gap: 14, padding: '12px 16px', boxShadow: '0 8px 24px #0005' }}>
-        <div style={{ width: 42, height: 42, flex: 'none', borderRadius: 12, background: 'rgba(255,255,255,0.2)', display: 'grid', placeItems: 'center', color: 'white', fontSize: 26 }}>{turnArrow}</div>
-        <div style={{ minWidth: 0 }}>
-          <div style={{ fontSize: 16, fontWeight: 800, lineHeight: 1.25 }}>{distanceLabel ? `${distanceLabel} — ` : ''}{instruction}</div>
-          <div style={{ color: '#DCE9FF', fontSize: 13, marginTop: 5 }}>{etaSeconds !== null ? `${Math.floor(etaSeconds / 60)}:${String(etaSeconds % 60).padStart(2, '0')} to ${isOnPickupLeg ? 'pickup' : 'dropoff'}` : 'Finding route'} • {routeData ? `${routeData.distanceKm.toFixed(1)}km` : ''}</div>
-        </div>
-      </section>
-      <div style={{ position: 'absolute', right: 14, bottom: 'calc(42dvh + 24px)', zIndex: 4, display: 'grid', gap: 10 }}>
-        <button onClick={() => { setFollowDriver(true) }} style={{ width: 48, height: 48, border: 0, borderRadius: 16, background: followDriver ? BLUE : 'white', boxShadow: '0 3px 14px #0003', fontWeight: 800, color: followDriver ? 'white' : BLUE }}>◎</button>
-        <button onClick={() => setThreeDimensional(v => !v)} style={{ width: 48, height: 48, border: 0, borderRadius: 16, background: threeDimensional ? BLUE : 'white', boxShadow: '0 3px 14px #0003', fontWeight: 800, color: threeDimensional ? 'white' : BLUE }}>{threeDimensional ? '3D' : '2D'}</button>
-        <button onClick={() => setVoiceOn(v => !v)} style={{ width: 48, height: 48, border: 0, borderRadius: 16, background: voiceOn ? BLUE : 'white', boxShadow: '0 3px 14px #0003', fontWeight: 800, color: voiceOn ? 'white' : BLUE, fontSize: 18 }}>{voiceOn ? '🔊' : '🔇'}</button>
-      </div>
-      <section style={{ position: 'absolute', left: 0, right: 0, bottom: 0, zIndex: 3, padding: '18px 20px calc(20px + env(safe-area-inset-bottom))', borderRadius: '24px 24px 0 0', background: '#fff', boxShadow: '0 -8px 32px #0002', maxHeight: '42dvh', overflowY: 'auto' }}>
-        <div style={{ width: 42, height: 4, borderRadius: 4, background: '#d1d5db', margin: '-6px auto 15px' }} />
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <div><div style={{ color: BLUE, textTransform: 'uppercase', fontSize: 11, fontWeight: 800 }}>{isOnPickupLeg ? 'Heading to pickup' : 'Passenger on board'}</div><div style={{ fontSize: 19, fontWeight: 800, marginTop: 3 }}>{isOnPickupLeg ? ride.pickup_address : ride.dropoff_address}</div></div>
-          <div style={{ textAlign: 'right' }}><div style={{ fontSize: 21, fontWeight: 900, color: BLUE }}>{etaSeconds !== null ? `${Math.floor(etaSeconds / 60)} min` : '--'}</div><div style={{ color: '#6b7280', fontSize: 12 }}>{routeData?.distanceKm.toFixed(1) || '0'} km</div></div>
-        </div>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: BLUE_LIGHT, padding: '10px 12px', borderRadius: 12, marginTop: 12 }}>
-          <div><div style={{ fontWeight: 800 }}>{passenger?.full_name || 'Passenger'}</div><div style={{ fontSize: 12, color: '#6b7280' }}>Fare: R{(ride as any).fare_amount ?? (ride as any).fare ?? '—'} • {isArrived ? `Waiting ${Math.floor(waitedSeconds / 60)}:${String(waitedSeconds % 60).padStart(2, '0')}` : rideStatus}</div></div>
-          {passenger?.phone && <a href={`tel:${toTel(passenger.phone)}`} style={{ padding: '10px 14px', borderRadius: 10, background: BLUE, color: 'white', fontWeight: 800, textDecoration: 'none' }}>📞 Call</a>}
-        </div>
-        {isArrived && !canNoShow && <p style={{ fontSize: 13, color: '#b45309', background: '#fef3c7', padding: '8px 10px', borderRadius: 8, marginTop: 10 }}>Waiting for passenger... No-show available in {Math.floor(waitLeft / 60)}:{String(waitLeft % 60).padStart(2, '0')}</p>}
-        {['accepted', 'arrived', 'driver_arriving', 'driver_arrived'].includes(rideStatus) && <button disabled={actionBusy} onClick={() => setShowCancelReasonSheet(true)} style={{ width: '100%', minHeight: 48, marginTop: 10, border: '1px solid #fecaca', borderRadius: 12, background: '#fef2f2', color: '#b91c1c', fontWeight: 800 }}>{actionBusy ? 'Cancelling…' : canNoShow ? 'Cancel - Passenger No-Show' : 'Cancel Trip'}</button>}
-        {isOnPickupLeg && !isArrived && <button disabled={actionBusy} onClick={() => void updateRideStatus('arrived')} style={{ width: '100%', minHeight: 50, marginTop: 16, border: 0, borderRadius: 14, background: BLUE, color: 'white', fontSize: 15, fontWeight: 800 }}>{actionBusy ? 'Updating…' : 'I have arrived'}</button>}
-        {isArrived && <button disabled={actionBusy} onClick={() => void updateRideStatus('in_progress')} style={{ width: '100%', minHeight: 50, marginTop: 16, border: 0, borderRadius: 14, background: BLUE, color: 'white', fontSize: 15, fontWeight: 800 }}>{actionBusy ? 'Updating…' : 'Start Trip → Passenger In'}</button>}
-        {rideStatus === 'in_progress' && <div style={{ marginTop: 16, textAlign: 'center', color: '#6b7280' }}>Drive to destination - Complete in DriverHome</div>}
-      </section>
-      {(rideError || locationError || routeError) && <div style={{ position: 'absolute', zIndex: 6, left: 12, right: 12, top: 'calc(env(safe-area-inset-top) + 102px)', padding: '10px 12px', borderRadius: 12, background: '#fee2e2', color: '#991b1b', fontSize: 13 }}>{[rideError, locationError, routeError].filter(Boolean).join(' · ')}</div>}
-      <DriverCancelReasonSheet open={showCancelReasonSheet} busy={actionBusy} onClose={() => setShowCancelReasonSheet(false)} onSelect={reason => void cancelTrip(reason)} />
-    </main>
+    </div>
   )
 }
