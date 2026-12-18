@@ -2,27 +2,36 @@ import './styles.css'
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import App from './App'
-import { isSupabaseConfigured } from './lib/supabase'
+import { isSupabaseConfigured, supabase } from './lib/supabase'
 
 const BLUE = '#0066FF'
 const BLUE_DARK = '#0052CC'
 const SUPPORT_WA = '27641018991'
 
 const THEME_KEY = 'buddyride-theme'
-export type BuddyTheme = 'light'
+// FIXED: Was 'light' only - DriverHome dark toggle was instantly forced back to light by applyTheme()
+export type BuddyTheme = 'light' | 'dark'
 
 function applyTheme() {
   try {
-    localStorage.setItem(THEME_KEY, 'light')
-    document.documentElement.setAttribute('data-theme', 'light')
-    document.documentElement.classList.remove('ride-app--dark')
-    document.documentElement.classList.add('ride-app--light')
-    document.documentElement.style.colorScheme = 'light'
+    // FIXED: Respect stored theme - was forcing 'light' on every load / storage / theme-changed event
+    const stored = localStorage.getItem(THEME_KEY)
+    const theme: BuddyTheme = stored === 'dark' ? 'dark' : 'light'
+    localStorage.setItem(THEME_KEY, theme)
+    document.documentElement.setAttribute('data-theme', theme)
+    document.documentElement.classList.remove('ride-app--dark', 'ride-app--light')
+    document.documentElement.classList.add(theme === 'dark' ? 'ride-app--dark' : 'ride-app--light')
+    document.documentElement.style.colorScheme = theme
   } catch {}
 }
 
-;(window as any).__setBuddyTheme = () => { applyTheme() }
-;(window as any).__getBuddyTheme = (): BuddyTheme => 'light'
+;(window as any).__setBuddyTheme = (t?: BuddyTheme) => {
+  try { if (t === 'dark' || t === 'light') localStorage.setItem(THEME_KEY, t) } catch {}
+  applyTheme()
+}
+;(window as any).__getBuddyTheme = (): BuddyTheme => {
+  try { return localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light' } catch { return 'light' }
+}
 
 applyTheme()
 
@@ -50,6 +59,7 @@ window.addEventListener('buddyride-theme-changed', () => {
 try {
   const legacy = localStorage.getItem('buddy_theme')
   if ((legacy === 'dark' || legacy === 'light') && !localStorage.getItem(THEME_KEY)) {
+    localStorage.setItem(THEME_KEY, legacy)
     applyTheme()
   }
 } catch {}
@@ -96,8 +106,10 @@ class ErrorBoundary extends React.Component<{ children: React.ReactNode }, { has
     this.setState({ hasError: false, error: null })
     window.location.reload()
   }
-  handleHardReset = () => {
+  handleHardReset = async () => {
     try {
+      // FIXED: Sign out first - was only deleting sb-* keys, session could survive in memory / IndexedDB
+      await supabase.auth.signOut().catch(() => {})
       localStorage.removeItem('buddyride_pending_role')
       ;(window as any).__buddyride_role = undefined
       const keys: string[] = []
@@ -108,7 +120,7 @@ class ErrorBoundary extends React.Component<{ children: React.ReactNode }, { has
       keys.forEach(k => localStorage.removeItem(k))
       sessionStorage.clear()
       if ('caches' in window) {
-        void caches.keys().then(names => Promise.all(names.map(n => caches.delete(n))))
+        await caches.keys().then(names => Promise.all(names.map(n => caches.delete(n)))).catch(() => {})
       }
     } catch {}
     window.location.href = '/'

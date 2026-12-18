@@ -4,12 +4,14 @@ import { supabase } from '../lib/supabase'
 
 const CATEGORIES: Record<string, { label: string, seats: string, icon: string }> = {
   buddy_lite: { label: 'Buddy Lite', seats: '2 seats', icon: '🛺' },
-  buddy_plus: { label: 'Buddy Plus', seats: '3 seats', icon: '🚗' },
+  // FIXED: Was '3 seats' - Buddy Plus is 4 seats everywhere else
+  buddy_plus: { label: 'Buddy Plus', seats: '4 seats', icon: '🚗' },
   buddy_max: { label: 'Buddy Max', seats: '7 seats', icon: '🚐' },
   buddy: { label: 'Buddy Lite', seats: '2 seats', icon: '🛺' },
   go: { label: 'Buddy Lite', seats: '2 seats', icon: '🛺' },
   economy: { label: 'Buddy Lite', seats: '2 seats', icon: '🛺' },
-  comfort: { label: 'Buddy Plus', seats: '3 seats', icon: '🚗' },
+  // FIXED: Was '3 seats' - comfort maps to Buddy Plus = 4 seats
+  comfort: { label: 'Buddy Plus', seats: '4 seats', icon: '🚗' },
   xl: { label: 'Buddy Max', seats: '7 seats', icon: '🚐' },
   buddy_xl: { label: 'Buddy Max', seats: '7 seats', icon: '🚐' },
   buddy_family: { label: 'Buddy Max', seats: '7 seats', icon: '🚐' },
@@ -18,10 +20,8 @@ function categoryFor(raw: string | null | undefined) {
   const v = String(raw || '').toLowerCase().trim()
   return CATEGORIES[v] || CATEGORIES.buddy_plus
 }
-// FIX: verified + approved = same thing
 function isApprovedStatus(s: string | null | undefined) {
   const v = String(s || '').toLowerCase().trim()
-  // FIXED: Include VERIFIED_APPROVED / ACCEPTED - was missing them
   return v === 'verified' || v === 'approved' || v === 'approved_to_drive' || v === 'verified_approved' || v === 'accepted'
 }
 function isApprovedDocStatus(s: string | null | undefined, vStatus?: string | null) {
@@ -87,7 +87,6 @@ export function AdminDrivers() {
     const ids = rows.map(r => r.id)
     let countMap: Record<string, { total: number, approved: number }> = {}
     if (ids.length) {
-      // FIXED: Select doc_type so we can count DISTINCT types - was counting duplicate rows
       const { data: docs } = await supabase.from('driver_documents').select('driver_id,doc_type,document_type,status,verification_status').in('driver_id', ids)
       const seen = new Set<string>()
       for (const d of docs || []) {
@@ -98,7 +97,6 @@ export function AdminDrivers() {
         seen.add(key)
         const c = countMap[d.driver_id] || (countMap[d.driver_id] = { total: 0, approved: 0 })
         c.total++
-        // FIX: Count VERIFIED + APPROVED
         if (isApprovedDocStatus(d.status, (d as any).verification_status)) c.approved++
       }
     }
@@ -108,24 +106,52 @@ export function AdminDrivers() {
 
   useEffect(() => { void load() }, [])
 
-  // FIX: Admin-only approval - RPC + DIRECT fallback, no SQL
   async function approveDriver(id: string, name?: string) {
     if (!confirm(`Approve ${name || 'this driver'}? He will be able to Go Online. All docs + vehicle + zones + ride type must already be verified.`)) return
     setActingId(id)
     try {
-      // Try RPC - may not set profiles.is_verified
+      // FIXED: Guard - re-check from DB, don't approve incomplete driver on stale UI / misclick
+      const [docsRes, vehRes, profRes] = await Promise.all([
+        supabase.from('driver_documents').select('doc_type,document_type,status,verification_status').eq('driver_id', id),
+        supabase.from('driver_vehicles').select('*').eq('driver_id', id).maybeSingle(),
+        supabase.from('profiles').select('service_zones,ride_type').eq('id', id).single(),
+      ])
+      if (docsRes.error) throw docsRes.error
+      const seen = new Set<string>()
+      let approvedCount = 0
+      let totalCount = 0
+      for (const d of docsRes.data || []) {
+        const k = String((d as any).doc_type || (d as any).document_type || '').toLowerCase().trim()
+        if (!k || seen.has(k)) continue
+        seen.add(k); totalCount++
+        if (isApprovedDocStatus(d.status, (d as any).verification_status)) approvedCount++
+      }
+      const v: any = vehRes.data
+      const zones = (v?.service_zones?.length ? v.service_zones : (profRes.data as any)?.service_zones) || []
+      const ride = v?.ride_type || (profRes.data as any)?.ride_type
+      const blocking: string[] = []
+      if (totalCount === 0 || approvedCount < totalCount) blocking.push(`Docs not all verified: ${approvedCount}/${totalCount}`)
+      if (!v || !v.vehicle_year || !(v.make_model || '')?.trim() || !(v.colour || '')?.trim() || !(v.registration || '')?.trim()) blocking.push('Vehicle Details missing')
+      if (!zones.length) blocking.push('Service Area missing')
+      if (!ride) blocking.push('Ride Type missing')
+      if (blocking.length) { alert(`Cannot approve - ${blocking.join(' · ')}`); return }
+
       try { await supabase.rpc('admin_set_driver_verification', { p_driver_id: id, p_approve: true, p_rejection_reason: null }) } catch {}
-      // FIX: Direct updates - this is what driver app checks for GO ONLINE
       const now = new Date().toISOString()
       const [p1, p2, p3] = await Promise.all([
         supabase.from('profiles').update({ is_verified: true, verification_status: 'verified', is_approved: true, verified_at: now } as any).eq('id', id),
         supabase.from('driver_vehicles').update({ is_approved: true, verification_status: 'verified' } as any).eq('driver_id', id),
-        // FIXED: Only normalize already-approved docs - was mass-approving pending docs
-        supabase.from('driver_documents').update({ status: 'VERIFIED', verification_status: 'VERIFIED' } as any).eq('driver_id', id).in('status', ['VERIFIED', 'APPROVED', 'verified', 'approved']),
+        // FIXED: Lowercase 'approved' - DB check constraint rejects UPPERCASE 'VERIFIED'. Was mass-approving pending docs, now only normalizes already-approved.
+        supabase.from('driver_documents').update({ status: 'approved', verification_status: 'approved' } as any).eq('driver_id', id).in('status', ['VERIFIED', 'APPROVED', 'verified', 'approved']),
       ])
+      // FIXED: Was only checking p1 - vehicle / doc failures were silently ignored
       if (p1.error) { alert(`Approve failed: ${p1.error.message}`); return }
+      if (p2.error) { alert(`Approve failed - vehicle: ${p2.error.message}`); return }
+      if (p3.error) { alert(`Approve failed - docs: ${p3.error.message}`); return }
       setMsg(`✅ ${name || 'Driver'} approved in Admin - can now Go Online (after bundle).`)
       await load()
+    } catch (e: any) {
+      alert(`Approve failed: ${e?.message || String(e)}`)
     } finally { setActingId(null) }
   }
 
@@ -135,17 +161,16 @@ export function AdminDrivers() {
     setActingId(id)
     try {
       try { await supabase.rpc('admin_set_driver_verification', { p_driver_id: id, p_approve: false, p_rejection_reason: reason.trim() }) } catch {}
-      // FIX: Direct reject - keeps profile + docs in sync
       const { error: fb } = await supabase.from('profiles').update({ is_verified: false, is_approved: false, verification_status: 'rejected', verification_rejection_reason: reason.trim() } as any).eq('id', id)
-      // FIXED: Only reject PENDING docs - was rejecting already-VERIFIED docs too
-      await supabase.from('driver_documents').update({ status: 'REJECTED', verification_status: 'REJECTED', rejection_reason: reason.trim() } as any).eq('driver_id', id).eq('status', 'PENDING')
+      // FIXED: Lowercase 'rejected' (DB constraint) + both PENDING / pending - was missing lowercase pending docs
+      const { error: docErr } = await supabase.from('driver_documents').update({ status: 'rejected', verification_status: 'rejected', rejection_reason: reason.trim() } as any).eq('driver_id', id).in('status', ['PENDING', 'pending'])
       if (fb) { alert(`Reject failed: ${fb.message}`); return }
+      if (docErr) { alert(`Reject failed - docs: ${docErr.message}`); return }
       await load()
     } finally { setActingId(null) }
   }
 
   const filtered = drivers.filter(d => {
-    // FIX: approved = verified OR approved OR is_verified true
     const approved = isApprovedStatus(d.verification_status) || d.is_verified === true
     if (filter === 'pending') return !approved
     if (filter === 'approved') return approved
@@ -190,7 +215,7 @@ export function AdminDrivers() {
               const mismatch = d.vehicle_ride_type && d.ride_type && String(d.vehicle_ride_type).toLowerCase() !== String(d.ride_type).toLowerCase()
               const isActing = actingId === d.id
               const approved = isApprovedStatus(d.verification_status) || d.is_verified === true
-              const isStuck = !approved && d.approved_docs >= 15 // 15/15 VERIFIED but not approved
+              const isStuck = !approved && d.approved_docs >= 15
               return (
                 <tr key={d.id} style={{ borderTop: '1px solid #EAECF0', background: isStuck ? '#FFF7ED' : 'transparent' }}>
                   <td style={{ padding: 12 }}><strong>{d.full_name}</strong>{isStuck && <div style={{ fontSize: 10, color: '#B42318', fontWeight: 800 }}>⚠️ STUCK - 15/15 but WAITING - Click Fix</div>}<br /><span style={{ color: '#667085', fontSize: 11 }}>{d.email}</span><br /><span style={{ fontSize: 10, color: '#98A2B3' }}>{d.id.slice(0, 8)}...</span></td>

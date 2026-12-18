@@ -8,12 +8,14 @@ const SUPPORT_WA = '27641018991'
 
 const CATEGORY_LABELS: Record<string, string> = {
   buddy_lite: 'Buddy Lite (2 seats)',
-  buddy_plus: 'Buddy (4 seats) - POPULAR',
+  // FIXED: Was 4 seats - Buddy Plus = 3 seats (Lite 2 / Plus 3 / Max 7)
+  buddy_plus: 'Buddy (3 seats) - POPULAR',
   buddy_max: 'Buddy XL (7 seats)',
 }
 const CATEGORY_SEATS: Record<string, number> = {
   buddy_lite: 2,
-  buddy_plus: 4,
+  // FIXED: Was 4 - sent to start-bundle-checkout, so backend also got wrong seats
+  buddy_plus: 3,
   buddy_max: 7,
 }
 
@@ -61,7 +63,6 @@ export function DriverBundlePurchase({ profile, onBack }: { profile: Profile; on
         .eq('driver_id', profile.id)
         .eq('status', 'active')
         .gt('trips_remaining', 0)
-        // FIXED: Include NULL expiry - was .gt('expires_at', now) only, zeroed no-expiry bundles
         .or(`expires_at.gt.${new Date().toISOString()},expires_at.is.null`)
       if (error) throw error
       const total = (data as any[]).reduce((sum, b) => sum + Number(b.trips_remaining || 0), 0)
@@ -94,7 +95,6 @@ export function DriverBundlePurchase({ profile, onBack }: { profile: Profile; on
           validDays: Number(row.valid_days),
         }))
         .filter(bundle => Number.isSafeInteger(bundle.id) && bundle.id > 0 && bundle.trips > 0 && bundle.price > 0 && bundle.validDays > 0)
-        // FIX: Sort by trips first, then Lite -> Buddy -> XL
         .sort((a, b) => {
           if (a.trips !== b.trips) return a.trips - b.trips
           return CATEGORY_ORDER[a.category] - CATEGORY_ORDER[b.category]
@@ -110,12 +110,8 @@ export function DriverBundlePurchase({ profile, onBack }: { profile: Profile; on
   }
 
   useEffect(() => {
-    // FIXED: Paystack return was ignored if URL was not exactly ?bundle_payment=verify&reference=...
-    // Now: check search + hash, accept reference OR trxref, accept bundle_payment=verify OR bare reference.
-    // This is why verify-bundle-payment logs were "No results found" - verify never ran.
     const getParams = () => {
       const search = new URLSearchParams(window.location.search)
-      // SPA hash routing: #/driver/bundle?reference=...
       if (window.location.hash.includes('?')) {
         const hashQuery = window.location.hash.split('?')[1] || ''
         const hashParams = new URLSearchParams(hashQuery)
@@ -126,7 +122,6 @@ export function DriverBundlePurchase({ profile, onBack }: { profile: Profile; on
     const params = getParams()
     const reference = params.get('reference') || params.get('trxref') || params.get('trxref'.toUpperCase()) || ''
     const bundlePayment = params.get('bundle_payment')
-    // Only verify if we actually came back from Paystack - reference starting with BR_ is ours
     const looksLikePaystackReturn = Boolean(reference && reference.startsWith('BR_'))
     const explicitVerify = bundlePayment === 'verify'
     if (!looksLikePaystackReturn && !explicitVerify) return
@@ -134,7 +129,6 @@ export function DriverBundlePurchase({ profile, onBack }: { profile: Profile; on
     let active = true
     setMsg('Confirming your Paystack payment securely…')
     setIsError(false)
-    // FIXED: Don't clean URL before verify - if component remounts we lose the reference. Clean AFTER success/fail.
     ;(async () => {
       try {
         const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string
@@ -142,7 +136,6 @@ export function DriverBundlePurchase({ profile, onBack }: { profile: Profile; on
         const { data: { session } } = await supabase.auth.getSession()
         let lastError = ''
         let data: any = null
-        // Retry 3 times - Paystack webhook / verify can be slow right after redirect
         for (let attempt = 0; attempt < 3; attempt++) {
           const res = await fetch(`${supabaseUrl}/functions/v1/verify-bundle-payment`, {
             method: 'POST',
@@ -155,10 +148,8 @@ export function DriverBundlePurchase({ profile, onBack }: { profile: Profile; on
           if (attempt < 2) await new Promise(r => setTimeout(r, 2000))
         }
         if (!active) return
-        // Clean URL now, after verify - so refresh doesn't re-verify
         const clean = new URL(window.location.href)
         clean.searchParams.delete('bundle_payment'); clean.searchParams.delete('reference'); clean.searchParams.delete('trxref')
-        // Also clean hash query if present
         if (clean.hash.includes('?')) clean.hash = clean.hash.split('?')[0]
         window.history.replaceState({}, '', clean.toString())
         if (data?.paid !== true && data?.status !== 'success') {

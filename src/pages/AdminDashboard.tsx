@@ -8,7 +8,8 @@ const BLUE_DARK = '#0052CC'
 
 const CATEGORIES = [
   { id: 'buddy_lite', name: 'Buddy Lite', icon: '🛺', seats: '2 seats' },
-  { id: 'buddy_plus', name: 'Buddy Plus', icon: '🚗', seats: '3 seats' },
+  // FIXED: Was '3 seats' - Buddy Plus is 4 seats everywhere else (bundles, rider app, AdminBundles)
+  { id: 'buddy_plus', name: 'Buddy Plus', icon: '🚗', seats: '4 seats' },
   { id: 'buddy_max', name: 'Buddy Max', icon: '🚐', seats: '7 seats' },
 ]
 function normalizeCategory(raw: string | null | undefined) {
@@ -34,6 +35,9 @@ const BUNDLE_LABELS: Record<string, string> = {
   buddy_max: 'Buddy XL (7 seats)',
 }
 
+// FIXED: All statuses a driver can be in while waiting - was only pending/pending_verification, submitted/under_review/in_review drivers were invisible to Admin
+const PENDING_STATUSES = ['pending', 'pending_verification', 'submitted', 'under_review', 'in_review']
+
 export function AdminDashboard({ onBack, onDocs, onAdminModule }: { onBack: () => void; onDocs: (driverId: string) => void; onAdminModule?: (m: AdminModule) => void }) {
   const [authorization, setAuthorization] = useState<'checking' | 'authorized' | 'unauthorized'>('checking')
   const [stats, setStats] = useState({ todayRides: 0, activeDrivers: 0, revenue: 0, pendingDrivers: 0 })
@@ -54,7 +58,6 @@ export function AdminDashboard({ onBack, onDocs, onAdminModule }: { onBack: () =
 
   const [bundles, setBundles] = useState<BundlePrice[]>([])
 
-  // Light theme - was dark #0e0e10, fights rest of app
   const bg = '#F8F9FA'
   const bgCard = '#fff'
   const bg2 = '#F2F4F7'
@@ -116,7 +119,6 @@ export function AdminDashboard({ onBack, onDocs, onAdminModule }: { onBack: () =
       is_active: Boolean(bundle.is_active),
     })))
   }
-  // FIXED: Bundle prices are LOCKED - removed updateBundle(). Was editable here but AdminBundles says blocked by trigger.
 
   async function fixDriverApproval(driverId: string, name: string) {
     if (!confirm(`FIX APPROVAL for ${name}?\n\nThis will set in Admin (no SQL):\n- profiles.is_verified = true\n- verification_status = verified\n- driver_vehicles.is_approved = true\n\nPending docs are NOT auto-approved.`)) return
@@ -127,10 +129,12 @@ export function AdminDashboard({ onBack, onDocs, onAdminModule }: { onBack: () =
       const [p1, p2, p3] = await Promise.all([
         supabase.from('profiles').update({ is_verified: true, verification_status: 'verified', is_approved: true, verified_at: now } as any).eq('id', driverId),
         supabase.from('driver_vehicles').update({ is_approved: true, verification_status: 'verified' } as any).eq('driver_id', driverId),
-        // FIXED: Only normalize already-approved docs - was mass-approving PENDING docs
         supabase.from('driver_documents').update({ status: 'VERIFIED', verification_status: 'VERIFIED' } as any).eq('driver_id', driverId).in('status', ['VERIFIED', 'APPROVED', 'verified', 'approved']),
       ])
+      // FIXED: Was only checking p1 - if driver_vehicles update failed, msg still said FIXED but driver still stuck
       if (p1.error) throw p1.error
+      if (p2.error) throw new Error(`Vehicle approval failed: ${p2.error.message}`)
+      if (p3.error) throw new Error(`Doc normalize failed: ${p3.error.message}`)
       setMsg(`✅ ${name} FIXED in Admin - driver can now Go Online (after bundle).`)
       await load()
     } catch (e: any) { setMsg(`Fix failed: ${e?.message || String(e)}`) }
@@ -147,7 +151,7 @@ export function AdminDashboard({ onBack, onDocs, onAdminModule }: { onBack: () =
         supabase.from('profiles')
           .select('id,full_name,email,phone_number,verification_status,avatar_url,created_at,role,ride_type,is_verified')
           .eq('role', 'driver')
-          .in('verification_status', ['pending', 'pending_verification'])
+          .in('verification_status', PENDING_STATUSES)
           .order('created_at', { ascending: true }),
         supabase.from('profiles')
           .select('id,full_name,email,phone_number,verification_status,avatar_url,created_at,role,ride_type,is_verified')
@@ -156,7 +160,7 @@ export function AdminDashboard({ onBack, onDocs, onAdminModule }: { onBack: () =
         supabase.from('profiles')
           .select('id,full_name,email,phone_number,verification_status,avatar_url,created_at,role')
           .eq('role', 'passenger')
-          .in('verification_status', ['pending', 'pending_verification'])
+          .in('verification_status', PENDING_STATUSES)
           .order('created_at', { ascending: true }),
         supabase.from('profiles')
           .select('id,full_name,email,phone_number,verification_status,avatar_url,created_at,role,ride_type')

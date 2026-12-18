@@ -124,7 +124,7 @@ function getMapboxToken(): string | null {
   for (const c of candidates) { if (typeof c === 'string') { const cleaned = c.trim().replace(/^["']|["']$/g, '').trim(); if (cleaned.startsWith('pk.')) return cleaned } }
   return null
 }
-export function DriverMapboxMap({ center, driverLocation, accuracy, route, bearing = 0, followDriver = true, onMapMove, theme = 'light', routeColor = BLUE, routeDashed = false, bottomOffset = 0 }: Props) {
+export function DriverMapboxMap({ center, driverLocation, accuracy, route, bearing = 0, speedKmh = 0, followDriver = true, onMapMove, theme = 'light', routeColor = BLUE, routeDashed = false, bottomOffset = 0 }: Props) {
   const [mapFailed, setMapFailed] = useState(false)
   const [mapFallbackReason, setMapFallbackReason] = useState('')
   const mapRef = useRef<mapboxgl.Map | null>(null)
@@ -136,6 +136,7 @@ export function DriverMapboxMap({ center, driverLocation, accuracy, route, beari
   const animRef = useRef<number | null>(null)
   const currentPos = useRef<[number, number] | null>(null)
   const currentBearing = useRef(0)
+  const currentMapBearing = useRef(0)
   const routeRef = useRef(route)
   const routeCoordsRef = useRef<[number, number][]>([])
   const lastRouteKey = useRef('')
@@ -191,7 +192,8 @@ export function DriverMapboxMap({ center, driverLocation, accuracy, route, beari
       mapboxgl.accessToken = token
       const start: [number, number] = isValidLocation(driverLocation) ? [Number(driverLocation[0]), Number(driverLocation[1])] : isValidLocation(center) ? [Number(center![0]), Number(center![1])] : [29.4689, -23.9045] as any
       setMapFailed(false); setMapFallbackReason('')
-      const map = new mapboxgl.Map({ container: containerRef.current, style: theme === 'dark' ? 'mapbox://styles/mapbox/navigation-night-v1' : 'mapbox://styles/mapbox/navigation-day-v1', center: start, zoom: 16.5, attributionControl: false, maxBounds: MAX_BOUNDS as any, maxZoom: 17, minZoom: 10, fadeDuration: 0 })
+      // FIXED: Was pitch 0 / no bearing - Mapbox defaults to North-Up flat. Google Nav uses pitch 60 + heading-up.
+      const map = new mapboxgl.Map({ container: containerRef.current, style: theme === 'dark' ? 'mapbox://styles/mapbox/navigation-night-v1' : 'mapbox://styles/mapbox/navigation-day-v1', center: start, zoom: 16.5, pitch: 60, bearing: 0, attributionControl: false, maxBounds: MAX_BOUNDS as any, maxZoom: 17, minZoom: 10, fadeDuration: 0 })
       mapRef.current = map; lastTheme.current = theme; map.setPadding(getPadding())
       map.on('movestart', (e: any) => { if (e.originalEvent) onMapMoveRef.current?.() })
       map.on('load', () => { tryDraw(false) })
@@ -206,7 +208,7 @@ export function DriverMapboxMap({ center, driverLocation, accuracy, route, beari
     try {
       const centerNow = map.getCenter(); const zoomNow = map.getZoom(); const bearingNow = map.getBearing()
       map.setStyle(theme === 'dark' ? 'mapbox://styles/mapbox/navigation-night-v1' : 'mapbox://styles/mapbox/navigation-day-v1')
-      map.once('style.load', () => { map.setPadding(getPadding()); map.jumpTo({ center: [centerNow.lng, centerNow.lat], zoom: zoomNow, bearing: bearingNow, padding: getPadding() }); tryDraw(false); if (markerRef.current && currentPos.current) markerRef.current.addTo(map) })
+      map.once('style.load', () => { map.setPadding(getPadding()); map.jumpTo({ center: [centerNow.lng, centerNow.lat], zoom: zoomNow, bearing: bearingNow, pitch: 60, padding: getPadding() }); tryDraw(false); if (markerRef.current && currentPos.current) markerRef.current.addTo(map) })
     } catch (e) { console.error('[DriverMap] theme switch failed', e) }
   }, [theme])
   useEffect(() => {
@@ -224,27 +226,34 @@ export function DriverMapboxMap({ center, driverLocation, accuracy, route, beari
     const { snapped, heading } = snapToRoute(raw, routeCoordsRef.current)
     const offRoute = routeCoordsRef.current.length < 2 ? true : Math.hypot(raw[0] - snapped[0], raw[1] - snapped[1]) * 111000 > 40
     const lngLat: [number, number] = offRoute ? raw : snapped
-    const useBearing = offRoute ? bearing : heading
+    // FIXED: Was using raw `bearing` prop even when stopped - caused 180 flip at robots.
+    // Now: only trust heading when actually moving. Below 7km/h, keep last heading.
+    const moving = (speedKmh ?? 0) >= 7
+    const useBearing = offRoute ? (moving ? bearing : currentBearing.current) : (moving ? heading : currentBearing.current)
     if (currentPos.current) { const dLat = (lngLat[1] - currentPos.current[1]) * 111000; const dLng = (lngLat[0] - currentPos.current[0]) * 98000; if (Math.hypot(dLat, dLng) < 5) return }
     lastGPSAt.current = now
     if (!markerRef.current) {
-      const el = document.createElement('div'); el.style.width = '48px'; el.style.height = '48px'; el.style.background = BLUE; el.style.borderRadius = '14px'; el.style.border = '3px solid white'; el.style.boxShadow = '0 6px 20px rgba(0,0,0,0.4)'; el.style.display = 'grid'; el.style.placeItems = 'center'; el.style.transform = `rotate(${useBearing}deg)`
+      const el = document.createElement('div'); el.style.width = '48px'; el.style.height = '48px'; el.style.background = BLUE; el.style.borderRadius = '14px'; el.style.border = '3px solid white'; el.style.boxShadow = '0 6px 20px rgba(0,0,0,0.4)'; el.style.display = 'grid'; el.style.placeItems = 'center'; el.style.transform = `rotate(0deg)`
       const arrow = document.createElement('div'); arrow.textContent = '▲'; arrow.style.color = 'white'; arrow.style.fontSize = '22px'; el.appendChild(arrow); markerElRef.current = el
-      currentPos.current = lngLat; currentBearing.current = useBearing
-      markerRef.current = new mapboxgl.Marker({ element: el, anchor: 'center' }).setLngLat(lngLat as any).addTo(map); map.jumpTo({ center: lngLat as any, padding: getPadding() }); return
+      currentPos.current = lngLat; currentBearing.current = useBearing; currentMapBearing.current = useBearing
+      // FIXED: Marker no longer rotates - in heading-up mode the whole map rotates, so marker must stay pointing UP.
+      // Old code rotated marker AND kept map north-up = double rotation confusion.
+      markerRef.current = new mapboxgl.Marker({ element: el, anchor: 'center', rotationAlignment: 'map', pitchAlignment: 'map' }).setLngLat(lngLat as any).addTo(map); map.jumpTo({ center: lngLat as any, bearing: useBearing, pitch: 60, padding: getPadding() }); return
     }
-    const start = currentPos.current || lngLat; const startB = currentBearing.current; const startTime = performance.now()
+    const start = currentPos.current || lngLat; const startB = currentBearing.current; const startMapB = currentMapBearing.current; const startTime = performance.now()
     if (animRef.current) cancelAnimationFrame(animRef.current)
     const animate = (now2: number) => {
       const t = Math.min((now2 - startTime) / 600, 1); const eased = 1 - Math.pow(1 - t, 3)
       const lng = start[0] + (lngLat[0] - start[0]) * eased; const lat = start[1] + (lngLat[1] - start[1]) * eased; const b = lerpAngle(startB, useBearing, eased)
       currentPos.current = [lng, lat]; currentBearing.current = b; markerRef.current?.setLngLat([lng, lat] as any)
-      if (markerElRef.current) markerElRef.current.style.transform = `rotate(${b}deg)`
-      if (followRef.current) { try { map.jumpTo({ center: [lng, lat] as any, padding: getPadding() }) } catch {} }
+      // FIXED: Was only moving marker + map center. Now map bearing follows heading, like Google Nav.
+      // Marker stays pointing UP (rotation 0) because map itself rotates underneath it.
+      if (markerElRef.current) markerElRef.current.style.transform = `rotate(0deg)`
+      if (followRef.current) { try { const mapB = lerpAngle(startMapB, useBearing, eased); currentMapBearing.current = mapB; map.jumpTo({ center: [lng, lat] as any, bearing: mapB, pitch: 60, padding: getPadding() }) } catch {} }
       if (t < 1) animRef.current = requestAnimationFrame(animate)
     }
     animRef.current = requestAnimationFrame(animate)
-  }, [driverLocation, bearing])
+  }, [driverLocation, bearing, speedKmh])
   return (
     <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, width: '100%', background: isDark ? '#0e0e10' : '#F8F9FA', overflow: 'hidden' }}>
       <div ref={containerRef} style={{ width: '100%', height: '100%' }} />

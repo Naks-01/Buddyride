@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { supabase, type Profile } from '../lib/supabase'
+import { ADMIN_EMAIL } from '../lib/auth'
 
 type AdminModule = 'admin-dashboard' | 'admin-documents' | 'admin-rides' | 'admin-passengers' | 'admin-finance' | 'admin-support' | 'admin-zones' | 'admin-settings'
 type Props = { profile: Profile, onDocs: () => void, onAdminModule: (page: AdminModule) => void }
@@ -22,7 +23,6 @@ function normalizeCategory(raw: string | null | undefined) {
 }
 function isApprovedStatus(s: string | null | undefined) {
   const v = String(s || '').toLowerCase().trim()
-  // FIXED: Include VERIFIED_APPROVED / ACCEPTED - was missing them
   return v === 'verified' || v === 'approved' || v === 'approved_to_drive' || v === 'verified_approved' || v === 'accepted'
 }
 
@@ -38,7 +38,8 @@ export function AdminHome({ profile, onDocs, onAdminModule }: Props) {
   const [fixingId, setFixingId] = useState<string | null>(null)
   const [msg, setMsg] = useState('')
 
-  const isAdmin = (profile as any)?.role === 'admin' || (profile as any)?.is_admin === true || profile?.email?.toLowerCase().trim() === 'buddyride@outlook.com'
+  // FIXED: No hardcoded admin email - use ADMIN_EMAIL from env via auth.ts
+  const isAdmin = (profile as any)?.role === 'admin' || (profile as any)?.is_admin === true || (ADMIN_EMAIL !== '' && profile?.email?.toLowerCase().trim() === ADMIN_EMAIL)
 
   async function fixDriverApproval(id: string, name: string) {
     if (!confirm(`FIX APPROVAL for ${name}?\n\nAdmin will set:\n- profiles.is_verified = true\n- verification_status = verified\n- driver_vehicles.is_approved = true\n\nAlready-verified docs stay verified. Pending docs are NOT auto-approved.`)) return
@@ -49,10 +50,11 @@ export function AdminHome({ profile, onDocs, onAdminModule }: Props) {
       const [p1, p2, p3] = await Promise.all([
         supabase.from('profiles').update({ is_verified: true, verification_status: 'verified', is_approved: true, verified_at: now } as any).eq('id', id),
         supabase.from('driver_vehicles').update({ is_approved: true, verification_status: 'verified' } as any).eq('driver_id', id),
-        // FIXED: Only normalize already-approved docs - was mass-approving PENDING docs to VERIFIED
         supabase.from('driver_documents').update({ status: 'VERIFIED', verification_status: 'VERIFIED' } as any).eq('driver_id', id).in('status', ['VERIFIED', 'APPROVED', 'verified', 'approved']),
       ])
       if (p1.error) throw p1.error
+      if (p2.error) throw p2.error
+      if (p3.error) throw p3.error
       setMsg(`✅ ${name} FIXED in Admin - can now Go Online.`)
       await load()
     } catch (e: any) { setMsg(`Fix failed: ${e?.message || String(e)}`) }
@@ -80,7 +82,6 @@ export function AdminHome({ profile, onDocs, onAdminModule }: Props) {
         const allDrivers = (allDriversRes.data || []) as any[]
         const ids = allDrivers.map(d => d.id)
         if (ids.length) {
-          // FIXED: Select doc_type so we can count DISTINCT types - was counting duplicate rows
           const { data: docs } = await supabase.from('driver_documents').select('driver_id,doc_type,document_type,status,verification_status').in('driver_id', ids)
           const counts: Record<string, { total: number, verified: number }> = {}
           const seen = new Map<string, Set<string>>()
@@ -110,7 +111,8 @@ export function AdminHome({ profile, onDocs, onAdminModule }: Props) {
       let active = 0
       try {
         const fiveMinAgo = new Date(Date.now() - 5 * 60 * 1000).toISOString()
-        const { data: activeRows } = await supabase.from('driver_locations').select('driver_id').eq('is_online', true).gte('updated_at', fiveMinAgo)
+        // FIXED: Drivers write online status to driver_status (DriverHome), NOT driver_locations. Was always 0.
+        const { data: activeRows } = await supabase.from('driver_status').select('driver_id').eq('is_online', true).gte('updated_at', fiveMinAgo)
         active = new Set((activeRows || []).map(r => r.driver_id)).size
       } catch { active = 0 }
 

@@ -1,7 +1,4 @@
-// src/hooks/useTripFlow.ts
-// Trip end-to-end: accept -> arrived -> start -> complete
-// Kept aside from DriverHome so DriverHome stays clean.
-
+// src/hooks/useTripFlow.ts - v3 - Bundles deduct ONLY on COMPLETED
 import { useRef } from 'react'
 import { supabase, RIDE_SELECT_COLUMNS, type Ride } from '../lib/supabase'
 import { updateRide } from '../lib/rideUpdates'
@@ -18,7 +15,6 @@ export function getDistanceKm(lat1: number, lon1: number, lat2: number, lon2: nu
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
 }
 
-// Rural Limpopo: Plus Code + GPS is never 50m accurate. 200m is launch-correct.
 export const ARRIVAL_RADIUS_M = 200
 
 export type TripFlowOpts = {
@@ -38,8 +34,6 @@ export type TripFlowOpts = {
 export function useTripFlow(opts: TripFlowOpts) {
   const { profileId, location, lastLoc, onRide, onIncomingClear, onReloadBundle, onOpenRating, notify, go, stopSound, clearTimer } = opts
   const busyRef = useRef(false)
-
-  // FIXED: Fall back to lastLoc - location can be null for a few seconds when GPS drops
   const getCoords = () => location || lastLoc.current
 
   const arrivalDistanceMeters = (ride: Ride | null) => {
@@ -57,11 +51,23 @@ export function useTripFlow(opts: TripFlowOpts) {
     return d !== null && Number.isFinite(d) && (d as number) <= ARRIVAL_RADIUS_M
   }
 
+  async function advanceRideStatus(rideId: string, nextStatus: 'arrived' | 'in_progress'): Promise<Ride> {
+    const res: any = await updateRide(rideId, { status: nextStatus })
+    if (res && res.error) throw res.error
+    if (res && res.id && res.status) return res as Ride
+    if (res && res.data && res.data.id) return res.data as Ride
+    const { data, error: qErr } = await supabase.from('rides').select(RIDE_SELECT_COLUMNS).eq('id', rideId).single()
+    if (qErr) throw qErr
+    if (!data) throw new Error('The updated ride could not be loaded.')
+    return data as Ride
+  }
+
   async function accept(id: string) {
     if (busyRef.current) return
     busyRef.current = true
     clearTimer(); stopSound()
     try {
+      // Accept = CHECK ONLY, no deduct. Deduct happens ONLY on Complete.
       const { error } = await supabase.rpc('accept_ride_with_bundle', { p_ride_id: id })
       if (error) { if (String(error.message || '').includes('NO_CREDITS')) { go('/driver/bundle'); return } throw error }
       const { data, error: rideError } = await supabase.from('rides').select(RIDE_SELECT_COLUMNS).eq('id', id).single()
@@ -96,15 +102,21 @@ export function useTripFlow(opts: TripFlowOpts) {
         if (!coords) { notify('Waiting for a valid GPS location before confirming arrival.'); return }
         const d = getDistanceKm(coords[1], coords[0], Number(ride.pickup_lat), Number(ride.pickup_lng)) * 1000
         if (!Number.isFinite(d) || d > ARRIVAL_RADIUS_M) { notify(`Move within ${ARRIVAL_RADIUS_M} metres of the pickup. You are about ${Math.round(d)} metres away.`); return }
-        onRide(await updateRide(ride.id, { status: 'arrived' })); return
+        onRide(await advanceRideStatus(ride.id, 'arrived')); return
       }
-      if (status === 'arrived') { onRide(await updateRide(ride.id, { status: 'in_progress' })); return }
+      if (status === 'arrived') { onRide(await advanceRideStatus(ride.id, 'in_progress')); return }
       if (status === 'in_progress') {
         const { error } = await supabase.rpc('complete_ride', { p_ride_id: ride.id })
         if (error) throw error
         const { data, error: qErr } = await supabase.from('rides').select(RIDE_SELECT_COLUMNS).eq('id', ride.id).single()
         if (qErr) throw qErr
         if (!data || normalizeRideStatus(data.status) !== 'completed') throw new Error('The ride was not completed.')
+        // FIXED v3: BUNDLES DECREASE ONLY HERE - on COMPLETED, not on ACCEPT
+        // 1 credit normally, 2 if >=100km. Idempotent in SQL, safe to retry.
+        try {
+          const { error: deductError } = await supabase.rpc('deduct_bundle_on_complete', { p_ride_id: ride.id })
+          if (deductError) console.warn('Bundle deduct failed (ride still completed, admin can fix):', deductError.message)
+        } catch (e) { console.warn('Bundle deduct failed (ride still completed):', e) }
         onOpenRating(data as Ride); onRide(null); await onReloadBundle(); return
       }
       notify(`This ride cannot advance from "${status}".`)

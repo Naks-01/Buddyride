@@ -24,22 +24,19 @@ const BLUE = '#0066FF'
 const BLUE_DARK = '#0052CC'
 const CATEGORIES = [
   { id: 'buddy_lite', name: 'Buddy Lite', seats: '2 seats', desc: 'Small car • Cheapest • Base 20 / R6 per km' },
-  { id: 'buddy_plus', name: 'Buddy Plus', seats: '4 seats', desc: 'Standard • Most rides • Base 25 / R8 per km' },
-  { id: 'buddy_max', name: 'Buddy Max', seats: '6-7 seats', desc: 'XL • Groups & luggage • Base 40 / R12 per km' },
+  // FIXED: Was 4 seats - Buddy Plus = 3 seats
+  { id: 'buddy_plus', name: 'Buddy Plus', seats: '3 seats', desc: 'Standard • Most rides • Base 25 / R8 per km' },
+  // FIXED: Was 6-7 seats - Buddy Max = 7 seats
+  { id: 'buddy_max', name: 'Buddy Max', seats: '7 seats', desc: 'XL • Groups & luggage • Base 40 / R12 per km' },
 ]
 const MIN_KM = 2
 const MAX_KM = 50
 
-// ===== FIXED: NORMALIZE ALL COORDS TO [lng, lat] FOR MAPBOX / TOMTOM =====
-// South Africa: lng ~ 16-33 (positive), lat ~ -35 to -22 (negative)
-// If we get [lat, lng] like [-25.7, 28.2], first is negative -> swap to [28.2, -25.7]
 function toLngLat(c: any): [number, number] | null {
   if (!c || !Array.isArray(c) || c.length < 2) return null
   let a = Number(c[0]), b = Number(c[1])
   if (!Number.isFinite(a) || !Number.isFinite(b)) return null
-  // Already [lng, lat]: a positive ~28, b negative ~-25
   if (a > 0 && a < 40 && b < 0 && b > -40) return [a, b]
-  // Swapped [lat, lng]: a negative, b positive
   if (a < 0 && a > -40 && b > 0 && b < 40) return [b, a]
   return [a, b]
 }
@@ -89,13 +86,11 @@ async function getCachedRoute(from: [number, number], to: [number, number]) {
   const hit = driverRouteCache.get(key)
   if (hit && Date.now() - hit.at < 10 * 60 * 1000) return hit.data
   const data = await getRoute(from, to)
-  // FIXED: Don't cache 2-point fallback - it poisons all future calls for 10 mins
   if ((data as any)?.fallback) return data
   driverRouteCache.set(key, { at: Date.now(), data })
   if (driverRouteCache.size > 100) driverRouteCache.delete(driverRouteCache.keys().next().value as string)
   return data
 }
-// FIXED: always normalize coords to [lng, lat] before building Feature
 function toDriverRouteFeature(r: any) {
   if (!r) return undefined
   const rawCoords = parseRouteCoordinates(r)
@@ -107,7 +102,6 @@ function toDriverRouteFeature(r: any) {
 }
 function makeStraightRoute(from: [number, number], to: [number, number]) {
   const f = toLngLat(from)!, t = toLngLat(to)!
-  // getDistanceKm expects lat, lng
   const distanceKm = getDistanceKm(f[1], f[0], t[1], t[0])
   return toDriverRouteFeature({ geometry: { type: 'LineString', coordinates: [f, t] }, distanceKm, durationMin: distanceKm / 30 * 60, steps: [] })
 }
@@ -195,12 +189,11 @@ export function DriverHome({ profile }: { profile: Profile }) {
   const { missingFields, missingLabels, vehicleOk, reloadVehicle, vehicle } = useVehicleCheck(profile.id) as any
   const { docsOk: docsOkHook, verified: verifiedHook } = useDocsCheck(profile.id) as any
   const { location: gpsLoc, lastLoc, accuracy: gpsAccuracy, gpsError, requestLocation } = useDriverLocation(profile.id, isOnline, !!ride)
-  // FIXED: normalize GPS to [lng, lat] once, use everywhere
   const rawLocation = gpsLoc && gpsLoc[0] !== 0 && gpsLoc[1] !== 0 ? gpsLoc : lastLoc.current
   const location = rawLocation ? toLngLat(rawLocation) : null
   const locationRef = useRef<[number, number] | null>(null)
   useEffect(() => { locationRef.current = location }, [location?.[0], location?.[1]])
-  const driverApproved = profile.role === 'driver' && profile.is_verified === true && ['approved','verified','active','identity_complete','verified_driver'].includes(String(profile.verification_status || '').toLowerCase()) && profile.is_banned !== true
+  const driverApproved = profile.role === 'driver' && profile.is_verified === true && ['approved','verified','active','verified_driver'].includes(String(profile.verification_status || '').toLowerCase()) && profile.is_banned !== true
   const hasGpsFix = Boolean(location && Number.isFinite(location[0]) && Number.isFinite(location[1]) && location[0] !== 0 && location[1] !== 0 && (gpsAccuracy === null || gpsAccuracy <= 100))
   const [activeStepIndex, setActiveStepIndex] = useState(0)
   const [voiceOn, setVoiceOn] = useState(true)
@@ -274,6 +267,8 @@ export function DriverHome({ profile }: { profile: Profile }) {
   })
   async function handlePhoto(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]; if (!file) return
+    // FIXED: Photo swap must un-verify - was keeping driver verified with new face
+    if (!confirm('Change profile photo? Your account will go back to pending review and you cannot Go Online until Admin re-approves the new photo.')) { if (e.target) e.target.value = ''; return }
     setUploadingPhoto(true)
     try {
       const processedFile = file.type.startsWith('image/') ? await compressImageFile(file) : file
@@ -282,9 +277,15 @@ export function DriverHome({ profile }: { profile: Profile }) {
       if (upErr) throw upErr
       const { data } = supabase.storage.from('profile-photos').getPublicUrl(path)
       const finalUrl = `${data.publicUrl}?t=${Date.now()}`
-      const { error: profileError } = await supabase.from('profiles').update({ avatar_url: finalUrl } as any).eq('id', profile.id)
+      const { error: profileError } = await supabase.from('profiles').update({ avatar_url: finalUrl, verification_status: 'pending_verification', is_verified: false } as any).eq('id', profile.id)
       if (profileError) throw profileError
+      // FIXED: Mark profile_photo doc pending so Admin sees it + canGoOnline docs check drops
+      try {
+        const { data: existing } = await supabase.from('driver_documents').select('id').eq('driver_id', profile.id).or(`doc_type.eq.profile_photo,document_type.eq.profile_photo`).maybeSingle()
+        if (existing) await supabase.from('driver_documents').update({ status: 'pending', file_url: `profile-photos:${path}`, document_url: `profile-photos:${path}` } as any).eq('id', existing.id)
+      } catch {}
       setAvatarError(false); setAvatarUrl(finalUrl)
+      alert('Photo uploaded. Your account is now pending Admin re-review. You cannot Go Online until Admin approves the new photo.')
     } catch (err: any) { alert('Photo failed: ' + (err.message || '')) } finally { setUploadingPhoto(false); if (e.target) e.target.value = '' }
   }
   async function uploadDoc(type: string, file: File) {
@@ -399,7 +400,7 @@ export function DriverHome({ profile }: { profile: Profile }) {
         const failedQuery = [profileResult, vehicleResult, bundlesResult].find(result => result.error)
         if (failedQuery?.error) throw failedQuery.error
         const currentProfile = profileResult.data
-        if (currentProfile.role !== 'driver' || currentProfile.is_verified !== true || !['approved','verified','active','identity_complete','verified_driver'].includes(String(currentProfile.verification_status || '').toLowerCase()) || currentProfile.is_banned) { notifyError('Your driver account is waiting for admin approval.'); return }
+        if (currentProfile.role !== 'driver' || currentProfile.is_verified !== true || !['approved','verified','active','verified_driver'].includes(String(currentProfile.verification_status || '').toLowerCase()) || currentProfile.is_banned) { notifyError('Your driver account is waiting for admin approval.'); return }
         const categoryRaw = vehicleResult.data?.ride_type || currentProfile.ride_type || selectedRideType
         const category = CATEGORIES.find(item => item.id === categoryRaw || item.name.toLowerCase() === String(categoryRaw).toLowerCase())?.id
         const currentCredits = (bundlesResult.data || []).filter(bundle => bundle.category === category).reduce((sum, bundle) => sum + Number(bundle.trips_remaining || 0), 0)
@@ -410,7 +411,6 @@ export function DriverHome({ profile }: { profile: Profile }) {
       const next = !isOnline
       const coords = location || lastLoc.current
       if (!coords) throw new Error('A current GPS location is required to update availability.')
-      // FIXED: driver_status table expects lat/lng separately - location is [lng, lat]
       const norm = toLngLat(coords)!
       const statusSaved = await safeUpsertDriverStatus({ driver_id: profile.id, lat: norm[1], lng: norm[0], is_online: next, updated_at: new Date().toISOString() })
       if (!statusSaved) throw new Error('Could not save your availability to the dispatch system. Check your connection and try again.')
@@ -484,27 +484,21 @@ export function DriverHome({ profile }: { profile: Profile }) {
     return () => { void supabase.removeChannel(channel) }
   }, [ride?.id])
   useEffect(() => { setActiveStepIndex(0) }, [ride?.id, ride?.status, route?.geometry?.coordinates?.length])
-  // ===== FIXED DRIVER ROUTE — always show a line, normalized coords, re-run on GPS =====
   useEffect(() => {
     if (!ride || !DRIVER_ROUTE_STATUSES.includes(normalizeRideStatus(ride.status))) { setRoute(undefined); return }
     const status = normalizeRideStatus(ride.status)
     const navigatingToDropoff = status === 'in_progress' || status === 'picked_up' || status === 'en_route' || status === 'on_trip' || status === 'driving_to_destination'
-    // FIXED: DB stores lng/lat separately, build [lng, lat]
     const destination: [number, number] = navigatingToDropoff ? [Number(ride.dropoff_lng), Number(ride.dropoff_lat)] : [Number(ride.pickup_lng), Number(ride.pickup_lat)]
     if (!destination.every(Number.isFinite)) { setRoute(undefined); notifyError('Could not start navigation because the destination coordinates are invalid.'); return }
-
     const savedRaw: any = (ride as any).route_polyline || (ride as any).routeGeometry || (ride as any).route_geometry
     if (navigatingToDropoff && savedRaw) {
       const savedCoords = normCoordsList(parseRouteCoordinates(savedRaw))
-      // FIXED: Was >=2, so 2-point fallback was treated as real route and TomTom never called.
-      // Now: only trust saved if real road route (>=10 points), else fall through to TomTom below.
       if (savedCoords.length >= 10) {
         const saved = toDriverRouteFeature({ geometry: { type: 'LineString', coordinates: savedCoords }, distanceKm: Number((ride as any).distance_km) || undefined, durationMin: Number((ride as any).duration_min) || undefined, steps: [] })
         if (saved) { setRoute(saved); return }
       }
       console.log(`[DriverHome] saved route only ${savedCoords.length} points, ignoring, fetching live TomTom route`)
     }
-
     let active = true
     let refreshing = false
     let hasRoute = false
@@ -523,7 +517,6 @@ export function DriverHome({ profile }: { profile: Profile }) {
         return
       }
       if (lastOrigin && hasRoute) {
-        // getDistanceKm(lat, lng, lat, lng) - origin is [lng, lat]
         const movedM = getDistanceKm(lastOrigin[1], lastOrigin[0], origin[1], origin[0]) * 1000
         if (movedM < 150) return
       }
@@ -548,7 +541,7 @@ export function DriverHome({ profile }: { profile: Profile }) {
     void refreshRoute()
     const interval = window.setInterval(() => { void refreshRoute() }, 45000)
     return () => { active = false; window.clearInterval(interval) }
-  }, [ride?.id, ride?.status, location?.[0], location?.[1]]) // FIXED: re-run when GPS moves
+  }, [ride?.id, ride?.status, location?.[0], location?.[1]])
   useEffect(() => {
     if (!incoming) return
     let active = true
@@ -585,7 +578,6 @@ export function DriverHome({ profile }: { profile: Profile }) {
     return () => { active = false }
   }, [profile.id, ride])
   const pct = ((pickupDistance - MIN_KM) / (MAX_KM - MIN_KM)) * 100
-  // FIXED: getRemainingRouteMetrics expects [lng, lat] location - we now pass normalized location
   const navigationMetrics = ride && route && location ? getRemainingRouteMetrics(route, location, Number((route as any).durationMin ?? (route as any).duration / 60)) : null
   const routeRemaining = normalizeRideStatus(ride?.status) === 'in_progress' ? navigationMetrics : null
   const initials = (profile.full_name || 'N').split(' ').map(w=>w[0]).join('').slice(0,2).toUpperCase()
@@ -597,7 +589,6 @@ export function DriverHome({ profile }: { profile: Profile }) {
   const turnArrow = getTurnArrow(currentStep)
   const turnLocRaw = currentStep?.maneuver?.location as any
   const turnLoc = turnLocRaw ? toLngLat(turnLocRaw) : undefined
-  // FIXED: distance calc uses lat,lng order - location is [lng, lat] so use [1],[0]
   const distanceToTurn = location && turnLoc ? getDistanceKm(location[1], location[0], turnLoc[1], turnLoc[0]) * 1000 : null
   const distanceLabel = distanceToTurn != null ? formatTurnDistance(distanceToTurn) : ''
   useEffect(() => {

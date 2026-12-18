@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { signIn, signUp } from '../lib/auth'
+import { signIn, signUp, ADMIN_EMAIL } from '../lib/auth'
+import { supabase } from '../lib/supabase'
 
 const BLUE = '#0066FF'
 const BLUE_LIGHT = '#E6F0FF'
@@ -26,7 +27,6 @@ function isValidEmail(e: string) {
 export function AuthPage({ initialMode = 'login', onAuthSuccess }: Props) {
   const [mode, setMode] = useState<'login' | 'signup'>(initialMode)
   const [role, setRole] = useState<'passenger' | 'driver'>(() => {
-    // FIXED: Validate pending role - was trusting any localStorage value (e.g. "admin" / junk)
     const stored = localStorage.getItem('buddyride_pending_role')
     return stored === 'driver' || stored === 'passenger' ? stored : 'passenger'
   })
@@ -61,30 +61,32 @@ export function AuthPage({ initialMode = 'login', onAuthSuccess }: Props) {
         return
       }
 
-      // signup
       if (!fullName.trim()) throw new Error('Enter your full name.')
       if (fullName.trim().split(/\s+/).length < 2) throw new Error('Enter full name - first + surname (e.g. Trevor Mokgalaka).')
       if (!isValidEmail(cleanEmail)) throw new Error('Enter a valid email.')
       if (!isValidSAPhone(phone)) throw new Error('Enter valid SA mobile (e.g. 064 101 8991 or +27 64 101 8991).')
       if (password.length < 6) throw new Error('Password must be at least 6 characters.')
-      if (cleanEmail === 'buddyride@outlook.com') throw new Error('This email is reserved for admin. Use Login, not Signup.')
+      // FIXED: Was hardcoded 'buddyride@outlook.com'. Now uses ADMIN_EMAIL from env - single source of truth.
+      if (ADMIN_EMAIL && cleanEmail === ADMIN_EMAIL.toLowerCase()) throw new Error('This email is reserved for admin. Use Login, not Signup.')
 
       try { localStorage.setItem('buddyride_pending_role', role) } catch {}
-      // FIXED: Store as +27... - was 2764... without +, mismatched Profile (+27...)
       const user = await signUp(cleanEmail, password, role, fullName.trim(), '+' + normalizePhone(phone))
-      // FIX: Only call onAuthSuccess if we actually have a session/user
-      // Was: setTimeout(onAuthSuccess, 800) even with email confirmation ON = app loaded with no profile
       if (user) {
-        setSuccess(
-          role === 'driver'
-            ? 'Driver account created! Check your email to confirm, then finish onboarding to Go Online.'
-            : 'Account created! Check email to confirm, then request your first ride.'
-        )
-        // Give Supabase a moment to create session, then let App check session
-        setTimeout(() => onAuthSuccess(), 800)
+        // FIXED: Only call onAuthSuccess if we actually have a session. If email confirmation is ON, there is no session yet.
+        const { data: { session } } = await supabase.auth.getSession()
+        if (session) {
+          setSuccess(
+            role === 'driver'
+              ? 'Driver account created! Check your email to confirm, then finish onboarding to Go Online.'
+              : 'Account created! Check email to confirm, then request your first ride.'
+          )
+          setTimeout(() => onAuthSuccess(), 800)
+        } else {
+          setSuccess('Check your email to confirm your account, then login.')
+          setTimeout(() => switchMode('login'), 2000)
+        }
       } else {
         setSuccess('Check your email to confirm your account, then login.')
-        // FIX: Switch to login automatically so user doesn't get stuck
         setTimeout(() => switchMode('login'), 2000)
       }
     } catch (err: any) {

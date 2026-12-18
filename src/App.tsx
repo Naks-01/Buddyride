@@ -1,7 +1,7 @@
 import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { Capacitor } from '@capacitor/core';
 import { supabase, type Profile, type Role } from './lib/supabase'
-import { getProfile, signUp as createAccount, sendSmsOtp, verifySmsOtp } from './lib/auth'
+import { getProfile, signUp as createAccount, sendSmsOtp, verifySmsOtp, ADMIN_EMAIL } from './lib/auth'
 import LandingPage from './pages/LandingPage'
 import { DriverDashboardGuard } from './pages/DriverDashboardGuard'
 import { getDriverEntryPath } from './lib/driverRouting.mjs'
@@ -30,7 +30,6 @@ const DriverOnboarding = lazy(() => import('./pages/DriverOnboarding').then(modu
 const DriverPendingPage = lazy(() => import('./pages/DriverPendingPage').then(module => ({ default: module.DriverPendingPage })))
 const pageLoading = <main className="splash splash-intro">Loading BuddyRide…</main>
 
-const ADMIN_EMAIL = 'buddyride@outlook.com'
 const logoCandidates = ['/buddyride-logo.jpg', '/buddyride-logo-main.jpg', '/buddyridelogo.jpg']
 
 function isValidSAPhone(p: string) {
@@ -38,6 +37,18 @@ function isValidSAPhone(p: string) {
   if (d.startsWith('27') && d.length === 11) return true
   if (d.startsWith('0') && d.length === 10) return true
   return false
+}
+
+class ErrorBoundary extends React.Component<{ children: React.ReactNode }, { hasError: boolean }> {
+  state = { hasError: false }
+  static getDerivedStateFromError() { return { hasError: true } }
+  componentDidCatch(e: any) { console.error('BuddyRide crash:', e) }
+  render() {
+    if (this.state.hasError) {
+      return <main className="auth-page" style={{ background: '#f5f5f7' }}><section className="auth-card" style={{ background: '#fff', textAlign: 'center' }}><h1>Something went wrong</h1><p>Please reload the app and try again.</p><button className="primary" style={{ background: BLUE }} onClick={() => window.location.reload()}>Reload App</button></section></main>
+    }
+    return this.props.children
+  }
 }
 
 function Brand({ compact = false }: { compact?: boolean }) {
@@ -57,7 +68,7 @@ function driverScreenFor(status: string | null | undefined, path: string): 'onbo
   if (p.startsWith('/driver/navigation/')) return 'home'
   if (p === '/driver/pending') return 'pending'
   if (v === '' || v === 'not_started' || v === 'rejected') return 'onboarding'
-  if (v === 'identity_complete') return 'home'
+  if (v === 'identity_complete') return 'pending'
   if (['pending', 'pending_verification', 'submitted', 'under_review', 'in_review', 'review'].includes(v)) return 'pending'
   if (['verified','approved','active','verified_driver'].includes(v)) return 'home'
   if (p === '/driver/onboarding') return 'onboarding'
@@ -104,7 +115,7 @@ export default function App() {
     setCurrentPath(path)
   }, [])
 
-  const isAdminEmailCheck = profile?.email?.trim().toLowerCase() === ADMIN_EMAIL
+  const isAdminEmailCheck = ADMIN_EMAIL !== '' && profile?.email?.trim().toLowerCase() === ADMIN_EMAIL
   const shouldVerifyAdminAccess = Boolean(profile && profile.role === 'admin' && isAdminEmailCheck)
   const hasAdminAccess = Boolean(profile && profile.role === 'admin' && isAdminEmailCheck && verifiedAdminUserId === profile.id)
 
@@ -116,7 +127,7 @@ export default function App() {
     try {
       let result = await getProfile(userId)
       const emailLower = userEmail?.toLowerCase().trim() || null
-      const isAdminUser = emailLower === ADMIN_EMAIL
+      const isAdminUser = ADMIN_EMAIL !== '' && emailLower === ADMIN_EMAIL
       if (isAdminUser) {
         if (!result || result.role !== 'admin') {
           throw new Error('This account is not provisioned as a BuddyRide administrator. Ask the platform owner to grant admin access securely.')
@@ -355,6 +366,14 @@ export default function App() {
 
   if (profile) {
     if (profile.role === 'admin') {
+      // FIXED: If check finished but not verified (env missing / email mismatch), show Access Denied, not infinite splash
+      if (checkedAdminUserId === profile.id && verifiedAdminUserId !== profile.id) {
+        return <main style={{ minHeight: '100vh', background: '#F8F9FA', color: '#182230', padding: '16px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center' }}>
+          <p style={{ fontSize: '50px', margin: 0 }}>🚫</p><h1 style={{ fontSize: '22px' }}>Access Denied</h1>
+          <p style={{ color: '#667085', fontSize: '14px', maxWidth: 320 }}>{ADMIN_EMAIL === '' ? 'Admin email is not configured. Set VITE_ADMIN_EMAIL in Vercel Env Vars + .env.local, then reload.' : `Only ${ADMIN_EMAIL} can access Admin. Logged in as: ${profile?.email}`}</p>
+          <button onClick={() => supabase.auth.signOut()} style={{ marginTop: 16, padding: '12px 24px', borderRadius: '999px', background: '#DC2626', color: 'white', border: 'none', fontWeight: 'bold', cursor: 'pointer' }}>Log Out</button>
+        </main>
+      }
       if (checkedAdminUserId !== profile.id || verifiedAdminUserId !== profile.id) {
         return <><main className="splash splash-intro" style={{ background: appBg, color: appText }}><div className="splash-orbit"><Brand /></div><h1 className="splash-title" style={{ color: appText }}>BuddyRide</h1><p style={{ color: appMuted }}>Verifying admin access…</p><div className="loading-dots"><i /><i /><i /></div></main>{splashOverlay}</>
       }
@@ -362,34 +381,34 @@ export default function App() {
     const navigationRideId = currentPath.match(/^\/driver\/navigation\/([^/]+)\/?$/)?.[1]
     if (navigationRideId) {
       if (profile.role !== 'driver') return <main className="auth-page" style={{ background: appBg }}><section className="auth-card" style={{ background: appCard, color: appText }}><h1 style={{ color: appText }}>Driver access required</h1><p style={{ color: appMuted }}>This navigation screen is only available to the assigned driver.</p><button className="primary" style={{ background: BLUE }} onClick={() => navigateDriverPath('/', true)}>Back to home</button></section></main>
-      return <Suspense fallback={<main className="splash splash-intro" style={{ background: appBg, color: appText }}>Loading driver navigation…</main>}><DriverNavigationView key={navigationRideId} rideId={navigationRideId} profile={profile} onBack={() => navigateDriverPath('/driver', true)} /></Suspense>
+      return <Suspense fallback={<main className="splash splash-intro" style={{ background: appBg, color: appText }}>Loading driver navigation…</main>}><ErrorBoundary><DriverNavigationView key={navigationRideId} rideId={navigationRideId} profile={profile} onBack={() => navigateDriverPath('/driver', true)} /></ErrorBoundary></Suspense>
     }
     if (profile.role === 'passenger') {
       return <Suspense fallback={<main className="splash splash-intro" style={{ background: appBg, color: appText }}>Loading passenger tools…</main>}>
         {splashOverlay}
         {adminToast && <div role="status" style={{ position: 'fixed', top: 'max(16px, calc(env(safe-area-inset-top) + 16px))', left: '50%', transform: 'translateX(-50%)', zIndex: 10000, padding: '12px 18px', borderRadius: 10, background: '#b91c1c', color: 'white', fontWeight: 700 }}>{adminToast}</div>}
-        <PassengerHome profile={profile} />
+        <ErrorBoundary><PassengerHome profile={profile} /></ErrorBoundary>
       </Suspense>
     }
     if (profile.role === 'driver') {
       const driverRoute = String(currentPath || '/').replace(/\/+$/, '') || '/'
       const screen = driverScreenFor(profile.verification_status, driverRoute)
       if (screen === 'onboarding') {
-        return <Suspense fallback={pageLoading}><DriverOnboarding profile={profile} onDashboard={handleDriverEnterApp} /></Suspense>
+        return <Suspense fallback={pageLoading}><ErrorBoundary><DriverOnboarding profile={profile} onDashboard={handleDriverEnterApp} /></ErrorBoundary></Suspense>
       }
       if (screen === 'pending') {
-        return <Suspense fallback={pageLoading}><DriverPendingPage onApproved={handleDriverEnterApp} /></Suspense>
+        return <Suspense fallback={pageLoading}><ErrorBoundary><DriverPendingPage onApproved={handleDriverEnterApp} /></ErrorBoundary></Suspense>
       }
       if (screen === 'bundle') {
         const v = String((profile as any).verification_status || '').toLowerCase()
         const canBuyBundle = !['', 'not_started', 'rejected'].includes(v)
         if (!canBuyBundle) {
-          return <Suspense fallback={pageLoading}><DriverOnboarding profile={profile} onDashboard={handleDriverEnterApp} /></Suspense>
+          return <Suspense fallback={pageLoading}><ErrorBoundary><DriverOnboarding profile={profile} onDashboard={handleDriverEnterApp} /></ErrorBoundary></Suspense>
         }
-        return <Suspense fallback={<main className="splash splash-intro" style={{ background: appBg, color: appText }}>Loading bundles…</main>}><DriverBundlePurchase profile={profile} onBack={() => navigateDriverPath('/driver', true)} /></Suspense>
+        return <Suspense fallback={<main className="splash splash-intro" style={{ background: appBg, color: appText }}>Loading bundles…</main>}><ErrorBoundary><DriverBundlePurchase profile={profile} onBack={() => navigateDriverPath('/driver', true)} /></ErrorBoundary></Suspense>
       }
       return <DriverDashboardGuard profile={profile} onRequireOnboarding={() => navigateDriverPath('/driver/onboarding', true)}>
-        <Suspense fallback={<main className="splash splash-intro" style={{ background: appBg, color: appText }}>Loading driver tools…</main>}>{splashOverlay}<DriverHome profile={profile} /></Suspense>
+        <Suspense fallback={<main className="splash splash-intro" style={{ background: appBg, color: appText }}>Loading driver tools…</main>}>{splashOverlay}<ErrorBoundary><DriverHome profile={profile} /></ErrorBoundary></Suspense>
       </DriverDashboardGuard>
     }
     if (profile.role === 'admin') {
@@ -407,7 +426,7 @@ export default function App() {
     return <Suspense fallback={<main className="splash splash-intro" style={{ background: appBg, color: appText }}>Loading passenger tools…</main>}>
       {splashOverlay}
       {adminToast && <div role="status" style={{ position: 'fixed', top: 'max(16px, calc(env(safe-area-inset-top) + 16px))', left: '50%', transform: 'translateX(-50%)', zIndex: 10000, padding: '12px 18px', borderRadius: 10, background: '#b91c1c', color: 'white', fontWeight: 700 }}>{adminToast}</div>}
-      <PassengerHome profile={profile} />
+      <ErrorBoundary><PassengerHome profile={profile} /></ErrorBoundary>
     </Suspense>
   }
 

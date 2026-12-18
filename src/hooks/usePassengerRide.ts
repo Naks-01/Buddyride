@@ -283,7 +283,6 @@ export function usePassengerRide(profile: Profile, previewRoute: any, onClearTri
         quote = data
       }
       if (!quote?.quote_id || !Number.isFinite(Number(quote.total_fare || quote.fare)) || Number(quote.total_fare || quote.fare) <= 0 || !Number.isFinite(Number(quote.distance_km))) throw new Error(quote?.error || 'The fare service returned an invalid quote. Please try again.')
-      // ===== FIXED BLOCK START =====
       let roadRoute: Awaited<ReturnType<typeof getTomTomRoute>> | null = null
       try { roadRoute = await getTomTomRoute(pCoords, dCoords) } catch (e) { console.warn('[createRide] TomTom route failed', e) }
       const routeGeometry = roadRoute?.geometry || quote.routeGeometry || quote.geometry
@@ -298,7 +297,6 @@ export function usePassengerRide(profile: Profile, previewRoute: any, onClearTri
       }
       const savedRoutePolyline = encodeRoutePolyline(finalCoords.length >= 2 ? finalCoords : [pCoords, dCoords])
       console.log(`[createRide] saving polyline ${finalCoords.length} points, fallback=${!!roadRoute?.fallback}`)
-      // ===== FIXED BLOCK END =====
       const routeDistanceMeters = Number(quote.routeDistanceMeters || roadRoute?.distance || Number(quote.distance_km) * 1000)
       const routeDurationSeconds = Number(quote.routeDurationSeconds || roadRoute?.duration || Number(quote.duration_min) * 60)
       const finalFare = Number(quote.total_fare || quote.fare)
@@ -371,7 +369,10 @@ export function usePassengerRide(profile: Profile, previewRoute: any, onClearTri
 
   const requestRideCancellation = useCallback(() => {
     if (!ride || !['searching', 'accepted', 'arrived'].includes(rideStatus)) return
-    const searchingUnderThreeMinutes = rideStatus === 'searching' && Date.parse(ride.created_at || '') < 3 * 60 * 1000
+    // FIXED: Was Date.parse(created_at) < 180000 (always true, epoch ms). Now: age < 3 mins = instant, else confirm.
+    const createdMs = Date.parse(ride.created_at || '')
+    const ageMs = Number.isFinite(createdMs) ? Date.now() - createdMs : 0
+    const searchingUnderThreeMinutes = rideStatus === 'searching' && ageMs < 3 * 60 * 1000
     if (searchingUnderThreeMinutes) void cancelRide()
     else setShowCancelConfirmation(true)
   }, [ride, rideStatus, cancelRide])

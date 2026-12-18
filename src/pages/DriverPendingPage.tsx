@@ -9,7 +9,6 @@ const BLUE_DARK = '#0052CC'
 const TOTAL_EXPECTED = REQUIRED_DOCS.length
 const IDENTITY_TYPES = new Set(['profile_photo', 'selfie', 'sa_id', 'drivers_license'])
 
-// FIXED: Same approved list as useDocsCheck - was only 'APPROVED', missed VERIFIED / APPROVED_TO_DRIVE
 function isApprovedStatus(status: string) {
   const s = String(status || '').toUpperCase().trim()
   return s === 'VERIFIED' || s === 'APPROVED' || s === 'APPROVED_TO_DRIVE' || s === 'VERIFIED_APPROVED' || s === 'ACCEPTED'
@@ -65,7 +64,6 @@ export function DriverPendingPage({ onApproved }: { onApproved?: () => void }) {
         supabase.from('driver_documents').select('doc_type,document_type,status,rejection_reason,created_at,file_url,document_url,expiry_date').eq('driver_id', user.id).order('created_at', { ascending: false }),
         supabase.from('service_zones').select('id,name'),
         supabase.from('driver_vehicles').select('*').eq('driver_id', user.id).maybeSingle(),
-        // FIXED: Include NULL expiry bundles - was .gt('expires_at', now) only
         supabase.from('driver_bundles').select('trips_remaining').eq('driver_id', user.id).eq('status', 'active').gt('trips_remaining', 0).or(`expires_at.gt.${new Date().toISOString()},expires_at.is.null`),
       ])
       if (profileRes.error) throw new Error(`Profile: ${profileRes.error.message}`)
@@ -86,7 +84,8 @@ export function DriverPendingPage({ onApproved }: { onApproved?: () => void }) {
         setStatus(vStatus)
         setRejectionReason((data as any).verification_rejection_reason || null)
         setHasIdNumbers(Boolean(((data as any).id_number || '').toString().trim() && (((data as any).licence_number || (data as any).driver_licence_number || '').toString().trim())))
-        const isApproved = (data as any).is_verified === true && ['approved', 'verified'].includes(String(vStatus).toLowerCase())
+        // FIXED: Was only ['approved','verified'] - admin setting 'active' / 'verified_driver' / 'approved_to_drive' left driver stuck on Pending
+        const isApproved = (data as any).is_verified === true && ['approved', 'verified', 'active', 'verified_driver', 'approved_to_drive', 'verified_approved', 'accepted'].includes(String(vStatus).toLowerCase())
         if (isApproved) { if (onApproved) onApproved(); return }
       }
       const latest = new Map<string, any>()
@@ -140,13 +139,16 @@ export function DriverPendingPage({ onApproved }: { onApproved?: () => void }) {
   if (!rideTypeComplete) missingVehicleItems.push('Ride Type')
   const goFixDocuments = () => { window.location.href = '/driver/onboarding' }
   const goViewDocuments = () => { window.location.href = '/driver/onboarding' }
-  const enterApp = () => {
+  // FIXED: Was fire-and-forget update + instant assign - DB update often lost, App bounced back to Pending. Now await.
+  const enterApp = async () => {
     try {
       localStorage.setItem('br_identity_complete', '1')
-      supabase.auth.getUser().then(({ data }) => {
-        const id = data.user?.id
-        if (id) supabase.from('profiles').update({ verification_status: 'identity_complete' } as any).eq('id', id).then(() => {})
-      })
+      const { data } = await supabase.auth.getUser()
+      const id = data.user?.id
+      if (id) {
+        const { error } = await supabase.from('profiles').update({ verification_status: 'identity_complete' } as any).eq('id', id)
+        if (error) console.warn('enterApp status update failed:', error.message)
+      }
     } catch {}
     window.location.assign('/driver')
   }
@@ -178,7 +180,7 @@ export function DriverPendingPage({ onApproved }: { onApproved?: () => void }) {
               {rideTypeComplete && <div style={{ marginTop: 4, color: '#067647' }}>🚙 Ride Type: {selectedRideType}</div>}
               <div style={{ marginTop: 8, color: BLUE_DARK, fontWeight: 700 }}>Go Online is blocked until all {TOTAL_EXPECTED} docs + Vehicle + Zones + Ride Type + Admin approval + Bundle.</div>
             </div>
-            <button onClick={enterApp} style={{ marginTop: 20, width: '100%', padding: 14, border: 0, borderRadius: 12, background: BLUE, color: '#fff', fontWeight: 800, fontSize: 15, cursor: 'pointer', touchAction: 'manipulation' }}>🚀 Enter App - Finish Rest Inside →</button>
+            <button onClick={() => void enterApp()} style={{ marginTop: 20, width: '100%', padding: 14, border: 0, borderRadius: 12, background: BLUE, color: '#fff', fontWeight: 800, fontSize: 15, cursor: 'pointer', touchAction: 'manipulation' }}>🚀 Enter App - Finish Rest Inside →</button>
             <button onClick={goViewDocuments} style={{ marginTop: 10, width: '100%', padding: 14, border: '1px solid #d0d5dd', borderRadius: 12, background: '#fff', color: '#344054', fontWeight: 700, fontSize: 14, cursor: 'pointer' }}>Continue Uploading Docs</button>
           </>
         )}

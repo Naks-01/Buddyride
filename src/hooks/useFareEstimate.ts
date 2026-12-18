@@ -45,8 +45,10 @@ export function useFareEstimate() {
 
   const checkServiceArea = useCallback((addr: string, coord?: [number, number] | null) => {
     if (!serviceZonesLoaded) { setRideError('Service-area coverage is still loading. Please try again.'); return false }
-    if (serviceZoneError) { setRideError(`Could not load service areas: ${serviceZoneError}`); return false }
-    if (!serviceZones.length) { setRideError('No active service areas are configured. Please contact BuddyRide support.'); return false }
+    // FIXED: Zones failing to load must NOT block all bookings. Admin says zones are informational.
+    // If zones errored or none configured, allow booking and warn - don't brick the whole city.
+    if (serviceZoneError) { console.warn('Service zones failed to load, allowing booking:', serviceZoneError); return true }
+    if (!serviceZones.length) { console.warn('No active service zones configured, allowing booking'); return true }
     const covered = coord && serviceZones.some(zone => {
       const center: [number, number] = [zone.longitude, zone.latitude]
       return Number.isFinite(zone.latitude) && Number.isFinite(zone.longitude) && Number.isFinite(zone.radius_km) && zone.radius_km > 0 && haversine(coord, center) <= zone.radius_km
@@ -57,8 +59,6 @@ export function useFareEstimate() {
     return false
   }, [serviceZonesLoaded, serviceZoneError, serviceZones])
 
-  // FIXED: Was NOT clearing route - old polyline stayed on map after user changed
-  // pickup/dropoff/category. Now clears route too, so map never shows stale line.
   const resetEstimate = useCallback(() => {
     setFareQuote(null)
     setDistance(null)

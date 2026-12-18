@@ -32,6 +32,10 @@ export default function PassengerProfile({ onBack }: { onBack: () => void }) {
   const [saving, setSaving] = useState(false)
   const [avatarBroken, setAvatarBroken] = useState(false)
 
+  // FIXED: All pending statuses - was only pending / pending_verification, submitted passengers looked Not Verified
+  const PENDING_STATUSES = ['pending', 'pending_verification', 'submitted', 'under_review', 'in_review']
+  function isPendingStatus(s: string) { return PENDING_STATUSES.includes(String(s || '').toLowerCase().trim()) }
+
   function normalizeSAPhone(phone: string) {
     const cleaned = phone.replace(/[\s-()]/g, '')
     if (!cleaned) return ''
@@ -110,13 +114,11 @@ export default function PassengerProfile({ onBack }: { onBack: () => void }) {
     const file = event.target.files?.[0]
     event.target.value = ''
     if (!file) return
-    // FIXED: Don't clear previous photo before validation - was wiping valid photo on bad file
     const extension = file.name.split('.').pop()?.toLowerCase() || ''
     if (['heic', 'heif', 'avif'].includes(extension) || ['image/heic', 'image/heif', 'image/avif'].includes(file.type)) {
       setVerificationMessage('Please choose a JPG, PNG, or WebP photo.')
       return
     }
-    // FIXED: Allow JPG/PNG/WebP - was JPG-only despite message saying PNG/WebP allowed
     if ((file.type && !['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) || !['jpg', 'jpeg', 'png', 'webp'].includes(extension)) {
       setVerificationMessage('Please choose a JPG, PNG, or WebP photo.')
       return
@@ -194,6 +196,10 @@ export default function PassengerProfile({ onBack }: { onBack: () => void }) {
       })
       if (verificationError) throw verificationError
 
+      // FIXED: Explicitly set pending in DB - was relying on RPC to do it, if RPC only validated, Admin never saw passenger
+      const { error: statusErr } = await supabase.from('profiles').update({ verification_status: 'pending_verification', is_verified: false, id_number: idNumber, id_document_url: idPhotoRef } as any).eq('id', ownerId)
+      if (statusErr) throw statusErr
+
       setHasSelfie(true)
       setHasIdDoc(true)
       setHasIdNumber(true)
@@ -254,14 +260,15 @@ export default function PassengerProfile({ onBack }: { onBack: () => void }) {
   const initial = (profile.name?.[0] || profile.email?.[0] || 'B').toUpperCase()
   const badgeStyle = (status: string) => {
     if (isVerified) return { bg: BLUE, text: '✅ Verified Rider - Admin Approved' }
-    if (status === 'pending_verification') return { bg: '#F59E0B', text: '⏳ Waiting for Admin Approval - WhatsApp 064 101 8991' }
+    // FIXED: All pending statuses show Pending - was only pending_verification, submitted showed Not Verified
+    if (isPendingStatus(status)) return { bg: '#F59E0B', text: '⏳ Waiting for Admin Approval - WhatsApp 064 101 8991' }
     if (status === 'rejected') return { bg: '#dc2626', text: '❌ Rejected: ' + (rejectionReason || 'Contact Admin') }
     return { bg: BLUE_LIGHT, text: '⚠️ Not Verified - Complete Safety Check in Home', color: BLUE_DARK }
   }
   const badge = badgeStyle(verificationStatus) as any
   const hasSubmittedVerification = hasSelfie || hasIdDoc || hasIdNumber
   const isPendingApproval = !isVerified
-    && ['pending', 'pending_verification'].includes(verificationStatus)
+    && isPendingStatus(verificationStatus)
     && hasSubmittedVerification
   const currentFullName = (profile.name.trim() + ' ' + profile.lastName.trim()).trim()
   const hasChanges = currentFullName !== originalFullName || normalizeSAPhone(profile.phone) !== normalizeSAPhone(originalPhone) || profile.city.trim() !== originalCity
@@ -328,11 +335,12 @@ export default function PassengerProfile({ onBack }: { onBack: () => void }) {
                   style={{ width: '100%', height: 44, padding: '10px 12px', borderRadius: 8, border: '1px solid #D0D5DD', boxSizing: 'border-box' }}
                 />
               </label>
-              <input ref={selfieInputRef} type="file" accept="image/jpeg" hidden onChange={event => handleVerificationPhoto('selfie', event)} />
+              {/* FIXED: Was accept="image/jpeg" only - blocked PNG/WebP despite validator saying allowed */}
+              <input ref={selfieInputRef} type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={event => handleVerificationPhoto('selfie', event)} />
               <button type="button" disabled={verificationUploading} onClick={() => selfieInputRef.current?.click()} style={{ minHeight: 44, padding: 12, borderRadius: 10, border: `1px solid ${BLUE}`, background: '#fff', color: BLUE, fontWeight: 800 }}>
                 {verificationSelfie ? `✅ Selfie selected: ${verificationSelfie.name}` : '📸 Take Selfie'}
               </button>
-              <input ref={idPhotoInputRef} type="file" accept="image/jpeg" hidden onChange={event => handleVerificationPhoto('id', event)} />
+              <input ref={idPhotoInputRef} type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={event => handleVerificationPhoto('id', event)} />
               <button type="button" disabled={verificationUploading} onClick={() => idPhotoInputRef.current?.click()} style={{ minHeight: 44, padding: 12, borderRadius: 10, border: `1px solid ${BLUE}`, background: '#fff', color: BLUE, fontWeight: 800 }}>
                 {verificationIdPhoto ? `✅ ID photo selected: ${verificationIdPhoto.name}` : '🪪 Take ID Card Photo'}
               </button>

@@ -91,6 +91,14 @@ export function PassengerHome({ profile }: { profile: Profile }) {
   const selectedCategoryLabel = CATEGORIES.find(c => c.id === normalizeCategory(selectedCat))?.name || 'Buddy Plus'
   const receiptRide = ride.receiptRide
 
+  function requireVerification(): boolean {
+    if (safety.isVerified || safety.verificationLoaded) return true
+    estimate.setRideError('Complete Safety Verification first - upload Selfie + ID.')
+    safety.setVerificationError('')
+    safety.setShowSafetyModal(true)
+    return false
+  }
+
   const displayRoute = useMemo(() => {
     const live = toRouteFeature((ride as any).passengerMapRoute)
     if (live && live.geometry?.coordinates?.length >= 10) return live
@@ -117,7 +125,7 @@ export function PassengerHome({ profile }: { profile: Profile }) {
   useEffect(() => {
     try { localStorage.setItem('buddyride-theme', 'light'); document.documentElement.setAttribute('data-theme', 'light'); document.documentElement.classList.remove('ride-app--dark'); document.documentElement.classList.add('ride-app--light'); document.body.style.background = '#E6F0FF'; document.body.style.color = '#0A2540' } catch {}
   }, [])
-  useEffect(() => { getSavedPlaces().then(setSaved).catch(e => estimate.setRideError(`Could not load saved locations: ${errMsg(e)}`)) }, [])
+  useEffect(() => { getSavedPlaces().then(setSaved).catch(e => console.warn('Saved places failed, continuing without them:', e)) }, [])
   useEffect(() => {
     const fiveMinAgo = new Date(Date.now() - 5 * 60 * 1000).toISOString()
     supabase.from('driver_status').select('*').eq('is_online', true).gt('updated_at', fiveMinAgo).then(({ data }) => { if (data) setNearbyCars(data) })
@@ -137,18 +145,18 @@ export function PassengerHome({ profile }: { profile: Profile }) {
     }
   }, [estimate.serviceZonesLoaded, estimate.serviceZones, mapCenter])
 
-  // FIXED: Ignore bad GPS >100m
   useEffect(() => {
     if (!('geolocation' in navigator)) { estimate.setRideError('Location is not available in this browser. Search for a pickup location to continue.'); return }
     navigator.geolocation.getCurrentPosition(async pos => {
-      if (pos.coords.accuracy && pos.coords.accuracy > 100) return
+      const acc = pos.coords.accuracy ?? null
       const p: [number, number] = [pos.coords.longitude, pos.coords.latitude]
-      setGpsAccuracy(pos.coords.accuracy ?? null); setLocation(p)
+      setGpsAccuracy(acc); setLocation(p)
       if (!userPinnedRef.current) setMapCenter(p)
       if (!userPinnedRef.current) search.setPickupCoords(p)
       if (!userPinnedRef.current) {
         try { const real = cleanAddress(await reverseTomTom(p)); search.setPickup(real) } catch { search.setPickup('Current location') }
       }
+      if (acc && acc > 100) estimate.setRideError('Low GPS accuracy — drag map pin to your exact pickup if needed.')
     }, e => estimate.setRideError(`Could not access your location: ${errMsg(e)}`), { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [profile.id])
@@ -161,8 +169,13 @@ export function PassengerHome({ profile }: { profile: Profile }) {
     let final = coords
     if (!final) { final = await geocodeAddress(address) }
     if (!final) { estimate.setRideError('Could not locate that address'); setSheetSnap(50); return }
-    const label = window.prompt('Save as: Home, Work, Other') as any
-    if (!label || !['Home', 'Work', 'Other'].includes(label)) return
+    const input = window.prompt('Save as: Home, Work, or Other')
+    if (!input) return
+    const trimmed = input.trim()
+    if (!trimmed) return
+    // FIXED TS2345: label must be "Home" | "Work" | "Other" - anything else maps to Other
+    const lower = trimmed.toLowerCase()
+    const label: 'Home' | 'Work' | 'Other' = lower === 'home' ? 'Home' : lower === 'work' ? 'Work' : 'Other'
     try { await addSavedPlace(label, address, final); setSaved(await getSavedPlaces()); estimate.setRideError(`${label} saved!`) } catch (e: any) { estimate.setRideError('Save failed: ' + errMsg(e)); setSheetSnap(50) }
   }
   function useSavedPlace(p: SavedPlace) {
@@ -179,6 +192,7 @@ export function PassengerHome({ profile }: { profile: Profile }) {
   }
   async function requestFromCurrentLocation() {
     if (loading || ride.ride) return
+    if (!requireVerification()) return
     if (userPinnedRef.current && search.pickupCoords) {
       const destText = search.dropoffRef.current; const destCoords = search.dropoffCoordsRef.current
       if (destText.trim() && destCoords) { setSheetSnap(50); setTimeout(() => { setLoading(false); void doCreateRide() }, 400) }
@@ -236,7 +250,6 @@ export function PassengerHome({ profile }: { profile: Profile }) {
   const rideError = estimate.rideError || ride.rideError
 
   const canListenToMapMove = !ride.ride && !ride.completedRide && !ride.completedReceipt && !estimate.route && !ride.passengerMapRoute
-  // FIXED: DO NOT setMapCenter here - this was the flicker loop
   const handleMapMove = (center: any) => {
     setPinned(true)
     search.onMapMove?.(center)
@@ -297,7 +310,7 @@ export function PassengerHome({ profile }: { profile: Profile }) {
             {rideStatus === 'in_progress' && ride.routeRemaining && (<p style={{ margin: '0 0 12px', color: BLUE, fontWeight: 800, fontSize: 13 }}>Approximately {ride.routeRemaining.distanceKm.toFixed(1)} km • {Math.max(1, Math.ceil(ride.routeRemaining.durationMin))} min remaining</p>)}
             {ride.driverProfile && (<div style={{ display: 'flex', gap: 12, background: BLUE_LIGHT, padding: 12, borderRadius: 16, marginBottom: 12, alignItems: 'center', border: '1px solid ' + border }}><div style={{ width: 48, height: 48, borderRadius: 24, background: BLUE, color: 'white', display: 'flex', alignItems: 'center', justifyContent: 'center', fontWeight: 900, fontSize: 20 }}>{ride.driverProfile.full_name?.[0] || 'D'}</div><div style={{ flex: 1 }}><div style={{ fontWeight: 900, color: text }}>{ride.driverProfile.full_name}{ride.driverProfile.rating != null ? ` • ${Number(ride.driverProfile.rating).toFixed(1)}★` : ' • New driver'}</div><div style={{ fontSize: 12, color: muted }}>{(ride.driverProfile as any).car_color} {(ride.driverProfile as any).car_model || (ride.driverProfile as any).car_make} • {(ride.driverProfile as any).car_plate || (ride.driverProfile as any).license_plate}</div></div><button onClick={() => setShowChat(true)} style={{ width: 44, height: 44, borderRadius: 22, background: BLUE, border: 'none', fontSize: 20, color: 'white' }}>💬</button></div>)}
             <div style={{ display: 'flex', gap: 8, marginTop: 12 }}><button onClick={() => setShowChat(true)} style={{ flex: 1, minHeight: 44, padding: 12, borderRadius: 12, border: '1px solid ' + border, background: bgCard, color: text, fontWeight: 'bold' }}>💬 Chat</button>{['accepted', 'arrived'].includes(rideStatus) && <button disabled={ride.cancellingRide} onClick={ride.requestRideCancellation} style={{ flex: 1, minHeight: 44, padding: 12, background: '#dc2626', color: 'white', borderRadius: 12, border: 'none', fontWeight: 'bold', opacity: ride.cancellingRide ? 0.6 : 1 }}>{ride.cancellingRide ? 'Cancelling…' : 'Cancel'}</button>}</div>
-            <div style={{ display: 'flex', gap: 8, marginTop: 8 }}><button onClick={() => window.open(`https://wa.me/?text=${encodeURIComponent(`Track my BuddyRide ${ride.ride.id} ${ride.ride.pickup_address} → ${ride.ride.dropoff_address}`)}`, '_blank')} style={{ flex: 1, minHeight: 44, padding: 10, borderRadius: 10, background: '#EFF6FF', color: BLUE, border: '1px solid #BFD6FF', fontWeight: 700, fontSize: 12 }}>📤 Share Trip</button><button onClick={() => { const report = prompt('Report driver / trip?'); if (report) supabase.from('complaints').insert({ ride_id: ride.ride.id, passenger_id: profile.id, driver_id: ride.ride.driver_id, reason: report }).then(({ error }) => { if (error) alert(error.message); else alert('Report sent to BuddyRide Support') }) }} style={{ flex: 1, minHeight: 44, padding: 10, borderRadius: 10, background: '#F8FAFF', border: `1px solid ${border}`, fontWeight: 700, fontSize: 12 }}>⚠️ Report</button></div>
+            <div style={{ display: 'flex', gap: 8, marginTop: 8 }}><button onClick={() => window.open(`https://wa.me/?text=${encodeURIComponent(`Track my BuddyRide ${ride.ride.id} ${ride.ride.pickup_address} → ${ride.ride.dropoff_address}`)}`, '_blank')} style={{ flex: 1, minHeight: 44, padding: 10, borderRadius: 10, background: '#EFF6FF', color: BLUE, border: '1px solid #BFD6FF', fontWeight: 700, fontSize: 12 }}>📤 Share Trip</button><button onClick={() => { const report = prompt('Report driver / trip?'); if (report) supabase.from('complaints').insert({ user_id: profile.id, passenger_id: profile.id, driver_id: ride.ride.driver_id, ride_id: ride.ride.id, message: report, status: 'open', type: 'passenger_report' } as any).then(({ error }) => { if (error) alert(error.message); else alert('Report sent to BuddyRide Support') }) }} style={{ flex: 1, minHeight: 44, padding: 10, borderRadius: 10, background: '#F8FAFF', border: `1px solid ${border}`, fontWeight: 700, fontSize: 12 }}>⚠️ Report</button></div>
             <p style={{ fontSize: 11, color: muted, textAlign: 'center', marginTop: 8 }}>Receipt auto on Complete • POPIA 6 months • SOS in header</p>
           </div>
         )}

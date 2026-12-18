@@ -108,12 +108,16 @@ export function DriverDocuments({ driverId, onBack }: { driverId: string, onBack
   const [rideTypes, setRideTypes] = useState<{ category: string }[]>([])
   const [selectedRideType, setSelectedRideType] = useState('')
 
+  // FIXED: Only send non-empty fields - was wiping licence to null when ID blurred, and vice versa
   async function saveIdNumbers(idNum: string, licNum: string) {
     const { data: { user } } = await supabase.auth.getUser()
     const ownerId = user?.id || driverId
     if (!ownerId) return
-    if (!idNum.trim() && !licNum.trim()) return
-    await supabase.from('profiles').update({ id_number: idNum.trim() || null, licence_number: licNum.trim() || null, driver_licence_number: licNum.trim() || null } as any).eq('id', ownerId)
+    const patch: any = {}
+    if (idNum.trim()) patch.id_number = idNum.trim()
+    if (licNum.trim()) { patch.licence_number = licNum.trim(); patch.driver_licence_number = licNum.trim() }
+    if (Object.keys(patch).length === 0) return
+    await supabase.from('profiles').update(patch as any).eq('id', ownerId)
   }
   async function saveVehicleNow() {
     const { data: { user } } = await supabase.auth.getUser()
@@ -139,18 +143,26 @@ export function DriverDocuments({ driverId, onBack }: { driverId: string, onBack
     if (zonesRes.data) setServiceZones(zonesRes.data as any)
     if (faresRes.data) setRideTypes(faresRes.data as any)
     const v: any = vehicleRes.data || profileRes.data
+    const hasDbVehicle = Boolean(v && (v.make_model || v.vehicle_make_model || v.registration || v.vehicle_registration))
     if (v) {
       setVehicleDetails({ year: v.vehicle_year ? String(v.vehicle_year) : '', make_model: v.make_model || v.vehicle_make_model || '', colour: v.colour || v.vehicle_colour || '', registration: v.registration || v.vehicle_registration || '' })
       if (Array.isArray(v.service_zones)) setSelectedZones(v.service_zones)
       if (v.ride_type) setSelectedRideType(v.ride_type)
     }
+    // FIXED: DB wins. LocalStorage only if DB has nothing - was overwriting correct DB vehicle with stale localStorage
     try {
-      const savedV = JSON.parse(localStorage.getItem('br_vehicle') || '{}')
-      if (savedV.make_model) setVehicleDetails(savedV)
-      const savedZ = JSON.parse(localStorage.getItem('br_zones') || '[]')
-      if (Array.isArray(savedZ) && savedZ.length) setSelectedZones(savedZ)
-      const savedR = localStorage.getItem('br_ride_type') || ''
-      if (savedR) setSelectedRideType(savedR)
+      if (!hasDbVehicle) {
+        const savedV = JSON.parse(localStorage.getItem('br_vehicle') || '{}')
+        if (savedV.make_model) setVehicleDetails(savedV)
+      }
+      if (!v?.service_zones?.length) {
+        const savedZ = JSON.parse(localStorage.getItem('br_zones') || '[]')
+        if (Array.isArray(savedZ) && savedZ.length) setSelectedZones(savedZ)
+      }
+      if (!v?.ride_type) {
+        const savedR = localStorage.getItem('br_ride_type') || ''
+        if (savedR) setSelectedRideType(savedR)
+      }
     } catch {}
     if (docsRes.data) {
       const latest = new Map<string, any>()
@@ -327,7 +339,6 @@ export function DriverDocuments({ driverId, onBack }: { driverId: string, onBack
         <div style={{ display: 'grid', gap: 12, marginTop: 16 }}>
           {DOC_TYPES.map(t => {
             const status = getStatus(t.key)
-            // FIXED: Admin sets VERIFIED - was only checking APPROVED, so verified docs looked un-verified
             const isApproved = ['approved', 'verified'].includes(String(status).toLowerCase())
             const isExpiring = EXPIRING_DOCS.has(canonicalKey(t.key)); const doc = getDoc(t.key); const uploaded = Boolean(doc?.file_url || doc?.document_url); const preview = previewUrls[canonicalKey(t.key)]; const expiryMissing = isExpiring && uploaded && !doc?.expiry_date && !getExpiryForType(expiryDates, t.key); const isoVal = getExpiryForType(expiryDates, t.key) || ''; const displayVal = expiryDisplay[canonicalKey(t.key)] ?? expiryDisplay[t.key] ?? formatISOToDDMMYYYY(isoVal)
             return (

@@ -22,6 +22,16 @@ function categoryFor(raw: string | null | undefined) {
   return CATEGORIES.find(c => c.id === n) || CATEGORIES[1]
 }
 
+// FIXED: SA start-of-day, not phone timezone - was setHours() on local device
+function saStartOfDayIso(d: Date): string {
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Johannesburg', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(d)
+  const y = parts.find(p => p.type === 'year')!.value
+  const m = parts.find(p => p.type === 'month')!.value
+  const day = parts.find(p => p.type === 'day')!.value
+  // Midnight SAST = 22:00 UTC previous day
+  return new Date(`${y}-${m}-${day}T00:00:00+02:00`).toISOString()
+}
+
 type CompletedRide = { id: string, driver_id: string | null, fare: number, total_fare?: number | null, booking_fee?: number | null, created_at: string, driver_name?: string, ride_category?: string | null, ride_type?: string | null }
 type BundleSale = { id: string, driver_id: string | null, driver_name?: string, trips: number, price: number, created_at: string, category?: string | null }
 
@@ -38,7 +48,12 @@ export function AdminFinance({ onBack }: { onBack: () => void }) {
     if (Number(r.total_fare ?? 0) > 0) return Number(r.total_fare)
     return Number(r.fare ?? 0)
   }
-  const earningsOf = (r: CompletedRide) => Math.round(grossOf(r) * 100) / 100
+  // FIXED: Driver keeps fare, NOT booking fee. Was returning full total_fare (fare + booking_fee) as driver earnings.
+  const earningsOf = (r: CompletedRide) => {
+    const gross = grossOf(r)
+    const fee = Number(r.booking_fee ?? 0) || 0
+    return Math.max(0, Math.round((gross - fee) * 100) / 100)
+  }
   const netOfBundle = (price: number) => Math.max(0, price - (price * 0.029 + 1))
 
   async function load() {
@@ -47,32 +62,22 @@ export function AdminFinance({ onBack }: { onBack: () => void }) {
     try {
       const now = new Date()
       let startIso: string | null = null
-      if (filter === 'today') { const s = new Date(now); s.setHours(0, 0, 0, 0); startIso = s.toISOString() }
-      else if (filter === 'week') { const s = new Date(now); s.setDate(now.getDate() - 7); startIso = s.toISOString() }
-      else if (filter === 'month') { const s = new Date(now); s.setDate(1); s.setHours(0, 0, 0, 0); startIso = s.toISOString() }
+      if (filter === 'today') { startIso = saStartOfDayIso(now) }
+      else if (filter === 'week') { const s = new Date(now); s.setDate(now.getDate() - 7); startIso = saStartOfDayIso(s) }
+      else if (filter === 'month') { const s = new Date(now); s.setDate(1); startIso = saStartOfDayIso(s) }
 
       let rideQuery = supabase.from('rides').select('id,driver_id,fare,total_fare,booking_fee,created_at,ride_category,ride_type').in('status', ['completed', 'rated']).order('created_at', { ascending: false }).limit(500)
       if (startIso) rideQuery = rideQuery.gte('created_at', startIso)
       const { data: rideData, error: rideError } = await rideQuery
       if (rideError) throw rideError
 
-      let bundleData: any[] = []
-      let usedFallback = false
-      const { data: bp, error: bpError } = await (async () => {
-        let q = supabase.from('bundle_purchases').select('id,driver_id,trips,price,created_at,category').eq('status', 'paid').order('created_at', { ascending: false }).limit(500)
-        if (startIso) q = q.gte('created_at', startIso)
-        return q
-      })()
-      if (!bpError && bp && bp.length > 0) {
-        bundleData = bp
-      } else {
-        usedFallback = true
-        let fbQ = supabase.from('driver_bundles').select('id,driver_id,trips_total,amount_paid,category,created_at').not('payment_reference', 'like', 'sim_%').order('created_at', { ascending: false }).limit(500)
-        if (startIso) fbQ = fbQ.gte('created_at', startIso)
-        const { data: fb, error: fbError } = await fbQ
-        if (!fbError && fb && fb.length > 0) bundleData = fb.map((b: any) => ({ id: b.id, driver_id: b.driver_id, trips: Number(b.trips_total ?? 0), price: Number(b.amount_paid ?? 0), created_at: b.created_at, category: b.category }))
-        else if (fbError && bpError) throw new Error('Could not load bundle sales: ' + (bpError.message ?? fbError.message))
-      }
+      // FIXED: bundle_purchases is the ONLY sales source. Was falling back to driver_bundles (credits, not sales) - showed last week's bundle as Today's sale.
+      let bundleQuery = supabase.from('bundle_purchases').select('id,driver_id,trips,price,created_at,category').eq('status', 'paid').order('created_at', { ascending: false }).limit(500)
+      if (startIso) bundleQuery = bundleQuery.gte('created_at', startIso)
+      const { data: bp, error: bpError } = await bundleQuery
+      if (bpError) throw new Error('Could not load bundle sales: ' + bpError.message)
+      let bundleData: any[] = bp || []
+
       const seen = new Set<string>()
       bundleData = bundleData.filter((b: any) => {
         if (seen.has(String(b.id))) return false
@@ -86,7 +91,6 @@ export function AdminFinance({ onBack }: { onBack: () => void }) {
 
       setBundles((bundleData || []).map((b: any) => ({ id: b.id, driver_id: b.driver_id, trips: Number(b.trips ?? 0), price: Number(b.price ?? 0), created_at: b.created_at, category: b.category, driver_name: b.driver_id ? (names[b.driver_id] ?? b.driver_id.slice(0, 8)) : 'Unassigned' })))
       setRides((rideData || []).map(r => ({ ...r, driver_name: r.driver_id ? (names[r.driver_id] ?? r.driver_id.slice(0, 8)) : 'Unassigned' })) as CompletedRide[])
-      if (usedFallback && bundleData.length > 0) setError('')
     } catch (e: any) { setError(e?.message || String(e)) } finally { setLoading(false) }
   }
 

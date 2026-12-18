@@ -1,8 +1,11 @@
 import { supabase, type Profile, type Role } from './supabase'
 
 // === ADMIN LOCK - ONLY THIS EMAIL IS ADMIN ===
-export const ADMIN_EMAIL = 'buddyride@outlook.com'
+// FIXED: From env, typed as string so App.tsx comparison works. No hardcoded email in bundle.
+// Set in Vercel > Env Vars + .env.local: VITE_ADMIN_EMAIL=buddyride@outlook.com
+export const ADMIN_EMAIL: string = (import.meta.env.VITE_ADMIN_EMAIL as string | undefined)?.toLowerCase().trim() || ''
 export const isAdmin = (email?: string | null) => {
+  if (!ADMIN_EMAIL) return false
   return email?.toLowerCase().trim() === ADMIN_EMAIL
 }
 

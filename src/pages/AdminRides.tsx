@@ -48,6 +48,8 @@ const STATUS_COLORS: Record<string, string> = {
 }
 const ACTIVE_STATUSES = ['searching', 'awaiting_payment', 'driver_assigned', 'accepted', 'driver_arriving', 'driver_arrived', 'arrived', 'picked_up', 'en_route', 'in_progress', 'on_trip', 'driving_to_destination', 'requested']
 const COMPLETED_STATUSES = ['completed', 'rated']
+// FIXED: Only these statuses took a credit at accept - searching/requested never deducted, so no refund
+const CREDIT_TAKEN_STATUSES = ['driver_assigned', 'accepted', 'driver_arriving', 'driver_arrived', 'arrived', 'picked_up', 'en_route', 'in_progress', 'on_trip', 'driving_to_destination', 'awaiting_payment']
 
 function creditsForRide(distanceKm: number | null | undefined) {
   const d = Number(distanceKm || 0)
@@ -97,19 +99,29 @@ export function AdminRides({ onBack }: { onBack: () => void }) {
     if (reason.trim().length < 5) { setError('Enter at least 5 characters.'); return }
     setActingId(ride.id); setError(''); setMsg('')
     try {
-      const { error: e } = await supabase.from('rides').update({ status: 'cancelled', cancel_reason: reason.trim(), cancelled_by: 'admin' } as any).eq('id', ride.id)
+      // FIXED: Re-fetch live status - stale row + double-click / two Admins = double refund
+      const { data: fresh } = await supabase.from('rides').select('status,driver_id,distance_km').eq('id', ride.id).maybeSingle()
+      const liveStatus = String((fresh as any)?.status || ride.status || '').toLowerCase()
+      if (!ACTIVE_STATUSES.includes(liveStatus)) { setMsg(`Ride already ${liveStatus} - no action taken, no refund.`); await load(true); return }
+      const liveDriverId = (fresh as any)?.driver_id ?? ride.driver_id
+      const liveDistance = (fresh as any)?.distance_km ?? ride.distance_km
+      // FIXED: Update only if still active - if another Admin acted first, 0 rows = no refund
+      const { data: updated, error: e } = await supabase.from('rides').update({ status: 'cancelled', cancel_reason: reason.trim(), cancelled_by: 'admin' } as any).eq('id', ride.id).in('status', ACTIVE_STATUSES).select('id').maybeSingle()
       if (e) throw e
-      if (ride.driver_id) {
+      if (!updated) { setMsg('Ride was already acted on by another Admin - no refund.'); await load(true); return }
+      let refunded = false
+      // FIXED: Only refund if credit was actually taken (driver accepted). Searching/requested never took one.
+      if (liveDriverId && CREDIT_TAKEN_STATUSES.includes(liveStatus)) {
         try {
-          const credits = creditsForRide(ride.distance_km)
-          // FIXED: Only refund to non-expired bundle - was refunding into expired bundles
-          const { data: bundle } = await supabase.from('driver_bundles').select('id,trips_remaining,trips_used').eq('driver_id', ride.driver_id).eq('status', 'active').or(`expires_at.gt.${new Date().toISOString()},expires_at.is.null`).order('created_at', { ascending: false }).limit(1).maybeSingle()
+          const credits = creditsForRide(liveDistance)
+          const { data: bundle } = await supabase.from('driver_bundles').select('id,trips_remaining,trips_used').eq('driver_id', liveDriverId).eq('status', 'active').or(`expires_at.gt.${new Date().toISOString()},expires_at.is.null`).order('created_at', { ascending: false }).limit(1).maybeSingle()
           if (bundle) {
             await supabase.from('driver_bundles').update({ trips_remaining: Number((bundle as any).trips_remaining || 0) + credits, trips_used: Math.max(0, Number((bundle as any).trips_used || 0) - credits) } as any).eq('id', (bundle as any).id)
+            refunded = true
           }
         } catch {}
       }
-      setMsg(`✅ Ride ${ride.id.slice(0, 8)} cancelled in Admin. ${ride.driver_id ? 'Credit refunded.' : ''}`)
+      setMsg(`✅ Ride ${ride.id.slice(0, 8)} cancelled in Admin. ${refunded ? 'Credit refunded.' : 'No credit to refund.'}`)
       await load(true)
     } catch (e: any) { setError('Cancel failed: ' + (e?.message || String(e))) }
     finally { setActingId(null) }
@@ -119,8 +131,13 @@ export function AdminRides({ onBack }: { onBack: () => void }) {
     if (!confirm(`Mark ride ${ride.id.slice(0, 8)} as COMPLETED?\n\nOnly do this if trip actually finished but app got stuck.`)) return
     setActingId(ride.id); setError(''); setMsg('')
     try {
-      const { error: e } = await supabase.from('rides').update({ status: 'completed', completed_at: new Date().toISOString() } as any).eq('id', ride.id)
+      // FIXED: Re-fetch + filter to active only - was able to mark a Cancelled ride as Completed
+      const { data: fresh } = await supabase.from('rides').select('status').eq('id', ride.id).maybeSingle()
+      const liveStatus = String((fresh as any)?.status || ride.status || '').toLowerCase()
+      if (!ACTIVE_STATUSES.includes(liveStatus)) { setMsg(`Ride already ${liveStatus} - no action taken.`); await load(true); return }
+      const { data: updated, error: e } = await supabase.from('rides').update({ status: 'completed', completed_at: new Date().toISOString() } as any).eq('id', ride.id).in('status', ACTIVE_STATUSES).select('id').maybeSingle()
       if (e) throw e
+      if (!updated) { setMsg('Ride was already acted on by another Admin - no change.'); await load(true); return }
       setMsg(`✅ Ride ${ride.id.slice(0, 8)} marked completed in Admin.`)
       await load(true)
     } catch (e: any) { setError('Complete failed: ' + (e?.message || String(e))) }

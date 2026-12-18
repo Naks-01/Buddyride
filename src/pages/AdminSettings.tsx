@@ -10,8 +10,17 @@ type BundlePrice = { id: number, category: 'buddy_lite' | 'buddy_plus' | 'buddy_
 
 const BUNDLE_LABELS: Record<BundlePrice['category'], string> = {
   buddy_lite: 'Buddy Lite (2 seats)',
-  buddy_plus: 'Buddy (4 seats) - POPULAR',
+  // FIXED: Was 4 seats - Buddy Plus = 3 seats
+  buddy_plus: 'Buddy (3 seats) - POPULAR',
   buddy_max: 'Buddy XL (7 seats)',
+}
+
+// FIXED: Only these 3 categories exist in passenger/driver apps - free-text created dead fares
+const ALLOWED_CATEGORIES = ['buddy_lite', 'buddy_plus', 'buddy_max'] as const
+const CATEGORY_NAMES: Record<string, string> = {
+  buddy_lite: 'Buddy Lite (2 seats)',
+  buddy_plus: 'Buddy Plus (3 seats)',
+  buddy_max: 'Buddy Max (7 seats)',
 }
 
 export function AdminSettings({ onBack }: { onBack: () => void }) {
@@ -42,6 +51,12 @@ export function AdminSettings({ onBack }: { onBack: () => void }) {
     setSaving(true); setMessage('')
     const invalid = rules.find(c => [c.base_fare, c.per_km, c.per_min, c.min_fare, c.max_fare].some(v => Number.isNaN(v) || v < 0) || (c.max_fare > 0 && c.min_fare > c.max_fare) || !c.category.trim())
     if (invalid) { setMessage(`Check ${invalid.category || 'a category'}: All fares must be 0 or more, Min cannot be > Max (0 = no cap), name cannot be empty.`); setSaving(false); return }
+    // FIXED: Block duplicate / unknown categories - they would never match in passenger app
+    const seen = new Set<string>()
+    const dup = rules.find(r => { const k = r.category.trim().toLowerCase(); if (seen.has(k)) return true; seen.add(k); return false })
+    if (dup) { setMessage(`Duplicate category: ${CATEGORY_NAMES[dup.category] || dup.category}. Each category can only have one fare rule.`); setSaving(false); return }
+    const unknown = rules.find(r => !(ALLOWED_CATEGORIES as readonly string[]).includes(r.category.trim().toLowerCase()))
+    if (unknown) { setMessage(`Unknown category: ${unknown.category}. Only Buddy Lite / Buddy Plus / Buddy Max are allowed.`); setSaving(false); return }
     try {
       for (const r of rules) {
         const payload = { category: r.category.trim(), base_fare: r.base_fare, per_km: r.per_km, per_min: r.per_min, min_fare: r.min_fare, max_fare: r.max_fare, commission_percent: 0, active: r.active }
@@ -62,7 +77,11 @@ export function AdminSettings({ onBack }: { onBack: () => void }) {
     }))
   }
   function addRule() {
-    setRules(prev => [...prev, { id: `new_${Date.now()}`, category: 'New Category', base_fare: 20, per_km: 8, per_min: 1, min_fare: 30, max_fare: 0, commission_percent: 0, active: true, _isNew: true }])
+    // FIXED: Don't allow a 4th rule - only 3 real categories exist
+    const used = new Set(rules.map(r => r.category.trim().toLowerCase()))
+    const next = (ALLOWED_CATEGORIES as readonly string[]).find(c => !used.has(c))
+    if (!next) { setMessage('All 3 categories already have fare rules. Edit them instead of adding.'); return }
+    setRules(prev => [...prev, { id: `new_${Date.now()}`, category: next, base_fare: 20, per_km: 8, per_min: 1, min_fare: 30, max_fare: 0, commission_percent: 0, active: true, _isNew: true }])
   }
   async function deleteRule(id: string) {
     const target = rules.find(r => r.id === id)
@@ -107,14 +126,19 @@ export function AdminSettings({ onBack }: { onBack: () => void }) {
       </section>
       {rules.map(category => <section key={category.id} style={{ maxWidth: '720px', background: '#fff', padding: '16px', borderRadius: '12px', marginBottom: '12px', border: '1px solid #EDF0F3' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <h2 style={{ marginTop: 0 }}>{category.category}</h2>
+          <h2 style={{ marginTop: 0 }}>{CATEGORY_NAMES[category.category] || category.category}</h2>
           <span style={{ background: BLUE_LIGHT, color: BLUE_DARK, padding: '6px 12px', borderRadius: 20, fontWeight: 800 }}>Preview: R{calcFare(category).toFixed(2)} • Driver gets R{calcFare(category).toFixed(2)}</span>
         </div>
         <label style={{ display: 'block', marginBottom: '12px' }}><input type="checkbox" checked={category.active} onChange={event => updateRule(category.id, 'active', event.target.checked)} />{' '}Available to passengers</label>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(130px,1fr))', gap: '10px' }}>
+          <label style={{ display: 'block' }}>Category
+            <select value={category.category} onChange={event => updateRule(category.id, 'category', event.target.value)} style={{ display: 'block', width: '100%', boxSizing: 'border-box', padding: '10px', marginTop: '4px', borderRadius: 8, border: '1px solid #D0D5DD', background: '#fff' }}>
+              {ALLOWED_CATEGORIES.map(c => <option key={c} value={c}>{CATEGORY_NAMES[c]}</option>)}
+            </select>
+          </label>
           {([
-            ['category', 'Category name'], ['base_fare', 'Base fare (R)'], ['per_km', 'Per kilometer (R)'], ['per_min', 'Per minute (R)'], ['min_fare', 'Minimum fare (R)'], ['max_fare', 'Maximum fare (R) - 0 = no cap'],
-          ] as const).map(([field, label]) => <label key={field} style={{ display: 'block' }}>{label}<input type={field === 'category' ? 'text' : 'number'} min="0" step="0.5" value={category[field]} onChange={event => updateRule(category.id, field, event.target.value)} style={{ display: 'block', width: '100%', boxSizing: 'border-box', padding: '10px', marginTop: '4px', borderRadius: 8, border: '1px solid #D0D5DD' }} /></label>)}
+            ['base_fare', 'Base fare (R)'], ['per_km', 'Per kilometer (R)'], ['per_min', 'Per minute (R)'], ['min_fare', 'Minimum fare (R)'], ['max_fare', 'Maximum fare (R) - 0 = no cap'],
+          ] as const).map(([field, label]) => <label key={field} style={{ display: 'block' }}>{label}<input type="number" min="0" step="0.5" value={category[field]} onChange={event => updateRule(category.id, field, event.target.value)} style={{ display: 'block', width: '100%', boxSizing: 'border-box', padding: '10px', marginTop: '4px', borderRadius: 8, border: '1px solid #D0D5DD' }} /></label>)}
         </div>
         <p style={{ fontSize: 12, color: '#667085', margin: '10px 0 0' }}>Formula: R{category.base_fare} + (R{category.per_km} × {safePreviewKm}km) + (R{category.per_min} × {safePreviewMin}min) = R{calcFare(category).toFixed(2)} • Driver keeps the full fare.</p>
         <button onClick={() => void deleteRule(category.id)} style={{ marginTop: 10, padding: '6px 12px', borderRadius: 8, background: '#DC2626', color: 'white', border: 0, cursor: 'pointer' }}>Delete category</button>

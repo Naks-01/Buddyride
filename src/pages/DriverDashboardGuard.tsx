@@ -49,7 +49,6 @@ export function DriverDashboardGuard({ profile, onRequireOnboarding, children }:
         supabase.from('driver_vehicles').select('*').eq('driver_id', ownerId).maybeSingle(),
         supabase.from('service_zones').select('id,name'),
         supabase.from('driver_bundles').select('trips_remaining').eq('driver_id', ownerId).eq('status', 'active').gt('trips_remaining', 0)
-          // FIXED: Include NULL expiry - was .gt('expires_at', now) only, zeroed no-expiry bundles
           .or(`expires_at.gt.${new Date().toISOString()},expires_at.is.null`),
       ])
       if (documentsRes.error) { setError(`Could not check your driver documents: ${documentsRes.error.message}`); return }
@@ -69,7 +68,6 @@ export function DriverDashboardGuard({ profile, onRequireOnboarding, children }:
       const rejected = requiredDocuments.filter((d): d is DocRow => Boolean(d && statusOf(d) === 'REJECTED'))
       const pending = requiredDocuments.filter((d): d is DocRow => Boolean(d && ['PENDING', 'PENDING_VERIFICATION'].includes(statusOf(d))))
       const approvedList = requiredDocuments.filter((d, index): d is DocRow => {
-        // FIXED: Count VERIFIED too - admin sets VERIFIED, was only counting APPROVED so showed 0/15
         if (!d || !['APPROVED', 'VERIFIED'].includes(statusOf(d))) return false
         if (!hasRealDocument(d.file_url || d.document_url || d.storage_path || d.file_path)) return false
         if (REQUIRED_DOCS[index].expiryRequired) {
@@ -82,16 +80,17 @@ export function DriverDashboardGuard({ profile, onRequireOnboarding, children }:
       })
       setRejectedDocs(rejected); setPendingDocs(pending); setApprovedCount(approvedList.length); setTotalDocs(REQUIRED_DOCS.length); setProfileRejectionReason(profileData.verification_rejection_reason || null)
       const vStatus = String(profileData.verification_status || '').toLowerCase()
-      const profileApproved = profileData.is_verified === true && ['approved', 'verified'].includes(vStatus)
+      // FIXED: Was only ['approved','verified'] - 'active' / 'verified_driver' left approved driver stuck on Pending
+      const profileApproved = profileData.is_verified === true && ['approved', 'verified', 'active', 'verified_driver', 'approved_to_drive', 'verified_approved', 'accepted'].includes(vStatus)
 
-      const localFlag = typeof window !== 'undefined' && localStorage.getItem('br_identity_complete') === '1'
       const identityKeys = ['profile_photo', 'selfie', 'sa_id', 'drivers_license']
       const identityCount = identityKeys.filter(k => latest.has(normalizeKey(k)) && hasRealDocument((latest.get(normalizeKey(k)) as any)?.file_url || (latest.get(normalizeKey(k)) as any)?.document_url || (latest.get(normalizeKey(k)) as any)?.storage_path || (latest.get(normalizeKey(k)) as any)?.file_path)).length
       const hasIdentityDocs = identityCount >= 4
 
       if (profileApproved) { setAccess('approved'); return }
-      if (vStatus === 'identity_complete') { setAccess('approved'); return }
-      if (localFlag) { setAccess('approved'); return }
+      if (vStatus === 'identity_complete' && hasIdentityDocs) { setAccess('approved'); return }
+      // FIXED: REMOVED localStorage bypass - localStorage.setItem('br_identity_complete','1') alone opened DriverHome with 0 docs.
+      // Entry to app now requires real DB docs + DB status. GO ONLINE is still blocked in DriverHome until fully verified.
       if (hasIdentityDocs && ['pending', 'pending_verification', 'submitted', 'under_review', 'in_review'].includes(vStatus)) { setAccess('approved'); return }
       if (rejected.length > 0) { setAccess('pending'); return }
       if (['pending', 'pending_verification', 'submitted', 'under_review', 'in_review'].includes(vStatus)) { setAccess('pending'); return }

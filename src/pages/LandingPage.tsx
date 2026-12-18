@@ -3,8 +3,6 @@ import { useEffect, useState } from 'react'
 // BUNDLE MODEL: No commission. Driver keeps 100%. Profit = Bundle sales.
 
 const BLUE = '#0066FF'
-const BLUE_DARK = '#0052CC'
-const BLUE_LIGHT = '#E6F0FF'
 const BLUE_NAVY = '#0A2540'
 
 export default function LandingPage({ onLogin, onDriverLogin }: { onLogin: () => void; onDriverLogin?: () => void }) {

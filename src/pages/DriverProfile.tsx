@@ -11,7 +11,6 @@ const SUPPORT_WHATSAPP = 'https://wa.me/27641018991'
 const TOTAL_EXPECTED = REQUIRED_DOCS.length
 const IDENTITY_TYPES = new Set(['profile_photo', 'selfie', 'sa_id', 'drivers_license'])
 
-// FIXED: Same approved list everywhere - was only 'approved'
 function isApprovedStatus(status: string) {
   const s = String(status || '').toUpperCase().trim()
   return s === 'VERIFIED' || s === 'APPROVED' || s === 'APPROVED_TO_DRIVE' || s === 'VERIFIED_APPROVED' || s === 'ACCEPTED'
@@ -47,14 +46,12 @@ export default function DriverProfile({ onBack }: { onBack?: () => void }) {
       try { const { data } = await supabase.from('driver_vehicles').select('*').eq('driver_id', user.id).maybeSingle(); vehicleData = data } catch { vehicleData = null }
       let bundleCredits = 0
       try {
-        // FIXED: Include NULL expiry - was .gt('expires_at', now) only
         const { data: bundles } = await supabase.from('driver_bundles').select('trips_remaining').eq('driver_id', user.id).eq('status', 'active').gt('trips_remaining', 0).or(`expires_at.gt.${new Date().toISOString()},expires_at.is.null`)
         bundleCredits = (bundles as any[] || []).reduce((s, b) => s + Number(b.trips_remaining || 0), 0)
       } catch {}
       let acceptance = 0, hasTrips = false, rating = 0, hasRating = false, earnings = 0, totalFare = 0, cancellation = 0, tripsCount = 0
       try {
         const { data: rides } = await supabase.from('rides').select('id,status,fare,cancelled_by,pickup_address,dropoff_address,created_at').eq('driver_id', user.id).order('created_at', { ascending: false }).limit(100)
-        // FIXED: Acceptance from real offers - declines never appear in rides table
         try {
           const { data: offers } = await supabase.from('ride_requests').select('status').eq('driver_id', user.id).limit(500)
           const list = (offers || []) as any[]
@@ -64,7 +61,6 @@ export default function DriverProfile({ onBack }: { onBack?: () => void }) {
         } catch {}
         if (rides && rides.length > 0) {
           hasTrips = true
-          // FIXED: Include cancelled_by_driver - was only 'cancelled' + cancelled_by
           cancellation = Math.round((rides.filter(r => r.status === 'cancelled_by_driver' || (r.status === 'cancelled' && (r as any).cancelled_by === user.id)).length / rides.length) * 100 * 10) / 10
           const completed = rides.filter(r => r.status === 'completed' || r.status === 'rated')
           tripsCount = completed.length; totalFare = completed.reduce((sum, r: any) => sum + Number(r.fare || 0), 0); earnings = totalFare
@@ -74,7 +70,6 @@ export default function DriverProfile({ onBack }: { onBack?: () => void }) {
       } catch {}
       let docsApproved = 0, docsUploaded = 0, identityUploaded = 0
       try {
-        // FIXED: Order by created_at desc so latest map keeps latest, not random first row
         const { data: docs } = await supabase.from('driver_documents').select('doc_type,document_type,status,file_url,document_url').eq('driver_id', user.id).order('created_at', { ascending: false })
         const latest = new Map<string, any>()
         for (const d of (docs || [])) { const key = normalizeKey(String((d as any).doc_type || (d as any).document_type || '')); if (!key) continue; if (!latest.has(key)) latest.set(key, d) }
@@ -102,7 +97,8 @@ export default function DriverProfile({ onBack }: { onBack?: () => void }) {
     if (['heic', 'heif'].includes(ext)) { alert('iPhone HEIC not supported. Take a screenshot of the photo and upload that.'); e.target.value = ''; return }
     if (!file.type.startsWith('image/')) { alert('Please choose an image file (JPEG, PNG, WebP).'); e.target.value = ''; return }
     if (file.size > 20 * 1024 * 1024) { alert('Image must be under 20MB.'); e.target.value = ''; return }
-    if (!confirm('Change profile photo? It will be sent for admin re-review.')) { e.target.value = ''; return }
+    // FIXED: Tell driver the real consequence - was saying "re-review" but driver stayed verified and could keep driving with new face
+    if (!confirm('Change profile photo? Your account will go back to pending review and you cannot Go Online until Admin re-approves the new photo.')) { e.target.value = ''; return }
     const { data: { user } } = await supabase.auth.getUser()
     if (!user) return
     const compressed = await new Promise<Blob>((resolve, reject) => {
@@ -116,15 +112,18 @@ export default function DriverProfile({ onBack }: { onBack?: () => void }) {
     const { error } = await supabase.storage.from('profile-photos').upload(path, compressed, { upsert: false, contentType: 'image/jpeg' })
     if (error) { alert('Upload failed: ' + error.message); return }
     const { data } = supabase.storage.from('profile-photos').getPublicUrl(path)
-    const { error: profErr } = await supabase.from('profiles').update({ avatar_url: data.publicUrl }).eq('id', user.id)
+    // FIXED: Un-verify on photo change - was keeping is_verified=true, driver could swap face and keep driving
+    const { error: profErr } = await supabase.from('profiles').update({ avatar_url: data.publicUrl, verification_status: 'pending_verification', is_verified: false } as any).eq('id', user.id)
     if (profErr) { alert('Photo uploaded but profile could not be saved: ' + profErr.message); return }
     try {
-      const payload: any = { driver_id: user.id, doc_type: 'profile_photo', document_type: 'profile_photo', file_url: `profile-photos:${path}`, document_url: `profile-photos:${path}`, file_path: path, storage_path: path, status: 'PENDING' }
+      // FIXED: Lowercase 'pending' - DB check constraint rejects UPPERCASE 'PENDING'
+      const payload: any = { driver_id: user.id, doc_type: 'profile_photo', document_type: 'profile_photo', file_url: `profile-photos:${path}`, document_url: `profile-photos:${path}`, file_path: path, storage_path: path, status: 'pending' }
       const { data: existing } = await supabase.from('driver_documents').select('id').eq('driver_id', user.id).or(`doc_type.eq.profile_photo,document_type.eq.profile_photo`).maybeSingle()
       if (existing) { const { error: updErr } = await supabase.from('driver_documents').update(payload).eq('id', existing.id); if (updErr) console.warn('profile_photo doc update failed', updErr.message) }
       else { const { error: insErr } = await supabase.from('driver_documents').insert(payload); if (insErr) console.warn('profile_photo doc insert failed', insErr.message) }
     } catch (err) { console.warn('profile_photo doc sync failed', err) }
-    setDriver(d => ({ ...d, avatar: data.publicUrl })); e.target.value = ''
+    setDriver(d => ({ ...d, avatar: data.publicUrl, isVerified: false, verificationStatus: 'pending_verification' })); e.target.value = ''
+    alert('Photo uploaded. Your account is now pending Admin re-review. You cannot Go Online until Admin approves the new photo.')
   }
 
   async function handleLogout() { if (!confirm('Log out?')) return; await supabase.auth.signOut(); window.location.href = '/' }

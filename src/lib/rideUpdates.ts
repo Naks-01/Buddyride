@@ -14,20 +14,32 @@ type RideUpdate = Partial<Pick<
   | 'cancelled_by'
 >>
 
-const VALID_STATUSES = ['pending', 'requested', 'offered', 'accepted', 'arriving', 'arrived', 'in_progress', 'completed', 'cancelled', 'no_driver'] as const
+// FIXED: Was missing searching / driver_assigned / driver_arriving / picked_up / en_route / on_trip / driving_to_destination / rated / closed / awaiting_payment
+// Those are real statuses in supabase.ts RideStatus. Missing = updateRide threw "invalid status" and bricked legit rides.
+const VALID_STATUSES = ['pending', 'requested', 'offered', 'searching', 'awaiting_payment', 'driver_assigned', 'accepted', 'driver_arriving', 'arriving', 'arrived', 'picked_up', 'en_route', 'in_progress', 'on_trip', 'driving_to_destination', 'completed', 'rated', 'closed', 'cancelled', 'no_driver'] as const
 
-// FIXED: Was no state machine - "completed" from "requested", "accepted" from "completed" silently saved, broke UI + earnings
+// FIXED: State machine now covers all real statuses - was any status -> any status for legacy, and missing ones blocked
 const ALLOWED_TRANSITIONS: Record<string, string[]> = {
-  pending: ['requested', 'offered', 'accepted', 'cancelled', 'no_driver'],
-  requested: ['offered', 'accepted', 'cancelled', 'no_driver'],
-  offered: ['accepted', 'requested', 'cancelled', 'no_driver'],
-  accepted: ['arriving', 'arrived', 'cancelled'],
+  pending: ['requested', 'offered', 'searching', 'accepted', 'cancelled', 'no_driver'],
+  requested: ['offered', 'searching', 'accepted', 'cancelled', 'no_driver'],
+  offered: ['accepted', 'requested', 'searching', 'cancelled', 'no_driver'],
+  searching: ['driver_assigned', 'accepted', 'offered', 'cancelled', 'no_driver'],
+  awaiting_payment: ['accepted', 'driver_assigned', 'cancelled'],
+  driver_assigned: ['accepted', 'driver_arriving', 'arrived', 'cancelled'],
+  accepted: ['arriving', 'driver_arriving', 'arrived', 'cancelled'],
   arriving: ['arrived', 'cancelled'],
-  arrived: ['in_progress', 'cancelled'],
+  driver_arriving: ['arrived', 'cancelled'],
+  arrived: ['in_progress', 'picked_up', 'cancelled'],
+  picked_up: ['in_progress', 'en_route', 'on_trip', 'driving_to_destination', 'cancelled'],
+  en_route: ['in_progress', 'on_trip', 'driving_to_destination', 'cancelled'],
   in_progress: ['completed', 'cancelled'],
-  completed: [],
+  on_trip: ['in_progress', 'driving_to_destination', 'completed', 'cancelled'],
+  driving_to_destination: ['in_progress', 'completed', 'cancelled'],
+  completed: ['rated', 'closed'],
+  rated: ['closed'],
+  closed: [],
   cancelled: [],
-  no_driver: ['requested', 'pending', 'cancelled'],
+  no_driver: ['requested', 'pending', 'searching', 'cancelled'],
 }
 
 export async function updateRide(rideId: string, values: RideUpdate) {
@@ -78,7 +90,8 @@ export async function acceptRideAtomic(rideId: string, driverId: string) {
     .update({ driver_id: driverId, status: 'accepted', accepted_at: new Date().toISOString(), offered_driver_id: null, offer_expires_at: null } as any)
     .eq('id', rideId)
     // FIXED: Was only ['requested','offered'] - new rides are created as 'pending' (see realtime), so accept always failed with "already taken"
-    .in('status', ['pending', 'requested', 'offered'])
+    // FIXED v2: Also include 'searching' - that's what createRide actually inserts
+    .in('status', ['pending', 'requested', 'offered', 'searching', 'driver_assigned'])
     // FIXED: Was any driver could accept an offer meant for another driver (offer steal). Now: if status=offered, offered_driver_id must be null or this driver.
     .or(`status.neq.offered,offered_driver_id.eq.${driverId},offered_driver_id.is.null`)
     .select(RIDE_SELECT_COLUMNS).single()

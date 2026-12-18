@@ -9,7 +9,8 @@ const BLUE_LIGHT = '#E6F0FF'
 type Passenger = { id: string, full_name: string | null, email: string | null, phone: string | null, is_banned?: boolean | null, verification_status?: string | null, is_verified?: boolean | null, id_verified?: boolean | null, created_at?: string, ride_count?: number, selfie_url?: string | null, id_document_url?: string | null, id_number?: string | null, verification_rejection_reason?: string | null, selfie_preview?: string | null, id_preview?: string | null }
 
 function norm(s?: string | null) { return (s || '').toLowerCase().trim() }
-function isPendingStatus(s?: string | null) { const n = norm(s); return n === 'pending' || n === 'pending_verification' }
+// FIXED: Was only pending / pending_verification - submitted / under_review / in_review passengers were invisible
+function isPendingStatus(s?: string | null) { const n = norm(s); return n === 'pending' || n === 'pending_verification' || n === 'submitted' || n === 'under_review' || n === 'in_review' }
 function isVerifiedPassenger(p: Passenger) { return p.is_verified === true && (norm(p.verification_status) === 'verified' || norm(p.verification_status) === 'approved') }
 function isStuckPassenger(p: Passenger) {
   const statusVer = norm(p.verification_status) === 'verified' || norm(p.verification_status) === 'approved'
@@ -81,6 +82,8 @@ export function AdminPassengers({ onBack }: { onBack: () => void }) {
   }
 
   async function fixPassengerApproval(passenger: Passenger) {
+    // FIXED: FIX APPROVAL must also require docs - was approving passengers with no selfie / no ID
+    if (!hasAllDocs(passenger)) { setError(`Cannot FIX ${passenger.full_name || passenger.email} - Missing: ${missingDocs(passenger).join(', ')}. Ask them to re-upload first.`); return }
     if (!confirm(`FIX APPROVAL for ${passenger.full_name || passenger.email}?\n\nAdmin will set is_verified=true + verification_status=verified + id_verified=true.\nNo SQL.`)) return
     setBusyId(passenger.id); setError(''); setMsg('')
     try {

@@ -19,6 +19,13 @@ const LABELS: Record<Bundle['category'], string> = {
   buddy_max: 'Buddy XL (7 seats)',
 }
 
+// FIXED: Same order as DriverBundlePurchase - Lite -> Buddy -> XL inside each trips group
+const CATEGORY_ORDER: Record<string, number> = {
+  buddy_lite: 0,
+  buddy_plus: 1,
+  buddy_max: 2,
+}
+
 export default function AdminBundles() {
   const [bundles, setBundles] = useState<Bundle[]>([])
   const [loading, setLoading] = useState(true)
@@ -44,8 +51,12 @@ export default function AdminBundles() {
         valid_days: Number(row.valid_days),
         is_active: Boolean(row.is_active),
       }))
-      // FIXED: Filter invalid rows - was showing "0 trips • 0 days • R0" for null rows
       .filter(b => Number.isFinite(b.id) && b.trips > 0 && b.price > 0 && b.valid_days > 0)
+      // FIXED: Sort trips first, then Lite -> Buddy -> XL - was DB order only, groups looked random
+      .sort((a, b) => {
+        if (a.trips !== b.trips) return a.trips - b.trips
+        return (CATEGORY_ORDER[a.category] ?? 99) - (CATEGORY_ORDER[b.category] ?? 99)
+      })
       setBundles(loaded)
     }
     setLoading(false)
@@ -66,7 +77,6 @@ export default function AdminBundles() {
         {bundles.map(bundle => (
           <div key={bundle.id} style={{ background: '#fff', padding: 14, borderRadius: 14, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap', border: '1px solid #EDF0F3' }}>
             <div>
-              {/* FIXED: Fallback for unknown category - was blank */}
               <div style={{ fontWeight: 800 }}>{LABELS[bundle.category] || bundle.category}</div>
               <div style={{ fontSize: 12, color: '#667085' }}>{bundle.trips} trips • {bundle.valid_days} days • R{bundle.price}</div>
             </div>

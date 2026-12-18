@@ -23,14 +23,12 @@ const REMAINING_CARDS = DOCUMENT_CARDS.filter(c => !IDENTITY_TYPES.has(fixPdpTyp
 const ONBOARDING_DOCUMENT_TYPES = new Set([...REQUIRED_DOCS.map(d => fixPdpType(d.type)), 'sa_id', 'drivers_license'].map(fixPdpType))
 const cardStyle: CSSProperties = { background: '#fff', border: '1px solid #edf0f3', borderRadius: 16, boxShadow: '0 5px 18px rgba(20, 33, 50, 0.045)' }
 function latestDocuments(documents: StoredDocument[]) { const latest = new Map<string, StoredDocument>(); for (const document of documents) { const rawType = (document.document_type || document.doc_type || '').toLowerCase().trim(); if (/police|holding|selfie with id/i.test(rawType)) continue; const type = fixPdpType(rawType); if (!ONBOARDING_DOCUMENT_TYPES.has(type)) continue; if (!latest.has(type)) latest.set(type, { ...document, doc_type: type, document_type: type }); else { const existing = latest.get(type)!; if ((document.created_at || '') > (existing.created_at || '')) latest.set(type, { ...document, doc_type: type, document_type: type }) } } return [...latest.values()] }
-// FIX: Don't block Enter App on expiry_date in DB - expiry can be in localStorage, and Enter App must never be blocked by it
 function isCardComplete(card: typeof DOCUMENT_CARDS[number], documents: StoredDocument[]) { const want = fixPdpType(card.type); const document = documents.find(item => fixPdpType(item.doc_type || '') === want || fixPdpType(item.document_type || '') === want); if (!document?.file_url && !(document as any)?.document_url) return false; if (String(document.status || '').toUpperCase() === 'REJECTED') return false; return true }
 const BANK_NAMES = ['Capitec','FNB','Standard Bank','ABSA','Nedbank','TymeBank','Discovery Bank','African Bank','Investec','Postbank','Bidvest Bank'] as const
 const FALLBACK_RIDE_TYPES = [{ category: 'buddy_lite', label: 'Buddy Lite', seats: '2 seats', icon: '🛺' }, { category: 'buddy_plus', label: 'Buddy Plus', seats: '3 seats', icon: '🚗' }, { category: 'buddy_max', label: 'Buddy Max', seats: '7 seats', icon: '🚐' }]
 function normalizeRideType(raw: string | null | undefined) { const v = String(raw || '').toLowerCase().trim(); if (v === 'go' || v === 'economy' || v === 'buddy' || v === 'buddy_lite') return 'buddy_lite'; if (v === 'comfort' || v === 'buddy_plus') return 'buddy_plus'; if (v === 'xl' || v === 'buddy_xl' || v === 'buddy_family' || v === 'family' || v === 'buddy_max') return 'buddy_max'; return v || 'buddy_plus' }
 
 type PlanStep = { title: string; desc: string; time?: string; status: 'complete' | 'in_progress' | 'todo' }
-// FIX: ApplicationPlan now shows error + button is NEVER disabled + onClick is direct
 function ApplicationPlan({ onContinue, onEnterApp, profileComplete, identityComplete, error }: { onContinue: () => void; onEnterApp: () => void; profileComplete: boolean; docsComplete: boolean; docsCount: number; totalDocs: number; identityComplete: boolean; error?: string }) {
   const steps: PlanStep[] = [
     { title: 'Profile', desc: 'Your personal details', status: profileComplete ? 'complete' : 'in_progress' },
@@ -88,11 +86,9 @@ export function DriverOnboarding({ profile, onDashboard }: { profile: Profile; o
 
   const completedCards = DOCUMENT_CARDS.filter(card => isCardComplete(card, documents)).length
   const identityCompletedCount = IDENTITY_CARDS.filter(card => isCardComplete(card, documents)).length
-  // FIX: identityComplete = file exists, NOT expiry. Expiry must not block Enter App.
   const identityComplete = IDENTITY_CARDS.every(card => isCardComplete(card, documents)) || verificationStatus === 'identity_complete' || (typeof window !== 'undefined' && localStorage.getItem('br_identity_complete') === '1')
   const hasIdNumbers = Boolean(driverIdNumber.trim() && licenceNumber.trim())
   const identityReadyToEnterApp = identityComplete && hasIdNumbers
-  // For the green button in ApplicationPlan, use identityComplete alone - ID numbers are saved in background, must not block
   const canEnterApp = identityComplete
 
   async function loadDocuments() {
@@ -138,7 +134,6 @@ export function DriverOnboarding({ profile, onDashboard }: { profile: Profile; o
   async function uploadFile(cardType: string, bucket: string, file: File, documentType = cardType): Promise<boolean> {
     setUploading(cardType); setError(''); setUploadStatus('')
     try {
-      // FIXED: Enforce size + type - MAX_UPLOAD_SIZE was defined but never checked
       if (file.size > MAX_UPLOAD_SIZE) throw new Error('File must be under 20 MB.')
       if (!file.type.startsWith('image/') && file.type !== 'application/pdf') throw new Error('Only images or PDF allowed.')
       const cType = fixPdpType(documentType)
@@ -182,9 +177,10 @@ export function DriverOnboarding({ profile, onDashboard }: { profile: Profile; o
   async function handleFileChange(cardType: string, bucket: string, event: ChangeEvent<HTMLInputElement>, documentType = cardType) { const selectedFiles = Array.from(event.target.files || []); event.target.value = ''; if (!selectedFiles.length) return; await uploadFile(cardType, bucket, selectedFiles[0], documentType) }
   async function updateDocumentDate(documentType: string, field: 'document_date' | 'expiry_date', value: string) { const cType = fixPdpType(documentType); const normalizedValue = normalizeDateInput(value); if (field === 'document_date') setDocumentDates(current => ({ ...current, [cType]: normalizedValue })); else setExpiryDates(current => { const next = { ...current, [cType]: normalizedValue }; try { localStorage.setItem('br_expiry_dates', JSON.stringify(next)) } catch {}; return next }) }
 
-  // Keep identity numbers in the authenticated profile, never browser storage.
+  // FIXED: Validate SA ID if 13 digits + save verification_status to DB so App.tsx routing works
   async function enterAppAfterIdentity() {
     setError('')
+    setSubmitting(true)
     try {
       const { data: { user }, error: authError } = await supabase.auth.getUser()
       if (authError) throw authError
@@ -192,19 +188,25 @@ export function DriverOnboarding({ profile, onDashboard }: { profile: Profile; o
       if (!ownerId) throw new Error('Your signed-in profile could not be identified.')
       const trimmedId = driverIdNumber.trim()
       const trimmedLicence = licenceNumber.trim()
-      // FIXED: Only send non-empty fields - was wiping id_number to null if licence only typed
-      const patch: any = {}
-      if (trimmedId) patch.id_number = trimmedId
-      if (trimmedLicence) { patch.licence_number = trimmedLicence; patch.driver_licence_number = trimmedLicence }
-      if (Object.keys(patch).length > 0) {
-        const { error } = await supabase.from('profiles').update(patch as any).eq('id', ownerId)
-        if (error) throw error
+      if (!trimmedId) { setError('Enter your SA ID / Passport number.'); return }
+      if (!trimmedLicence) { setError('Enter your Driver Licence number.'); return }
+      // FIXED: isValidSAID was never called - fake 13-digit IDs passed. Passport (non-13-digit) still allowed.
+      const digitsOnly = trimmedId.replace(/\D/g, '')
+      if (digitsOnly.length === 13 && !isValidSAID(digitsOnly)) { setError('That SA ID number is not valid. Check the 13 digits and try again.'); return }
+      if (!identityComplete) { setError('Upload all 4 identity docs first: Profile Photo, Selfie, SA ID, Driver Licence.'); return }
+      const patch: any = { id_number: trimmedId, licence_number: trimmedLicence, driver_licence_number: trimmedLicence }
+      // FIXED: App.tsx routes on DB verification_status, not localStorage. Must set identity_complete in DB or driver loops back to onboarding.
+      if (verificationStatus !== 'verified' && verificationStatus !== 'approved' && verificationStatus !== 'active') {
+        patch.verification_status = 'identity_complete'
       }
+      const { error } = await supabase.from('profiles').update(patch as any).eq('id', ownerId)
+      if (error) throw error
+      setVerificationStatus(patch.verification_status || verificationStatus)
       try { localStorage.setItem('br_identity_complete', '1') } catch {}
     } catch (error) {
       setError(`Could not securely save your identity details: ${error instanceof Error ? error.message : String(error)}`)
       return
-    }
+    } finally { setSubmitting(false) }
     onDashboard()
   }
   async function backToApp() { try { localStorage.setItem('br_identity_complete','1') } catch {}; onDashboard() }

@@ -8,16 +8,20 @@ const BLUE_LIGHT = '#E6F0FF'
 
 const CATEGORIES: Record<string, { label: string, seats: string, icon: string }> = {
   buddy_lite: { label: 'Buddy Lite', seats: '2 seats', icon: '🛺' },
-  buddy_plus: { label: 'Buddy Plus', seats: '3 seats', icon: '🚗' },
+  // FIXED: Was '3 seats' - Buddy Plus is 4 seats everywhere else
+  buddy_plus: { label: 'Buddy Plus', seats: '4 seats', icon: '🚗' },
   buddy_max: { label: 'Buddy Max', seats: '7 seats', icon: '🚐' },
   buddy: { label: 'Buddy Lite', seats: '2 seats', icon: '🛺' },
   go: { label: 'Buddy Lite', seats: '2 seats', icon: '🛺' },
   economy: { label: 'Buddy Lite', seats: '2 seats', icon: '🛺' },
-  comfort: { label: 'Buddy Plus', seats: '3 seats', icon: '🚗' },
+  // FIXED: Was '3 seats' - comfort maps to Buddy Plus = 4 seats
+  comfort: { label: 'Buddy Plus', seats: '4 seats', icon: '🚗' },
   xl: { label: 'Buddy Max', seats: '7 seats', icon: '🚐' },
   buddy_xl: { label: 'Buddy Max', seats: '7 seats', icon: '🚐' },
   buddy_family: { label: 'Buddy Max', seats: '7 seats', icon: '🚐' },
 }
+// FIXED: Same pending statuses as AdminDashboard - was only pending_verification, submitted drivers/passengers were invisible
+const PENDING_STATUSES = ['pending', 'pending_verification', 'submitted', 'under_review', 'in_review']
 function categoryForRideType(raw: string | null | undefined) {
   const v = String(raw || '').toLowerCase().trim()
   return CATEGORIES[v] || CATEGORIES.buddy_plus
@@ -52,7 +56,6 @@ function displayStatus(doc?: any, optional = false) {
   if (safeStatus(doc.status) === 'expired' || isExpired(doc.expiry_date)) return 'EXPIRED'
   const req = DRIVER_DOCUMENTS.find(r => r.id === fixPdp(doc.document_type || doc.doc_type))
   if (req?.expiryRequired && !doc.expiry_date) return 'EXPIRY MISSING'
-  // FIXED: driver_documents has only `status`, no `verification_status`
   const status = safeStatus(doc.status).toUpperCase()
   if (status === 'APPROVED' || status === 'VERIFIED') return 'VERIFIED'
   if (doc.expiry_date) {
@@ -115,7 +118,7 @@ export function AdminDocuments({ profile: _profile, onBack, driverId }: { profil
       if (driverId) driverProfilesQuery = driverProfilesQuery.eq('id', driverId)
       const [driverResult, driverProfilesResult, pendingPassengerResult, approvedPassengerResult, zonesResult, vehiclesResult] = await Promise.all([
         driverQuery, driverProfilesQuery,
-        supabase.from('profiles').select('id,email,full_name,phone,avatar_url,selfie_url,id_document_url,id_number,id_verification_method,verification_status,verification_rejection_reason').eq('role', 'passenger').eq('verification_status', 'pending_verification').order('created_at', { ascending: true }).limit(50),
+        supabase.from('profiles').select('id,email,full_name,phone,avatar_url,selfie_url,id_document_url,id_number,id_verification_method,verification_status,verification_rejection_reason').eq('role', 'passenger').in('verification_status', PENDING_STATUSES).order('created_at', { ascending: true }).limit(50),
         supabase.from('profiles').select('id,email,full_name,phone,avatar_url,selfie_url,id_document_url,id_number,id_verification_method,verification_status,verification_rejection_reason').eq('role', 'passenger').eq('verification_status', 'verified').order('created_at', { ascending: false }).limit(50),
         supabase.from('service_zones').select('id,name'),
         supabase.from('driver_vehicles').select('*'),
@@ -153,7 +156,6 @@ export function AdminDocuments({ profile: _profile, onBack, driverId }: { profil
   async function updateDocumentStatus(doc: StoredDocument, status: 'approved' | 'rejected', rejectionReason = ''): Promise<boolean> {
     setLoadingId(doc.id); setError('')
     try {
-      // FIXED: DB check constraint only allows lowercase 'approved' / 'rejected', NOT 'VERIFIED' / 'REJECTED'
       const documentStatus = status === 'approved' ? 'approved' : 'rejected'
       const reviewedAt = new Date().toISOString()
       const { error: e } = await supabase.from('driver_documents').update({ status: documentStatus, rejection_reason: status === 'rejected' ? rejectionReason.trim() : null, reviewed_at: reviewedAt, reviewed_by: _profile.id } as any).eq('id', doc.id)
@@ -167,6 +169,28 @@ export function AdminDocuments({ profile: _profile, onBack, driverId }: { profil
     if (!confirm(`Approve this driver to Go Online? All ${DRIVER_DOCUMENTS.length} docs + Vehicle Details + Service Area + Ride Type must already be VERIFIED. Driver still needs to buy a Bundle to go online.`)) return
     setLoadingId(`approval:${driverIdParam}`); setError('')
     try {
+      // FIXED: Re-check from DB, not stale UI - UI button disable alone could be bypassed / stale
+      const [freshDocsRes, freshVehicleRes] = await Promise.all([
+        supabase.from('driver_documents').select('doc_type,document_type,status,file_url,document_url,expiry_date').eq('driver_id', driverIdParam),
+        supabase.from('driver_vehicles').select('*').eq('driver_id', driverIdParam).maybeSingle(),
+      ])
+      if (freshDocsRes.error) throw freshDocsRes.error
+      const freshDocs = freshDocsRes.data || []
+      const blocking: string[] = []
+      for (const req of DRIVER_DOCUMENTS) {
+        const doc = findDriverRequirementDocument(freshDocs, req.id)
+        if (!doc || !hasRealDocument(doc)) blocking.push(`Missing: ${req.label}`)
+        else if (safeStatus(doc.status) === 'rejected') blocking.push(`Rejected: ${req.label}`)
+        else if (req.expiryRequired && !doc.expiry_date) blocking.push(`Expiry missing: ${req.label}`)
+        else if (req.expiryRequired && isExpired(doc.expiry_date)) blocking.push(`Expired: ${req.label}`)
+        else if (!['approved', 'verified'].includes(safeStatus(doc.status))) blocking.push(`Not verified: ${req.label}`)
+      }
+      const fv: any = freshVehicleRes.data
+      if (!fv || !fv.vehicle_year || !(fv.make_model || '')?.trim() || !(fv.colour || '')?.trim() || !(fv.registration || '')?.trim()) blocking.push('Vehicle Details missing')
+      if (!fv || !(fv.service_zones || []).length) blocking.push('Service Area missing')
+      if (!fv || !fv.ride_type) blocking.push('Ride Type missing')
+      if (blocking.length) throw new Error(`Cannot approve - ${blocking.join(' · ')}`)
+
       try {
         const { error: rpcError } = await supabase.rpc('admin_set_driver_verification', { p_driver_id: driverIdParam, p_approve: true, p_rejection_reason: null })
         if (rpcError) console.warn('RPC warn:', rpcError.message)
@@ -176,10 +200,12 @@ export function AdminDocuments({ profile: _profile, onBack, driverId }: { profil
       const [p1, p2, p3] = await Promise.all([
         supabase.from('profiles').update({ is_verified: true, verification_status: 'verified', is_approved: true, verified_at: now } as any).eq('id', driverIdParam),
         supabase.from('driver_vehicles').update({ is_approved: true, verification_status: 'verified', approved_at: now } as any).eq('driver_id', driverIdParam),
-        // FIXED: driver_documents status must be lowercase 'approved'
         supabase.from('driver_documents').update({ status: 'approved', reviewed_at: now, reviewed_by: _profile.id } as any).eq('driver_id', driverIdParam).in('status', ['VERIFIED', 'APPROVED', 'verified', 'approved']),
       ])
+      // FIXED: Was only checking p1 - vehicle / doc update failures were silently ignored
       if (p1.error) throw new Error(`Profiles update failed: ${errMsg(p1.error)}`)
+      if (p2.error) throw new Error(`Vehicle approval failed: ${errMsg(p2.error)}`)
+      if (p3.error) throw new Error(`Doc normalize failed: ${errMsg(p3.error)}`)
       await load()
     } catch (e: any) { setError('Could not approve driver: ' + errMsg(e)) } finally { setLoadingId(null) }
   }
@@ -202,7 +228,7 @@ export function AdminDocuments({ profile: _profile, onBack, driverId }: { profil
     if (rejectModal.kind === 'passenger-safety') {
       setLoadingId(`passenger-safety:${rejectModal.id}`); setError('')
       try {
-        const { data, error: e } = await supabase.from('profiles').update({ id_verified: false, is_verified: false, verification_status: 'rejected', verification_rejection_reason: reason, verified_at: null }).eq('id', rejectModal.id).eq('role', 'passenger').eq('verification_status', 'pending_verification').select('id').maybeSingle()
+        const { data, error: e } = await supabase.from('profiles').update({ id_verified: false, is_verified: false, verification_status: 'rejected', verification_rejection_reason: reason, verified_at: null }).eq('id', rejectModal.id).eq('role', 'passenger').in('verification_status', PENDING_STATUSES).select('id').maybeSingle()
         if (e) throw e; if (!data) throw new Error('Pending passenger not found.')
         await load(); succeeded = true
       } catch (e: any) { setError(`Could not reject passenger: ${errMsg(e)}`) } finally { setLoadingId(null) }
