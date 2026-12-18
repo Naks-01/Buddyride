@@ -173,7 +173,6 @@ export function PassengerHome({ profile }: { profile: Profile }) {
     if (!input) return
     const trimmed = input.trim()
     if (!trimmed) return
-    // FIXED TS2345: label must be "Home" | "Work" | "Other" - anything else maps to Other
     const lower = trimmed.toLowerCase()
     const label: 'Home' | 'Work' | 'Other' = lower === 'home' ? 'Home' : lower === 'work' ? 'Work' : 'Other'
     try { await addSavedPlace(label, address, final); setSaved(await getSavedPlaces()); estimate.setRideError(`${label} saved!`) } catch (e: any) { estimate.setRideError('Save failed: ' + errMsg(e)); setSheetSnap(50) }
@@ -190,25 +189,40 @@ export function PassengerHome({ profile }: { profile: Profile }) {
       try { const raw = await reverseTomTom(p); search.setPickup(cleanAddress(raw)); estimate.setRideError('') } catch { search.setPickup('Current location') }
     }, e => estimate.setRideError('Could not access your location: ' + errMsg(e)), { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 })
   }
+  // FIXED: Was 2-step + stuck loop. If destination typed but not tapped from suggestions, dropoffCoords was null and it never sent.
+  // Now: 1 tap does everything - get GPS pickup, geocode typed destination via ensureCoords(), then send if both exist.
   async function requestFromCurrentLocation() {
     if (loading || ride.ride) return
     if (!requireVerification()) return
-    if (userPinnedRef.current && search.pickupCoords) {
-      const destText = search.dropoffRef.current; const destCoords = search.dropoffCoordsRef.current
-      if (destText.trim() && destCoords) { setSheetSnap(50); setTimeout(() => { setLoading(false); void doCreateRide() }, 400) }
-      else { setSheetSnap(50); estimate.setRideError('Now type your destination, then tap this button again to send.'); document.querySelector<HTMLInputElement>('input[placeholder="Where to?"]')?.focus() }
-      return
-    }
     if (!navigator.geolocation) { estimate.setRideError('Location is not available in this browser.'); return }
     setLoading(true); estimate.setRideError('')
-    navigator.geolocation.getCurrentPosition(async pos => {
-      const p: [number, number] = [pos.coords.longitude, pos.coords.latitude]
-      setGpsAccuracy(pos.coords.accuracy ?? null); setLocation(p); setMapCenter(p); search.setPickupCoords(p); search.setPinTarget('dropoff')
-      try { const raw = await reverseTomTom(p); search.setPickup(cleanAddress(raw)) } catch { search.setPickup('Current location') }
-      const destText = search.dropoffRef.current; const destCoords = search.dropoffCoordsRef.current
-      if (destText.trim() && destCoords) { setSheetSnap(50); setTimeout(() => { setLoading(false); void doCreateRide() }, 400) }
-      else { setLoading(false); setSheetSnap(50); estimate.setRideError(destText.trim() ? 'Tap your destination from suggestions, then tap this button again to send.' : 'Now type your destination, then tap this button again to send.'); document.querySelector<HTMLInputElement>('input[placeholder="Where to?"]')?.focus() }
-    }, e => { setLoading(false); estimate.setRideError('Could not access your location: ' + errMsg(e)) }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 })
+    const getPos = () => new Promise<GeolocationPosition>((resolve, reject) => {
+      navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 })
+    })
+    try {
+      // If user already pinned pickup on map, respect it - don't overwrite with GPS
+      if (!userPinnedRef.current) {
+        const pos = await getPos()
+        const p: [number, number] = [pos.coords.longitude, pos.coords.latitude]
+        setGpsAccuracy(pos.coords.accuracy ?? null); setLocation(p); setMapCenter(p); search.setPickupCoords(p)
+        try { const raw = await reverseTomTom(p); search.setPickup(cleanAddress(raw)) } catch { search.setPickup('Current location') }
+      }
+      search.setPinTarget('dropoff')
+      // FIXED: ensureCoords() geocodes typed text even if user didn't tap a suggestion
+      const { pCoords, dCoords } = await search.ensureCoords()
+      if (pCoords && dCoords) {
+        setSheetSnap(50); setLoading(false); void doCreateRide(); return
+      }
+      setLoading(false); setSheetSnap(50)
+      if (!dCoords) {
+        estimate.setRideError('Now type your destination, then tap this button again to send.')
+        document.querySelector<HTMLInputElement>('input[placeholder="Where to?"]')?.focus()
+      } else {
+        estimate.setRideError('Could not find pickup - drag map pin to your exact pickup.')
+      }
+    } catch (e) {
+      setLoading(false); estimate.setRideError('Could not access your location: ' + errMsg(e))
+    }
   }
   async function doCreateRide() {
     const { pCoords, dCoords } = await search.ensureCoords()
