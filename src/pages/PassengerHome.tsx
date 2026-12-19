@@ -1,4 +1,4 @@
-// src/pages/PassengerHome.tsx
+// src/pages/PassengerHome.tsx - BuddyRide BOLT STYLE
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { BottomSheet, type BottomSheetSnapPoint } from '../components/BottomSheet'
 import { PassengerNavigationMenu } from '../components/PassengerNavigationMenu'
@@ -39,14 +39,11 @@ function toRouteFeature(raw: any) {
   const coords = normCoords(parseRouteCoordinates(raw))
   if (coords.length < 2) return undefined
   return {
-    type: 'Feature',
-    properties: {},
+    type: 'Feature', properties: {},
     geometry: { type: 'LineString', coordinates: coords },
     distanceKm: (raw as any)?.distanceKm ?? ((raw as any)?.distance ? (raw as any).distance / 1000 : undefined),
     durationMin: (raw as any)?.durationMin ?? ((raw as any)?.duration ? (raw as any).duration / 60 : undefined),
-    distance: (raw as any)?.distance,
-    duration: (raw as any)?.duration,
-    steps: (raw as any)?.steps || [],
+    distance: (raw as any)?.distance, duration: (raw as any)?.duration, steps: (raw as any)?.steps || [],
   }
 }
 function straightFeature(from: [number, number], to: [number, number]) {
@@ -68,6 +65,7 @@ export function PassengerHome({ profile }: { profile: Profile }) {
   const [userPinned, setUserPinned] = useState(false)
   const userPinnedRef = useRef(false)
   const setPinned = (v: boolean) => { userPinnedRef.current = v; setUserPinned(v) }
+  const autoEstimateKeyRef = useRef('')
 
   const theme = 'light' as const
   const bg = '#E6F0FF'; const bgCard = '#ffffff'; const bg2 = '#E6F0FF'; const text = '#0A2540'; const muted = '#4A6A9A'; const border = '#BFD6FF'
@@ -77,12 +75,7 @@ export function PassengerHome({ profile }: { profile: Profile }) {
   const estimate = useFareEstimate()
 
   const ride = usePassengerRide(profile, estimate.route, () => {
-    search.clear()
-    estimate.clear()
-    setShowChat(false)
-    setSheetSnap(25)
-    setPinned(false)
-    search.setPinTarget('pickup')
+    search.clear(); estimate.clear(); setShowChat(false); setSheetSnap(25); setPinned(false); search.setPinTarget('pickup')
   })
 
   const rideStatus = ride.rideStatus
@@ -94,8 +87,7 @@ export function PassengerHome({ profile }: { profile: Profile }) {
   function requireVerification(): boolean {
     if (safety.isVerified || safety.verificationLoaded) return true
     estimate.setRideError('Complete Safety Verification first - upload Selfie + ID.')
-    safety.setVerificationError('')
-    safety.setShowSafetyModal(true)
+    safety.setVerificationError(''); safety.setShowSafetyModal(true)
     return false
   }
 
@@ -145,6 +137,7 @@ export function PassengerHome({ profile }: { profile: Profile }) {
     }
   }, [estimate.serviceZonesLoaded, estimate.serviceZones, mapCenter])
 
+  // BOLT 1: Pickup = GPS locked
   useEffect(() => {
     if (!('geolocation' in navigator)) { estimate.setRideError('Location is not available in this browser. Search for a pickup location to continue.'); return }
     navigator.geolocation.getCurrentPosition(async pos => {
@@ -189,44 +182,11 @@ export function PassengerHome({ profile }: { profile: Profile }) {
       try { const raw = await reverseTomTom(p); search.setPickup(cleanAddress(raw)); estimate.setRideError('') } catch { search.setPickup('Current location') }
     }, e => estimate.setRideError('Could not access your location: ' + errMsg(e)), { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 })
   }
-  // FIXED: Was 2-step + stuck loop. If destination typed but not tapped from suggestions, dropoffCoords was null and it never sent.
-  // Now: 1 tap does everything - get GPS pickup, geocode typed destination via ensureCoords(), then send if both exist.
-  async function requestFromCurrentLocation() {
-    if (loading || ride.ride) return
-    if (!requireVerification()) return
-    if (!navigator.geolocation) { estimate.setRideError('Location is not available in this browser.'); return }
-    setLoading(true); estimate.setRideError('')
-    const getPos = () => new Promise<GeolocationPosition>((resolve, reject) => {
-      navigator.geolocation.getCurrentPosition(resolve, reject, { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 })
-    })
-    try {
-      // If user already pinned pickup on map, respect it - don't overwrite with GPS
-      if (!userPinnedRef.current) {
-        const pos = await getPos()
-        const p: [number, number] = [pos.coords.longitude, pos.coords.latitude]
-        setGpsAccuracy(pos.coords.accuracy ?? null); setLocation(p); setMapCenter(p); search.setPickupCoords(p)
-        try { const raw = await reverseTomTom(p); search.setPickup(cleanAddress(raw)) } catch { search.setPickup('Current location') }
-      }
-      search.setPinTarget('dropoff')
-      // FIXED: ensureCoords() geocodes typed text even if user didn't tap a suggestion
-      const { pCoords, dCoords } = await search.ensureCoords()
-      if (pCoords && dCoords) {
-        setSheetSnap(50); setLoading(false); void doCreateRide(); return
-      }
-      setLoading(false); setSheetSnap(50)
-      if (!dCoords) {
-        estimate.setRideError('Now type your destination, then tap this button again to send.')
-        document.querySelector<HTMLInputElement>('input[placeholder="Where to?"]')?.focus()
-      } else {
-        estimate.setRideError('Could not find pickup - drag map pin to your exact pickup.')
-      }
-    } catch (e) {
-      setLoading(false); estimate.setRideError('Could not access your location: ' + errMsg(e))
-    }
-  }
   async function doCreateRide() {
     const { pCoords, dCoords } = await search.ensureCoords()
     if (!pCoords || !dCoords) { estimate.setRideError('Choose valid locations'); return }
+    const dLat = (dCoords[1] - pCoords[1]) * 111000; const dLng = (dCoords[0] - pCoords[0]) * 98000
+    if (Math.hypot(dLat, dLng) < 500) { estimate.setRideError('Pickup and destination are the same - choose a different destination'); return }
     await ride.createRide({
       pCoords, dCoords, pickup: search.pickup, dropoff: search.dropoff,
       fareQuote: estimate.fareQuote, selectedCat, selectedPaymentMethod,
@@ -244,9 +204,24 @@ export function PassengerHome({ profile }: { profile: Profile }) {
     const { pCoords, dCoords } = await search.ensureCoords()
     if (pCoords) search.setPickupCoords(pCoords)
     if (dCoords) search.setDropoffCoords(dCoords)
+    if (!pCoords || !dCoords) return
+    const dLat = (dCoords[1] - pCoords[1]) * 111000; const dLng = (dCoords[0] - pCoords[0]) * 98000
+    if (Math.hypot(dLat, dLng) < 500) { estimate.setPrice(null); return }
     await estimate.calculateEstimate(pCoords, dCoords, search.pickup, search.dropoff, selectedCat)
     setSheetSnap(50)
   }
+  // BOLT 2: Auto-price - no Estimate button needed
+  useEffect(() => {
+    if (ride.ride || ride.completedRide || ride.completedReceipt) return
+    const p = search.pickupCoords; const d = search.dropoffCoords
+    if (!p || !d) return
+    const key = `${p[0].toFixed(4)},${p[1].toFixed(4)}|${d[0].toFixed(4)},${d[1].toFixed(4)}|${selectedCat}`
+    if (autoEstimateKeyRef.current === key) return
+    autoEstimateKeyRef.current = key
+    const t = setTimeout(() => { void handleCalculateEstimate() }, 400)
+    return () => clearTimeout(t)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [search.pickupCoords, search.dropoffCoords, selectedCat])
   async function sendPassengerSos() {
     if (!window.confirm('Send SOS? Share your live location with BuddyRide Support?')) return
     try {
@@ -263,10 +238,18 @@ export function PassengerHome({ profile }: { profile: Profile }) {
   const sugItemStyle = { padding: '12px 14px', borderBottom: '1px solid #eee', cursor: 'pointer', fontSize: '14px', color: 'black' }
   const rideError = estimate.rideError || ride.rideError
 
-  const canListenToMapMove = !ride.ride && !ride.completedRide && !ride.completedReceipt && !estimate.route && !ride.passengerMapRoute
-  const handleMapMove = (center: any) => {
+  // BOLT 1: Map drag NEVER changes pickup. Only dropoff.
+  const canListenToMapMove = !ride.ride && !ride.completedRide && !ride.completedReceipt && !estimate.route && !ride.passengerMapRoute && search.pinTarget === 'dropoff'
+  const handleMapMove = async (center: any) => {
+    if (search.pinTarget !== 'dropoff') return
     setPinned(true)
     search.onMapMove?.(center)
+    try {
+      const coords: [number, number] = Array.isArray(center) ? [Number(center[0]), Number(center[1])] : [Number(center?.lng ?? center?.lon), Number(center?.lat)]
+      if (!Number.isFinite(coords[0]) || !Number.isFinite(coords[1])) return
+      const addr = cleanAddress(await reverseTomTom(coords))
+      search.setDropoff(addr); search.setDropoffCoords(coords)
+    } catch {}
   }
 
   return <div className="ride-app ride-app--light" style={{ position: 'relative', height: '100dvh', overflow: 'hidden', background: bg, color: text, paddingTop: 'env(safe-area-inset-top)' }}>
@@ -287,28 +270,33 @@ export function PassengerHome({ profile }: { profile: Profile }) {
       <Suspense fallback={<div style={{ width: '100%', height: '100%', background: bg2 }} />}>
         <PassengerTomTomMap center={mapCenter} route={displayRoute} routeColor={displayRouteColor} routeDashed={displayRouteDashed} fitRoute={!displayRouteDashed && !ride.ride} pickupLocation={ride.ride && ['searching', 'accepted', 'driver_assigned', 'driver_arriving'].includes(rideStatus) ? ride.pickupLocation : undefined} driverLocation={ride.ride && rideStatus !== 'searching' ? ride.liveDriverLocation?.coordinates : undefined} accuracy={gpsAccuracy} availableCars={!ride.ride && !ride.completedRide && !ride.completedReceipt ? nearbyCars : []} theme={theme} showPickupPin={false} onMapMove={canListenToMapMove ? handleMapMove : undefined} />
       </Suspense>
-      {!ride.ride && !ride.completedRide && !ride.completedReceipt && !displayRoute && (<><div aria-hidden="true" style={{ position: 'absolute', left: '50%', top: '50%', zIndex: 300, transform: `translate(-50%, -100%) translateY(${search.isMapMoving ? -8 : 0})`, fontSize: '34px', lineHeight: 1, pointerEvents: 'none', transition: 'transform 0.15s' }}>📍</div>{sheetSnap === 25 && <div style={{ position: 'absolute', left: '50%', top: 'calc(50% + 8px)', transform: 'translateX(-50%)', zIndex: 300, pointerEvents: 'none', background: BLUE, color: 'white', fontSize: 10, fontWeight: 800, padding: '3px 8px', borderRadius: 999, whiteSpace: 'nowrap' }}>{search.pinTarget === 'pickup' ? 'PICKUP PIN - drag map to set pickup' : 'DROP-OFF PIN - drag map'}</div>}</>)}
+      {!ride.ride && !ride.completedRide && !ride.completedReceipt && !displayRoute && (<><div aria-hidden="true" style={{ position: 'absolute', left: '50%', top: '50%', zIndex: 300, transform: `translate(-50%, -100%) translateY(${search.isMapMoving ? -8 : 0})`, fontSize: '34px', lineHeight: 1, pointerEvents: 'none', transition: 'transform 0.15s' }}>📍</div>{sheetSnap === 25 && <div style={{ position: 'absolute', left: '50%', top: 'calc(50% + 8px)', transform: 'translateX(-50%)', zIndex: 300, pointerEvents: 'none', background: BLUE, color: 'white', fontSize: 10, fontWeight: 800, padding: '3px 8px', borderRadius: 999, whiteSpace: 'nowrap' }}>{search.pinTarget === 'pickup' ? 'PICKUP - GPS locked' : 'DROP-OFF PIN - drag map'}</div>}</>)}
       <button aria-label="Center map on my location" onClick={useMyLocation} style={{ position: 'absolute', right: '16px', bottom: '100px', zIndex: 400, width: '48px', height: '48px', borderRadius: '24px', background: BLUE, color: 'white', border: 'none', fontSize: '22px', boxShadow: '0 4px 12px rgba(0,102,255,.4)' }}>📍</button>
     </div>
     <div style={{ position: 'absolute', inset: 'auto 0 0', height: '90dvh', zIndex: 60, pointerEvents: 'none' }}>
       <BottomSheet snapPoint={sheetSnap} onSnapChange={setSheetSnap} theme={theme} fitToSnap>
         {!ride.ride && !ride.completedRide && !ride.completedReceipt && (<>
-          <div style={{ display: 'grid', gap: 4, margin: '-16px -16px 12px', padding: '16px', background: BLUE, borderRadius: '16px 16px 0 0' }}><h2 style={{ margin: 0, fontSize: 21, fontWeight: 800, color: 'white' }}>Where are you going?</h2><span style={{ fontSize: 13, color: '#DBEAFE', fontWeight: 500 }}>Hi {firstName(profile.full_name)} {safety.isVerified ? <span style={{ color: '#A7F3D0', fontWeight: 700 }}>● Verified</span> : <span>• Ready to ride — Drag map to set pickup</span>}</span></div>
+          <div style={{ display: 'grid', gap: 4, margin: '-16px -16px 12px', padding: '16px', background: BLUE, borderRadius: '16px 16px 0 0' }}><h2 style={{ margin: 0, fontSize: 21, fontWeight: 800, color: 'white' }}>Where are you going?</h2><span style={{ fontSize: 13, color: '#DBEAFE', fontWeight: 500 }}>Hi {firstName(profile.full_name)} {safety.isVerified ? <span style={{ color: '#A7F3D0', fontWeight: 700 }}>● Verified</span> : <span>• Ready to ride</span>}</span></div>
           {saved.length > 0 && (<div style={{ display: 'flex', gap: 8, overflowX: 'auto', marginBottom: 10, paddingBottom: 2 }}>{saved.map(p => (<div key={p.id} style={{ display: 'flex', alignItems: 'center', background: BLUE_LIGHT, border: '1px solid #BFD6FF', borderRadius: 999, padding: '6px 6px 6px 10px', whiteSpace: 'nowrap' }}><button onClick={() => useSavedPlace(p)} style={{ background: 'none', border: 'none', color: BLUE, fontWeight: 800, fontSize: 13 }}>{p.label === 'Home' ? '🏠' : p.label === 'Work' ? '💼' : '⭐'} {p.label}</button><button onClick={async () => { if (confirm(`Delete ${p.label}?`)) { await deleteSavedPlace(p.id); setSaved(await getSavedPlaces()) } }} style={{ background: 'none', border: 'none', color: muted, fontSize: 12, marginLeft: 4 }}>✕</button></div>))}</div>)}
           <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-            <button onClick={() => void requestFromCurrentLocation()} disabled={loading} style={{ width: '100%', padding: 14, borderRadius: 16, border: `1px solid ${BLUE_DARK}`, background: loading ? BLUE_DARK : BLUE, color: 'white', fontWeight: 800, fontSize: 14, boxShadow: '0 4px 12px rgba(0,102,255,.3)' }}>{loading ? '⏳ Getting GPS & Sending...' : '📍 Tap to Send — Request from Current Location'}</button>
-            <div style={{ textAlign: 'center', fontSize: 11, color: muted, marginTop: -4 }}>If destination is already typed, this sends instantly. If not, it sets your GPS as Pickup.</div>
-            <div style={{ position: 'relative' }}><div style={{ position: 'absolute', left: 14, top: 13, zIndex: 2, fontSize: 14 }}>🟢</div><input value={search.pickup} onFocus={() => { search.setPinTarget('pickup') }} onChange={e => search.onPickupChange(e.target.value, () => estimate.resetEstimate())} placeholder="Pickup location" style={{ width: '100%', height: 48, padding: '14px 14px 14px 38px', borderRadius: '16px', border: '1px solid ' + border, background: bgCard, color: text, boxSizing: 'border-box', fontSize: 14, fontWeight: 600 }} />{search.showPickupSug && <div style={sugStyle}>{search.pickupSuggestions.map((s, i) => (<div key={i} onClick={() => { const r = search.selectPickupSuggestion(s); setMapCenter(r.coords); setPinned(true); estimate.resetEstimate(); setSheetSnap(50) }} style={sugItemStyle}>📍 {s.place_name}</div>))}</div>}</div>
-            <div style={{ position: 'relative' }}><div style={{ position: 'absolute', left: 14, top: 13, zIndex: 2, fontSize: 14 }}>🔴</div><input value={search.dropoff} onFocus={() => { search.setPinTarget('dropoff') }} onChange={e => search.onDropoffChange(e.target.value, () => estimate.resetEstimate())} placeholder="Where to?" style={{ width: '100%', height: 48, padding: '14px 14px 14px 38px', borderRadius: '16px', border: '1px solid ' + border, background: bgCard, color: text, boxSizing: 'border-box', fontSize: 14, fontWeight: 600 }} />{search.showDropoffSug && <div style={sugStyle}>{search.dropoffSuggestions.map((s, i) => (<div key={i} onClick={() => { const r = search.selectDropoffSuggestion(s); setMapCenter(r.coords); setPinned(true); estimate.resetEstimate(); setSheetSnap(50); if (!estimate.checkServiceArea(r.address, r.coords)) return }} style={sugItemStyle}>📍 {s.place_name}</div>))}</div>}</div>
+            {/* BOLT: No Tap to Send, No Estimate - 1 Request button only. Pickup readOnly = GPS locked */}
+            <div style={{ position: 'relative' }}><div style={{ position: 'absolute', left: 14, top: 13, zIndex: 2, fontSize: 14 }}>🟢</div><input value={search.pickup} readOnly placeholder="Pickup - GPS location" style={{ width: '100%', height: 48, padding: '14px 14px 14px 38px', borderRadius: '16px', border: '1px solid ' + border, background: '#F5F5F5', color: text, boxSizing: 'border-box', fontSize: 14, fontWeight: 600 }} /></div>
+            <div style={{ position: 'relative' }}><div style={{ position: 'absolute', left: 14, top: 13, zIndex: 2, fontSize: 14 }}>🔴</div><input value={search.dropoff} onFocus={() => { search.setPinTarget('dropoff') }} onChange={e => search.onDropoffChange(e.target.value, () => estimate.resetEstimate())} placeholder="Where to?" style={{ width: '100%', height: 48, padding: '14px 14px 14px 38px', borderRadius: '16px', border: '1px solid ' + border, background: bgCard, color: text, boxSizing: 'border-box', fontSize: 14, fontWeight: 600 }} />{search.showDropoffSug && <div style={sugStyle}>{search.dropoffSuggestions.map((s, i) => (<div key={i} onClick={() => {
+              const r = search.selectDropoffSuggestion(s)
+              const p = search.pickupCoords
+              if (p && r.coords) { const dLat = (r.coords[1] - p[1]) * 111000; const dLng = (r.coords[0] - p[0]) * 98000; if (Math.hypot(dLat, dLng) < 500) { estimate.setRideError('That is your pickup address - type a different destination like "Makro Polokwane"'); return } }
+              setMapCenter(r.coords); setPinned(true); estimate.resetEstimate(); setSheetSnap(50); if (!estimate.checkServiceArea(r.address, r.coords)) return
+            }} style={sugItemStyle}>📍 {s.place_name}</div>))}</div>}</div>
             <div style={{ display: 'flex', gap: 8 }}><button onClick={() => saveCurrentPlace('pickup')} style={{ fontSize: 12, fontWeight: 700, color: BLUE, background: 'none', border: 'none' }}>⭐ Save Pickup</button><button onClick={() => saveCurrentPlace('dropoff')} style={{ fontSize: 12, fontWeight: 700, color: BLUE, background: 'none', border: 'none' }}>⭐ Save Destination</button></div>
-            <div><h3 style={{ margin: '8px 0 8px', fontSize: 15, fontWeight: 800, color: text }}>Choose a ride</h3><div style={{ display: 'flex', gap: '8px', overflowX: 'auto', paddingBottom: 4 }}>{CATEGORIES.map(cat => { const isSel = selectedCat === cat.id; return <button key={cat.id} onClick={() => { setSelectedCat(cat.id); estimate.resetEstimate() }} style={{ minWidth: '120px', padding: '12px 10px', borderRadius: '16px', border: isSel ? `2px solid ${BLUE}` : '1px solid ' + border, background: isSel ? BLUE : bgCard, color: isSel ? 'white' : text, textAlign: 'left' }}><div style={{ fontSize: '22px' }}>{cat.icon}</div><div style={{ fontWeight: '800', fontSize: '13px', marginTop: 6 }}>{cat.name}</div><div style={{ fontSize: '11px', color: isSel ? 'rgba(255,255,255,0.85)' : muted }}>{cat.seats} • {cat.desc}</div>{isSel && estimate.showEstimate && displayPrice !== null && <div style={{ fontWeight: '900', color: 'white', fontSize: '13px', marginTop: 4 }}>R {displayPrice}</div>}</button> })}</div></div>
+            <div><h3 style={{ margin: '8px 0 8px', fontSize: 15, fontWeight: 800, color: text }}>Choose a ride</h3><div style={{ display: 'flex', gap: '8px', overflowX: 'auto', paddingBottom: 4 }}>{CATEGORIES.map(cat => { const isSel = selectedCat === cat.id; return <button key={cat.id} onClick={() => { setSelectedCat(cat.id); estimate.resetEstimate(); autoEstimateKeyRef.current = '' }} style={{ minWidth: '120px', padding: '12px 10px', borderRadius: '16px', border: isSel ? `2px solid ${BLUE}` : '1px solid ' + border, background: isSel ? BLUE : bgCard, color: isSel ? 'white' : text, textAlign: 'left' }}><div style={{ fontSize: '22px' }}>{cat.icon}</div><div style={{ fontWeight: '800', fontSize: '13px', marginTop: 6 }}>{cat.name}</div><div style={{ fontSize: '11px', color: isSel ? 'rgba(255,255,255,0.85)' : muted }}>{cat.seats} • {cat.desc}</div>{isSel && estimate.showEstimate && displayPrice !== null && <div style={{ fontWeight: '900', color: 'white', fontSize: '13px', marginTop: 4 }}>R {displayPrice}</div>}</button> })}</div></div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
               <button type="button" onClick={() => setSelectedPaymentMethod('cash')} style={{ padding: 12, borderRadius: 14, border: selectedPaymentMethod === 'cash' ? `2px solid ${BLUE}` : `1px solid ${border}`, background: selectedPaymentMethod === 'cash' ? BLUE : bgCard, color: selectedPaymentMethod === 'cash' ? 'white' : text, fontWeight: 800 }}>💵 Cash</button>
               <button type="button" onClick={() => setSelectedPaymentMethod('card')} style={{ padding: 12, borderRadius: 14, border: selectedPaymentMethod === 'card' ? `2px solid ${BLUE}` : `1px solid ${border}`, background: selectedPaymentMethod === 'card' ? BLUE : bgCard, color: selectedPaymentMethod === 'card' ? 'white' : text, fontWeight: 800 }}>💳 Card</button>
             </div>
             {estimate.showEstimate && displayPrice !== null && (<div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 16, background: BLUE_LIGHT, borderRadius: 14, padding: 12, border: '1px solid #BFD6FF' }}><div style={{ textAlign: 'center' }}><div style={{ fontWeight: 900, fontSize: 22, color: BLUE }}>R {displayPrice}</div><div style={{ fontSize: 11, color: muted }}>Fixed Fare • {selectedCategoryLabel} • {selectedPaymentMethod === 'card' ? 'Card' : 'Cash'} • No negotiation</div></div></div>)}
             {rideError && <p role="alert" style={{ margin: 0, color: '#b91c1c', fontSize: 13, background: '#fee', padding: 8, borderRadius: 8 }}>{rideError}</p>}
-            <div style={{ position: 'sticky', bottom: 0, zIndex: 2, display: 'flex', gap: '10px', padding: '10px 0 calc(10px + env(safe-area-inset-bottom))', background: bgCard, borderTop: '1px solid ' + border }}><button onClick={handleCalculateEstimate} style={{ flex: 1, minHeight: '52px', padding: '14px', borderRadius: '16px', border: '1px solid ' + BLUE, background: BLUE, color: 'white', fontWeight: 800 }}>Estimate</button><button onClick={() => { void handleRequestRide() }} disabled={loading || ride.loading} style={{ flex: 1.5, minHeight: '52px', padding: '14px', borderRadius: '16px', border: 'none', background: (loading || ride.loading) ? BLUE_DARK : BLUE, color: 'white', fontWeight: 800, fontSize: 15, boxShadow: '0 4px 12px rgba(0,102,255,.3)' }}>{(loading || ride.loading) ? 'Finding…' : displayPrice ? `Request — R${displayPrice}` : 'Request Ride'}</button></div>
+            {/* BOLT: 1 button only */}
+            <div style={{ position: 'sticky', bottom: 0, zIndex: 2, display: 'flex', gap: '10px', padding: '10px 0 calc(10px + env(safe-area-inset-bottom))', background: bgCard, borderTop: '1px solid ' + border }}><button onClick={() => { void handleRequestRide() }} disabled={loading || ride.loading} style={{ flex: 1, minHeight: '52px', padding: '14px', borderRadius: '16px', border: 'none', background: (loading || ride.loading) ? BLUE_DARK : BLUE, color: 'white', fontWeight: 800, fontSize: 15, boxShadow: '0 4px 12px rgba(0,102,255,.3)' }}>{(loading || ride.loading) ? 'Finding…' : displayPrice ? `Request — R${displayPrice}` : 'Request Ride'}</button></div>
             {estimate.showEstimate && estimate.distance !== null && displayPrice !== null && (<div style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 14px', borderRadius: '12px', background: bgCard, border: '1px solid ' + border, fontSize: 13, color: text }}><span>{estimate.distance.toFixed(1)} km • {estimate.duration} min</span><span style={{ fontWeight: 'bold' }}>R {displayPrice.toFixed(0)} • {selectedCategoryLabel}</span></div>)}
             <p style={{ fontSize: 11, color: muted, textAlign: 'center', margin: 0 }}>Cash or card is paid directly to your driver • POPIA: Trip data kept 6 months</p>
           </div>
