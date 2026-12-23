@@ -1,30 +1,51 @@
 // src/hooks/usePlaceSearch.ts
 // Pickup / dropoff typing, suggestions, pin-drag, geocode
+// SEARCH = Google Places ONLY. Pin-drag + geocode = TomTom (unchanged)
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { reverseTomTom } from '../lib/tomtom'
 import { cleanAddress } from '../lib/passengerHelpers'
 
+const GOOGLE_KEY = import.meta.env.VITE_GOOGLE_PLACES_API_KEY as string
 const TOMTOM_KEY = import.meta.env.VITE_TOMTOM_API_KEY as string
 
+// --- GOOGLE: search only ---
 async function searchPlaces(query: string, setter: any, setShow: any, bias?: [number, number] | null, seqRef?: { current: number } | null, seqId?: number) {
   if (!query || query.trim().length < 2) { setter([]); setShow(false); return }
   try {
-    const params = new URLSearchParams({
-      key: TOMTOM_KEY,
-      query: query.trim(),
-      limit: '8',
-      countrySet: 'ZA',
-      ...(bias ? { lat: String(bias[1]), lon: String(bias[0]), radius: '50000' } : {}),
+    const res = await fetch(`https://places.googleapis.com/v1/places:autocomplete`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Goog-Api-Key': GOOGLE_KEY,
+        'X-Goog-FieldMask': 'suggestions.placePrediction.placeId,suggestions.placePrediction.text,suggestions.placePrediction.structuredFormat,suggestions.placePrediction.place'
+      },
+      body: JSON.stringify({
+        input: query.trim(),
+        regionCode: 'ZA',
+        ...(bias ? { locationBias: { circle: { center: { latitude: bias[1], longitude: bias[0] }, radius: 50000 } } } : {}),
+      })
     })
-    const res = await fetch(`https://api.tomtom.com/search/2/search/${encodeURIComponent(query.trim())}.json?${params.toString()}`)
     if (!res.ok) throw new Error(`Search ${res.status}`)
     const json = await res.json()
-    // FIXED: Search race - slow older response was overwriting newer suggestions
     if (seqRef && seqId !== undefined && seqId !== seqRef.current) return
-    const places = (json.results || []).slice(0, 8).map((r: any) => ({
-      text: cleanAddress(r.poi?.name || r.address?.freeformAddress || ''),
-      place_name: cleanAddress(r.address?.freeformAddress || r.poi?.name || ''),
-      center: [r.position?.lon, r.position?.lat] as [number, number],
+
+    const places = await Promise.all((json.suggestions || []).slice(0, 8).map(async (s: any) => {
+      const p = s.placePrediction
+      let center: [number, number] = [0, 0]
+      try {
+        const detail = await fetch(`https://places.googleapis.com/v1/places/${p.placeId}?fields=location`, {
+          headers: { 'X-Goog-Api-Key': GOOGLE_KEY, 'X-Goog-FieldMask': 'location' }
+        })
+        const dj = await detail.json()
+        if (dj.location) center = [dj.location.longitude, dj.location.latitude]
+      } catch {}
+      const main = p.structuredFormat?.mainText?.text || p.text?.text || ''
+      const secondary = p.structuredFormat?.secondaryText?.text || ''
+      return {
+        text: cleanAddress(main),
+        place_name: cleanAddress(secondary ? `${main}, ${secondary}` : main),
+        center,
+      }
     }))
     setter(places)
     setShow(places.length > 0)
@@ -36,6 +57,7 @@ async function searchPlaces(query: string, setter: any, setShow: any, bias?: [nu
   }
 }
 
+// --- TOMTOM: geocode fallback - UNCHANGED ---
 export async function geocodeAddress(text: string): Promise<[number, number] | null> {
   if (!text?.trim()) return null
   try {
@@ -69,7 +91,6 @@ export function usePlaceSearch(location: [number, number] | null) {
   const pickupSearchRef = useRef(0)
   const dropoffSearchRef = useRef(0)
 
-  // FIXED: Stale closure - map lib holds first onMapMove, pinTarget never updated
   const pinTargetRef = useRef(pinTarget)
   useEffect(() => { pinTargetRef.current = pinTarget }, [pinTarget])
 
@@ -154,9 +175,6 @@ export function usePlaceSearch(location: [number, number] | null) {
     let dCoords = dropoffCoords
     if (!pCoords && pickup.trim()) { pCoords = await geocodeAddress(pickup); if (pCoords) setPickupCoords(pCoords) }
     if (!dCoords && dropoff.trim()) { dCoords = await geocodeAddress(dropoff); if (dCoords) setDropoffCoords(dCoords) }
-    // FIXED: Was silently using current location when geocode failed - wrong pickup booked.
-    // Only fall back to location if pickup is empty / "my location" / "current location".
-    // If typed pickup failed to geocode, return null - caller must show "could not find pickup".
     if (!pCoords && (!pickup.trim() || /my location|current location/i.test(pickup))) { pCoords = location; setPickupCoords(pCoords) }
     return { pCoords, dCoords }
   }, [pickupCoords, dropoffCoords, pickup, dropoff, location])

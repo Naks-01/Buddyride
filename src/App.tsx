@@ -39,6 +39,14 @@ function isValidSAPhone(p: string) {
   return false
 }
 
+// FIX 4: Normalize 082... -> +2782... for SMS providers
+function normalizeSAPhone(p: string) {
+  const d = p.replace(/\D/g, '')
+  if (d.startsWith('27') && d.length === 11) return '+' + d
+  if (d.startsWith('0') && d.length === 10) return '+27' + d.slice(1)
+  return p.trim()
+}
+
 class ErrorBoundary extends React.Component<{ children: React.ReactNode }, { hasError: boolean }> {
   state = { hasError: false }
   static getDerivedStateFromError() { return { hasError: true } }
@@ -101,6 +109,7 @@ export default function App() {
   const [passwordRecovery, setPasswordRecovery] = useState(false)
   const loadingProfileRef = useRef(false)
   const lastLoadedUserRef = useRef<string | null>(null)
+  const loadProfilePromiseRef = useRef<Promise<void> | null>(null)
   const appBg = '#f5f5f7'
   const appCard = '#ffffff'
   const appText = '#111827'
@@ -120,10 +129,14 @@ export default function App() {
   const hasAdminAccess = Boolean(profile && profile.role === 'admin' && isAdminEmailCheck && verifiedAdminUserId === profile.id)
 
   const loadProfile = useCallback(async (userId: string, userEmail: string | null, preferredRole?: Role, fullNameValue?: string, phoneValue?: string) => {
-    if (loadingProfileRef.current && lastLoadedUserRef.current === userId) return
+    // FIX 3: If already loading same user, return SAME promise instead of dropping call
+    if (loadingProfileRef.current && lastLoadedUserRef.current === userId && loadProfilePromiseRef.current) {
+      return loadProfilePromiseRef.current
+    }
     loadingProfileRef.current = true
     lastLoadedUserRef.current = userId
     setLoading(true)
+    const promise = (async () => {
     try {
       let result = await getProfile(userId)
       const emailLower = userEmail?.toLowerCase().trim() || null
@@ -149,6 +162,7 @@ export default function App() {
         const { data, error } = await supabase.from('profiles').upsert({ id: userId, email: emailLower, role: intendedRole, full_name: fullNameValue ?? null, phone_number: phoneValue ?? null, phone: phoneValue ?? null, verification_status: 'not_started', is_verified: false, } as any, { onConflict: 'id' }).select('*').single()
         if (error) throw error
         result = data as Profile
+        // FIX 5: Only clear pending AFTER profile is created, not before
         localStorage.removeItem('buddyride_pending_role')
       } else {
         localStorage.removeItem('buddyride_pending_role')
@@ -172,7 +186,10 @@ export default function App() {
       setVerifiedAdminUserId(null)
       setCheckedAdminUserId(null)
       lastLoadedUserRef.current = null
-    } finally { setLoading(false); loadingProfileRef.current = false }
+    } finally { setLoading(false); loadingProfileRef.current = false; loadProfilePromiseRef.current = null }
+    })()
+    loadProfilePromiseRef.current = promise
+    return promise
   }, [navigateDriverPath])
 
   useEffect(() => {
@@ -194,6 +211,11 @@ export default function App() {
     }
   }, [appBg, appText])
   useEffect(() => { const t = window.setTimeout(() => setSplashVisible(false), 1900); return () => window.clearTimeout(t) }, [])
+  // FIX 2: Safety timeout - never stuck on splash > 8s
+  useEffect(() => {
+    const t = window.setTimeout(() => { setLoading((prev) => { if (prev) console.warn('BuddyRide: loading safety timeout - forcing ready'); return false }) }, 8000)
+    return () => window.clearTimeout(t)
+  }, [])
   useEffect(() => {
     const handlePopState = () => { setDriverPath(window.location.pathname); setCurrentPath(window.location.pathname) }
     window.addEventListener('popstate', handlePopState)
@@ -212,7 +234,7 @@ export default function App() {
       if (data.session?.user) {
         await loadProfile(data.session.user.id, data.session.user.email ?? null, undefined)
       } else if (active) setLoading(false)
-    })
+    }).catch(() => { if (active) setLoading(false) })
     const { data: listener } = supabase.auth.onAuthStateChange((event: any, session: any) => {
       if (event === 'INITIAL_SESSION') return
       if (event === 'PASSWORD_RECOVERY' && session?.user) {
@@ -234,7 +256,14 @@ export default function App() {
     return () => { active = false; listener.subscription.unsubscribe() }
   }, [loadProfile])
   useEffect(() => {
-    if (!profile || !shouldVerifyAdminAccess) return
+    // FIX 1: Always mark admin check as done, even if ADMIN_EMAIL is empty/mismatch, so we never hang on "Verifying..."
+    if (!profile) return
+    if (profile.role !== 'admin') return
+    if (!shouldVerifyAdminAccess) {
+      setCheckedAdminUserId(profile.id)
+      setVerifiedAdminUserId(null)
+      return
+    }
     let active = true
     void (async () => {
       const { data: { user }, error } = await supabase.auth.getUser()
@@ -256,8 +285,8 @@ export default function App() {
     if (!isValidSAPhone(phone.trim())) { setMessage('Enter a valid SA phone number - e.g. 0821234567 or +27821234567'); return }
     setBusy(true); setMessage('')
     try {
-      await sendSmsOtp(phone.trim())
-      setOtpSent(true); setOtpStep('otp'); setMessage(`✅ SMS sent to ${phone}! Enter the 6-digit code.`)
+      await sendSmsOtp(normalizeSAPhone(phone.trim()))
+      setOtpSent(true); setOtpStep('otp'); setMessage(`✅ SMS sent to ${normalizeSAPhone(phone.trim())}! Enter the 6-digit code.`)
     } catch (e: any) { setMessage(e?.message || 'Failed to send SMS. Check credits / phone.') } finally { setBusy(false) }
   }
   async function handleSendPasswordReset() {
@@ -306,14 +335,14 @@ export default function App() {
           return
         }
         if (!otpCode.trim() || otpCode.length !== 6) throw new Error('Enter the 6-digit code sent via SMS')
-        const ok = await verifySmsOtp(phone.trim(), otpCode.trim())
+        const ok = await verifySmsOtp(normalizeSAPhone(phone.trim()), otpCode.trim())
         if (!ok) throw new Error('Wrong or expired code. Try resend.')
         localStorage.setItem('buddyride_pending_role', role)
         ;(window as any).__buddyride_role = role
         const user = await createAccount(email.trim().toLowerCase(), password, role, fullName, phone)
         if (user) {
           const { data: { session } } = await supabase.auth.getSession()
-          if (session) await loadProfile(user.id, user.email ?? null, role, fullName.trim(), phone.trim())
+          if (session) await loadProfile(user.id, user.email ?? null, role, fullName.trim(), normalizeSAPhone(phone.trim()))
           else { setMessage('Account created. You can now log in.'); setMode('login'); setOtpStep('details'); setOtpSent(false) }
         }
       } else {
@@ -366,7 +395,7 @@ export default function App() {
 
   if (profile) {
     if (profile.role === 'admin') {
-      // FIXED: If check finished but not verified (env missing / email mismatch), show Access Denied, not infinite splash
+      // FIX 1: If check finished but not verified, show Access Denied, not infinite splash. Also handles ADMIN_EMAIL === ''
       if (checkedAdminUserId === profile.id && verifiedAdminUserId !== profile.id) {
         return <main style={{ minHeight: '100vh', background: '#F8F9FA', color: '#182230', padding: '16px', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center' }}>
           <p style={{ fontSize: '50px', margin: 0 }}>🚫</p><h1 style={{ fontSize: '22px' }}>Access Denied</h1>
