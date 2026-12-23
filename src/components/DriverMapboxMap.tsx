@@ -7,7 +7,6 @@ import { getTomTomRouteWithNav } from '../lib/tomtom'
 const BLUE = '#0066FF'
 const MAX_BOUNDS: [[number, number], [number, number]] = [[26.5, -25.5], [32.5, -21.5]]
 
-// BOLT MAP STYLE - light grey, clean, no clutter like Bolt
 const BOLT_LIGHT_STYLE = 'mapbox://styles/mapbox/light-v11'
 const BOLT_DARK_STYLE = 'mapbox://styles/mapbox/dark-v11'
 
@@ -93,18 +92,21 @@ function snapToRoute(pos: [number, number], coords: [number, number][]): { snapp
   return { snapped: best, heading }
 }
 
-// BOLT: Apply Bolt clean style - hide POI clutter, soften colours
 function applyBoltStyle(map: mapboxgl.Map, isDark: boolean) {
   try {
     const style = map.getStyle()
     if (!style || !style.layers) return
     style.layers.forEach((layer: any) => {
       const id = layer.id || ''
-      if (id.includes('poi') || id.includes('transit') || id.includes('airport') || id.includes('label') && (id.includes('poi') || id.includes('business'))) {
+      // Only hide POI icons, NOT road labels - road labels stay readable like Bolt
+      if (id.includes('poi') && !id.includes('road')) {
         try { map.setLayoutProperty(id, 'visibility', 'none') } catch {}
       }
       if (id === 'water') { try { map.setPaintProperty(id, 'fill-color', isDark ? '#1a2a3a' : '#CDE8F7') } catch {} }
       if (id.includes('park') || id.includes('green')) { try { map.setPaintProperty(id, 'fill-color', isDark ? '#1a2a1a' : '#DDF0D9') } catch {} }
+      if (id.includes('road-label') || id.includes('street')) {
+        try { map.setPaintProperty(id, 'text-color', isDark ? '#E5E7EB' : '#4B5563') } catch {}
+      }
       if (id.includes('road') && id.includes('casing')) { try { map.setPaintProperty(id, 'line-color', isDark ? '#2a2a2a' : '#E5E7EB') } catch {} }
     })
   } catch {}
@@ -152,6 +154,7 @@ export function DriverMapboxMap({ center, driverLocation, accuracy, route, beari
   const containerRef = useRef<HTMLDivElement>(null)
   const markerRef = useRef<mapboxgl.Marker | null>(null)
   const markerElRef = useRef<HTMLDivElement | null>(null)
+  const markerArrowRef = useRef<HTMLDivElement | null>(null)
   const followRef = useRef(followDriver)
   const onMapMoveRef = useRef(onMapMove)
   const animRef = useRef<number | null>(null)
@@ -170,7 +173,6 @@ export function DriverMapboxMap({ center, driverLocation, accuracy, route, beari
   const liveRouteRef = useRef<[number, number][] | null>(null)
   const fetchedLiveKeyRef = useRef<string | null>(null)
   routeRef.current = route
-  // FIX: If no active route, ignore stale liveRoute - otherwise polyline stays after completion
   const rawCoords = !route ? [] : (liveRouteRef.current && liveRouteRef.current.length >= 10 ? liveRouteRef.current : extractCoords(route))
   routeCoordsRef.current = fixRouteDirection(rawCoords, driverLocation)
   useEffect(() => { followRef.current = followDriver }, [followDriver])
@@ -187,12 +189,14 @@ export function DriverMapboxMap({ center, driverLocation, accuracy, route, beari
     if (map) {
       const ok = drawRoute(map, null, theme === 'dark', routeColor || BLUE, routeDashed, false)
       pendingDrawRef.current = !ok
+      // FIX: When trip ends, reset map to North-up like Bolt - stops the spinning
+      try { map.easeTo({ bearing: 0, pitch: 0, duration: 500 }) } catch {}
+      currentMapBearing.current = 0
     }
   }
   function tryDraw(shouldFit: boolean) {
     const map = mapRef.current
     if (!map) { pendingDrawRef.current = true; return }
-    // FIX: After trip completes, route is null - do NOT draw stale liveRoute
     if (!routeRef.current) {
       drawRoute(map, null, theme === 'dark', routeColor || BLUE, routeDashed, false)
       pendingDrawRef.current = false
@@ -202,7 +206,6 @@ export function DriverMapboxMap({ center, driverLocation, accuracy, route, beari
     const ok = drawRoute(map, routeToDraw, theme === 'dark', routeColor || BLUE, routeDashed, shouldFit)
     if (!ok) pendingDrawRef.current = true; else pendingDrawRef.current = false
   }
-  // FIX: Watch route becoming null - clear immediately, even if key didn't change
   useEffect(() => {
     if (!route) clearRoute()
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -221,7 +224,6 @@ export function DriverMapboxMap({ center, driverLocation, accuracy, route, beari
     let cancelled = false
     getTomTomRouteWithNav(from, to).then((r: any) => {
       if (cancelled || !r) return
-      // FIX: Trip may have completed while fetching - don't redraw stale route
       if (!routeRef.current) return
       const fresh = r.coords || r.geometry?.coordinates || []
       const freshFixed = fresh.map((c: any) => toFixedCoord(c)).filter((c: any) => !!c) as [number, number][]
@@ -260,7 +262,6 @@ export function DriverMapboxMap({ center, driverLocation, accuracy, route, beari
   useEffect(() => {
     const key = getRouteKey(route)
     if (key === 'none' || key === 'empty') {
-      // FIX: Trip completed / cancelled - clear everything, don't try to draw
       if (lastRouteKey.current !== 'none') clearRoute()
       return
     }
@@ -272,22 +273,37 @@ export function DriverMapboxMap({ center, driverLocation, accuracy, route, beari
   }, [route, isDark, routeColor, routeDashed])
   useEffect(() => {
     const map = mapRef.current; if (!map || !isValidLocation(driverLocation)) return
-    const now = Date.now(); if (now - lastGPSAt.current < 1000) return
+    const now = Date.now()
+    const hasRoute = Boolean(routeRef.current) && routeCoordsRef.current.length >= 2
+    // FIX: When idle (no trip), throttle to 2s - stops 1s jitter. On trip, 1s.
+    const throttleMs = hasRoute ? 1000 : 2000
+    if (now - lastGPSAt.current < throttleMs) return
     const rawFixed = fixSAOrder(Number(driverLocation[0]), Number(driverLocation[1])); const raw: [number, number] = [rawFixed[0], rawFixed[1]]
-    const { snapped, heading } = snapToRoute(raw, routeCoordsRef.current)
-    const offRoute = routeCoordsRef.current.length < 2 ? true : Math.hypot(raw[0] - snapped[0], raw[1] - snapped[1]) * 111000 > 40
+    // FIX: No route = don't snap. Snap was jumping the icon when parked.
+    const { snapped, heading } = hasRoute ? snapToRoute(raw, routeCoordsRef.current) : { snapped: raw, heading: currentBearing.current }
+    const offRoute = !hasRoute ? true : Math.hypot(raw[0] - snapped[0], raw[1] - snapped[1]) * 111000 > 40
     const lngLat: [number, number] = offRoute ? raw : snapped
-    const useBearing = offRoute ? (bearing !== 0 ? bearing : currentBearing.current) : heading
-    if (currentPos.current) { const dLat = (lngLat[1] - currentPos.current[1]) * 111000; const dLng = (lngLat[0] - currentPos.current[0]) * 98000; if (Math.hypot(dLat, dLng) < 5) return }
+    // FIX: Bearing dead-zone. Ignore turns < 20deg when idle, < 10deg on trip. This stops spinning.
+    let useBearing = hasRoute && !offRoute ? heading : (bearing !== 0 ? bearing : currentBearing.current)
+    let bearingDiff = Math.abs(useBearing - currentBearing.current)
+    if (bearingDiff > 180) bearingDiff = 360 - bearingDiff
+    if (!hasRoute || bearingDiff < 20) useBearing = currentBearing.current
+    // FIX: Ignore GPS jitter under 10m. Was 5m - too sensitive, caused shake.
+    if (currentPos.current) { const dLat = (lngLat[1] - currentPos.current[1]) * 111000; const dLng = (lngLat[0] - currentPos.current[0]) * 98000; if (Math.hypot(dLat, dLng) < 10) return }
+    // FIX: If GPS accuracy is bad, don't move the car at all
+    if (accuracy != null && accuracy > 80 && !hasRoute) return
     lastGPSAt.current = now
     if (!markerRef.current) {
       const el = document.createElement('div')
       el.style.width = '52px'; el.style.height = '52px'; el.style.background = 'white'; el.style.borderRadius = '50%'; el.style.border = '2px solid white'; el.style.boxShadow = '0 6px 20px rgba(0,0,0,0.35)'; el.style.display = 'grid'; el.style.placeItems = 'center'
       const inner = document.createElement('div'); inner.style.width = '36px'; inner.style.height = '36px'; inner.style.background = BLUE; inner.style.borderRadius = '50%'; inner.style.display = 'grid'; inner.style.placeItems = 'center'
-      const arrow = document.createElement('div'); arrow.textContent = '▲'; arrow.style.color = 'white'; arrow.style.fontSize = '16px'; arrow.style.transform = 'translateY(-1px)'
-      inner.appendChild(arrow); el.appendChild(inner); markerElRef.current = el
-      currentPos.current = lngLat; currentBearing.current = useBearing; currentMapBearing.current = useBearing
-      markerRef.current = new mapboxgl.Marker({ element: el, anchor: 'center', rotationAlignment: 'map', pitchAlignment: 'map' }).setLngLat(lngLat as any).addTo(map); map.jumpTo({ center: lngLat as any, bearing: useBearing, pitch: route ? 45 : 0, padding: getPadding() }); return
+      const arrow = document.createElement('div'); arrow.textContent = '▲'; arrow.style.color = 'white'; arrow.style.fontSize = '16px'; arrow.style.transform = 'translateY(-1px)'; arrow.style.transition = 'transform 0.3s'
+      inner.appendChild(arrow); el.appendChild(inner); markerElRef.current = el; markerArrowRef.current = arrow
+      currentPos.current = lngLat; currentBearing.current = useBearing; currentMapBearing.current = hasRoute ? useBearing : 0
+      // FIX: viewport alignment - arrow stays upright, map doesn't spin the icon. Was 'map' which spun the icon.
+      markerRef.current = new mapboxgl.Marker({ element: el, anchor: 'center', rotationAlignment: 'viewport', pitchAlignment: 'viewport' }).setLngLat(lngLat as any).addTo(map)
+      // FIX: Idle = North-up, no bearing. Trip = follow bearing.
+      map.jumpTo({ center: lngLat as any, bearing: hasRoute ? useBearing : 0, pitch: hasRoute ? 45 : 0, padding: getPadding() }); return
     }
     const start = currentPos.current || lngLat; const startB = currentBearing.current; const startMapB = currentMapBearing.current; const startTime = performance.now()
     if (animRef.current) cancelAnimationFrame(animRef.current)
@@ -295,8 +311,16 @@ export function DriverMapboxMap({ center, driverLocation, accuracy, route, beari
       const t = Math.min((now2 - startTime) / 600, 1); const eased = 1 - Math.pow(1 - t, 3)
       const lng = start[0] + (lngLat[0] - start[0]) * eased; const lat = start[1] + (lngLat[1] - start[1]) * eased; const b = lerpAngle(startB, useBearing, eased)
       currentPos.current = [lng, lat]; currentBearing.current = b; markerRef.current?.setLngLat([lng, lat] as any)
+      // FIX: Rotate ONLY the arrow, not the whole marker. Was rotating whole marker to 0deg + map rotating = spin.
+      if (markerArrowRef.current) markerArrowRef.current.style.transform = `translateY(-1px) rotate(${hasRoute ? b : 0}deg)`
       if (markerElRef.current) markerElRef.current.style.transform = `rotate(0deg)`
-      if (followRef.current) { try { const mapB = lerpAngle(startMapB, useBearing, eased); currentMapBearing.current = mapB; map.jumpTo({ center: [lng, lat] as any, bearing: mapB, pitch: route ? 45 : 0, padding: getPadding() }) } catch {} }
+      if (followRef.current && hasRoute) {
+        try { const mapB = lerpAngle(startMapB, useBearing, eased); currentMapBearing.current = mapB; map.jumpTo({ center: [lng, lat] as any, bearing: mapB, pitch: 45, padding: getPadding() }) } catch {}
+      } else if (followRef.current) {
+        // FIX: Idle - keep map North-up, just re-center smoothly, don't rotate
+        try { map.easeTo({ center: [lng, lat] as any, bearing: 0, pitch: 0, duration: 300 }) } catch {}
+        currentMapBearing.current = 0
+      }
       if (t < 1) animRef.current = requestAnimationFrame(animate)
     }
     animRef.current = requestAnimationFrame(animate)

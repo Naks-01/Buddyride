@@ -1,4 +1,4 @@
-// src/pages/PassengerHome.tsx - BuddyRide SIMPLE + GPS LOCKED + PICKUP TYPABLE + STARS STAY ON 5
+// src/pages/PassengerHome.tsx - BuddyRide SIMPLE + GPS LOCKED + PICKUP TYPABLE + STARS STAY ON 5 + USE MY LOCATION FILLS PICKUP
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { BottomSheet, type BottomSheetSnapPoint } from '../components/BottomSheet'
 import { PassengerNavigationMenu } from '../components/PassengerNavigationMenu'
@@ -177,15 +177,44 @@ export function PassengerHome({ profile }: { profile: Profile }) {
     const clean = cleanAddress(p.address)
     search.setDropoff(clean); search.setDropoffCoords(p.coords as any); setMapCenter(p.coords as any); setPinned(true); search.setPinTarget('dropoff'); estimate.resetEstimate()
   }
+  // FIXED: Use my current location ALWAYS fills pickup box with real street address
   async function useMyLocation() {
     if (!navigator.geolocation) { estimate.setRideError('Location is not available in this browser.'); return }
+    search.setPickup('Getting your location…')
     gpsLockedRef.current = false
     navigator.geolocation.getCurrentPosition(async pos => {
       gpsLockedRef.current = true
       const p: [number, number] = [pos.coords.longitude, pos.coords.latitude]
-      setGpsAccuracy(pos.coords.accuracy ?? null); estimate.setFareQuote(null); setLocation(p); setMapCenter(p); setPinned(false); search.setPickupCoords(p); estimate.resetEstimate(); search.setPinTarget('pickup'); setSheetSnap(25)
-      try { const raw = await reverseTomTom(p); search.setPickup(cleanAddress(raw)); estimate.setRideError('') } catch { search.setPickup('Current location') }
-    }, e => estimate.setRideError('Could not access your location: ' + errMsg(e)), { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 })
+      setGpsAccuracy(pos.coords.accuracy ?? null)
+      estimate.setFareQuote(null)
+      setLocation(p)
+      setMapCenter(p)
+      setPinned(false)
+      search.setPickupCoords(p)
+      estimate.resetEstimate()
+      search.setPinTarget('pickup')
+      setSheetSnap(50)
+      try {
+        const raw = await reverseTomTom(p)
+        const cleaned = cleanAddress(raw)
+        if (cleaned && cleaned.toLowerCase() !== 'current location' && cleaned.length > 3) {
+          search.setPickup(cleaned)
+        } else {
+          const raw2 = await reverseTomTom(p).catch(() => '')
+          const cleaned2 = cleanAddress(raw2)
+          search.setPickup(cleaned2 && cleaned2.length > 3 ? cleaned2 : 'Current location')
+        }
+        estimate.setRideError('')
+      } catch {
+        search.setPickup('Current location')
+      }
+      if (search.dropoffCoords) {
+        setTimeout(() => { void handleCalculateEstimate() }, 300)
+      }
+    }, e => {
+      search.setPickup('')
+      estimate.setRideError('Could not access your location: ' + errMsg(e))
+    }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 })
   }
   async function doCreateRide() {
     const { pCoords, dCoords } = await search.ensureCoords()
@@ -242,7 +271,6 @@ export function PassengerHome({ profile }: { profile: Profile }) {
   const sugItemStyle = { padding: '12px 14px', borderBottom: '1px solid #eee', cursor: 'pointer', fontSize: '14px', color: 'black' }
   const rideError = estimate.rideError || ride.rideError
 
-  // FIXED: Map drag works for BOTH pickup and dropoff now (for booking for someone else)
   const canListenToMapMove = !ride.ride && !ride.completedRide && !ride.completedReceipt && !estimate.route && !ride.passengerMapRoute
   const handleMapMove = async (center: any) => {
     if (search.pinTarget !== 'pickup' && search.pinTarget !== 'dropoff') return
@@ -305,7 +333,7 @@ export function PassengerHome({ profile }: { profile: Profile }) {
                 }} style={sugItemStyle}>📍 {s.place_name}</div>))}</div>}
               </div>
             </div>
-            <button onClick={useMyLocation} style={{ alignSelf: 'flex-start', marginTop: 8, background: 'none', border: 'none', color: BLUE, fontWeight: 700, fontSize: 12 }}>📍 Use my current location</button>
+            <button onClick={useMyLocation} style={{ alignSelf: 'flex-start', marginTop: 8, background: 'none', border: 'none', color: BLUE, fontWeight: 800, fontSize: 13 }}>📍 Use my current location</button>
             {saved.length > 0 && (<div style={{ display: 'flex', gap: 8, marginTop: 12 }}>{saved.slice(0, 3).map(p => (<button key={p.id} onClick={() => useSavedPlace(p)} style={{ padding: '8px 14px', borderRadius: 999, border: '1px solid ' + border, background: 'white', color: text, fontWeight: 700, fontSize: 13 }}>{p.label === 'Home' ? '🏠 Home' : p.label === 'Work' ? '💼 Work' : '⭐ ' + p.label}</button>))}</div>)}
             <div style={{ marginTop: 18, display: 'grid', gap: 4 }}>
               {CATEGORIES.map(cat => {
