@@ -7,6 +7,10 @@ import { getTomTomRouteWithNav } from '../lib/tomtom'
 const BLUE = '#0066FF'
 const MAX_BOUNDS: [[number, number], [number, number]] = [[26.5, -25.5], [32.5, -21.5]]
 
+// BOLT MAP STYLE - light grey, clean, no clutter like Bolt
+const BOLT_LIGHT_STYLE = 'mapbox://styles/mapbox/light-v11'
+const BOLT_DARK_STYLE = 'mapbox://styles/mapbox/dark-v11'
+
 type Props = {
   center?: [number, number] | null
   driverLocation?: [number, number]
@@ -88,12 +92,34 @@ function snapToRoute(pos: [number, number], coords: [number, number][]): { snapp
   if (heading < 0) heading += 360
   return { snapped: best, heading }
 }
+
+// BOLT: Apply Bolt clean style - hide POI clutter, soften colours
+function applyBoltStyle(map: mapboxgl.Map, isDark: boolean) {
+  try {
+    const style = map.getStyle()
+    if (!style || !style.layers) return
+    style.layers.forEach((layer: any) => {
+      const id = layer.id || ''
+      // Hide shop / POI / transit clutter like Bolt does
+      if (id.includes('poi') || id.includes('transit') || id.includes('airport') || id.includes('label') && (id.includes('poi') || id.includes('business'))) {
+        try { map.setLayoutProperty(id, 'visibility', 'none') } catch {}
+      }
+      // Soften water to Bolt light blue
+      if (id === 'water') { try { map.setPaintProperty(id, 'fill-color', isDark ? '#1a2a3a' : '#CDE8F7') } catch {} }
+      // Soften parks to Bolt light green
+      if (id.includes('park') || id.includes('green')) { try { map.setPaintProperty(id, 'fill-color', isDark ? '#1a2a1a' : '#DDF0D9') } catch {} }
+      // Roads white like Bolt
+      if (id.includes('road') && id.includes('casing')) { try { map.setPaintProperty(id, 'line-color', isDark ? '#2a2a2a' : '#E5E7EB') } catch {} }
+    })
+  } catch {}
+}
 function ensureRouteLayers(map: mapboxgl.Map, geo: any, isDark: boolean, routeColor: string, routeDashed: boolean) {
   const routeId = 'route'; const outlineId = 'route-outline'; const effectiveColor = routeColor || BLUE
   if (!map.getSource(routeId)) {
     map.addSource(outlineId, { type: 'geojson', data: geo }); map.addSource(routeId, { type: 'geojson', data: geo })
-    map.addLayer({ id: outlineId, type: 'line', source: outlineId, layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': isDark ? '#0e0e10' : 'white', 'line-width': 10 } })
-    map.addLayer({ id: routeId, type: 'line', source: routeId, layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': effectiveColor, 'line-width': 6, ...(routeDashed ? { 'line-dasharray': [2, 1.5] } : {}) } })
+    // BOLT route: thick white outline + thick blue line
+    map.addLayer({ id: outlineId, type: 'line', source: outlineId, layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': isDark ? '#0e0e10' : 'white', 'line-width': 12, 'line-opacity': 0.9 } })
+    map.addLayer({ id: routeId, type: 'line', source: routeId, layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': effectiveColor, 'line-width': 7, ...(routeDashed ? { 'line-dasharray': [2, 1.5] } : {}) } })
   } else {
     ;(map.getSource(routeId) as any).setData(geo); ;(map.getSource(outlineId) as any).setData(geo)
     try { map.setPaintProperty(routeId, 'line-color', effectiveColor); if (routeDashed) map.setPaintProperty(routeId, 'line-dasharray', [2, 1.5]); else { try { map.setPaintProperty(routeId, 'line-dasharray', undefined as any) } catch {} } } catch {}
@@ -192,11 +218,12 @@ export function DriverMapboxMap({ center, driverLocation, accuracy, route, beari
       mapboxgl.accessToken = token
       const start: [number, number] = isValidLocation(driverLocation) ? [Number(driverLocation[0]), Number(driverLocation[1])] : isValidLocation(center) ? [Number(center![0]), Number(center![1])] : [29.4689, -23.9045] as any
       setMapFailed(false); setMapFallbackReason('')
-      const map = new mapboxgl.Map({ container: containerRef.current, style: theme === 'dark' ? 'mapbox://styles/mapbox/navigation-night-v1' : 'mapbox://styles/mapbox/navigation-day-v1', center: start, zoom: 16.5, pitch: 60, bearing: 0, attributionControl: false, maxBounds: MAX_BOUNDS as any, maxZoom: 17, minZoom: 10, fadeDuration: 0 })
+      // BOLT: light-v11 (not navigation-day) + pitch 0 when idle, 45 when driving
+      const map = new mapboxgl.Map({ container: containerRef.current, style: theme === 'dark' ? BOLT_DARK_STYLE : BOLT_LIGHT_STYLE, center: start, zoom: 15.5, pitch: 0, bearing: 0, attributionControl: false, maxBounds: MAX_BOUNDS as any, maxZoom: 17, minZoom: 10, fadeDuration: 0 })
       mapRef.current = map; lastTheme.current = theme; map.setPadding(getPadding())
       map.on('movestart', (e: any) => { if (e.originalEvent) onMapMoveRef.current?.() })
-      map.on('load', () => { tryDraw(false) })
-      map.on('style.load', () => { lastRouteKey.current = ''; tryDraw(false); if (markerRef.current && currentPos.current) markerRef.current.addTo(map) })
+      map.on('load', () => { applyBoltStyle(map, theme === 'dark'); tryDraw(false) })
+      map.on('style.load', () => { applyBoltStyle(map, theme === 'dark'); lastRouteKey.current = ''; tryDraw(false); if (markerRef.current && currentPos.current) markerRef.current.addTo(map) })
       map.on('styledata', () => { if (pendingDrawRef.current) tryDraw(false) })
       return () => { if (animRef.current) cancelAnimationFrame(animRef.current); try { map.remove() } catch {}; mapRef.current = null }
     } catch (e) { console.warn('Map initialization failed', e); setMapFallbackReason(e instanceof Error ? e.message : 'The map could not start on this device.'); setMapFailed(true) }
@@ -206,8 +233,8 @@ export function DriverMapboxMap({ center, driverLocation, accuracy, route, beari
     const map = mapRef.current; if (!map) return; if (lastTheme.current === theme) return; lastTheme.current = theme
     try {
       const centerNow = map.getCenter(); const zoomNow = map.getZoom(); const bearingNow = map.getBearing()
-      map.setStyle(theme === 'dark' ? 'mapbox://styles/mapbox/navigation-night-v1' : 'mapbox://styles/mapbox/navigation-day-v1')
-      map.once('style.load', () => { map.setPadding(getPadding()); map.jumpTo({ center: [centerNow.lng, centerNow.lat], zoom: zoomNow, bearing: bearingNow, pitch: 60, padding: getPadding() }); tryDraw(false); if (markerRef.current && currentPos.current) markerRef.current.addTo(map) })
+      map.setStyle(theme === 'dark' ? BOLT_DARK_STYLE : BOLT_LIGHT_STYLE)
+      map.once('style.load', () => { applyBoltStyle(map, theme === 'dark'); map.setPadding(getPadding()); map.jumpTo({ center: [centerNow.lng, centerNow.lat], zoom: zoomNow, bearing: bearingNow, pitch: route ? 45 : 0, padding: getPadding() }); tryDraw(false); if (markerRef.current && currentPos.current) markerRef.current.addTo(map) })
     } catch (e) { console.error('[DriverMap] theme switch failed', e) }
   }, [theme])
   useEffect(() => {
@@ -225,16 +252,18 @@ export function DriverMapboxMap({ center, driverLocation, accuracy, route, beari
     const { snapped, heading } = snapToRoute(raw, routeCoordsRef.current)
     const offRoute = routeCoordsRef.current.length < 2 ? true : Math.hypot(raw[0] - snapped[0], raw[1] - snapped[1]) * 111000 > 40
     const lngLat: [number, number] = offRoute ? raw : snapped
-    // FIXED: No speedKmh check - DriverHome never passes it, so old code never rotated.
-    // If position moved >5m, we ARE moving, use route heading.
     const useBearing = offRoute ? (bearing !== 0 ? bearing : currentBearing.current) : heading
     if (currentPos.current) { const dLat = (lngLat[1] - currentPos.current[1]) * 111000; const dLng = (lngLat[0] - currentPos.current[0]) * 98000; if (Math.hypot(dLat, dLng) < 5) return }
     lastGPSAt.current = now
     if (!markerRef.current) {
-      const el = document.createElement('div'); el.style.width = '48px'; el.style.height = '48px'; el.style.background = BLUE; el.style.borderRadius = '14px'; el.style.border = '3px solid white'; el.style.boxShadow = '0 6px 20px rgba(0,0,0,0.4)'; el.style.display = 'grid'; el.style.placeItems = 'center'; el.style.transform = `rotate(0deg)`
-      const arrow = document.createElement('div'); arrow.textContent = '▲'; arrow.style.color = 'white'; arrow.style.fontSize = '22px'; el.appendChild(arrow); markerElRef.current = el
+      // BOLT CAR MARKER: white circle + blue arrow inside, like Bolt
+      const el = document.createElement('div')
+      el.style.width = '52px'; el.style.height = '52px'; el.style.background = 'white'; el.style.borderRadius = '50%'; el.style.border = '2px solid white'; el.style.boxShadow = '0 6px 20px rgba(0,0,0,0.35)'; el.style.display = 'grid'; el.style.placeItems = 'center'
+      const inner = document.createElement('div'); inner.style.width = '36px'; inner.style.height = '36px'; inner.style.background = BLUE; inner.style.borderRadius = '50%'; inner.style.display = 'grid'; inner.style.placeItems = 'center'
+      const arrow = document.createElement('div'); arrow.textContent = '▲'; arrow.style.color = 'white'; arrow.style.fontSize = '16px'; arrow.style.transform = 'translateY(-1px)'
+      inner.appendChild(arrow); el.appendChild(inner); markerElRef.current = el
       currentPos.current = lngLat; currentBearing.current = useBearing; currentMapBearing.current = useBearing
-      markerRef.current = new mapboxgl.Marker({ element: el, anchor: 'center', rotationAlignment: 'map', pitchAlignment: 'map' }).setLngLat(lngLat as any).addTo(map); map.jumpTo({ center: lngLat as any, bearing: useBearing, pitch: 60, padding: getPadding() }); return
+      markerRef.current = new mapboxgl.Marker({ element: el, anchor: 'center', rotationAlignment: 'map', pitchAlignment: 'map' }).setLngLat(lngLat as any).addTo(map); map.jumpTo({ center: lngLat as any, bearing: useBearing, pitch: route ? 45 : 0, padding: getPadding() }); return
     }
     const start = currentPos.current || lngLat; const startB = currentBearing.current; const startMapB = currentMapBearing.current; const startTime = performance.now()
     if (animRef.current) cancelAnimationFrame(animRef.current)
@@ -243,18 +272,20 @@ export function DriverMapboxMap({ center, driverLocation, accuracy, route, beari
       const lng = start[0] + (lngLat[0] - start[0]) * eased; const lat = start[1] + (lngLat[1] - start[1]) * eased; const b = lerpAngle(startB, useBearing, eased)
       currentPos.current = [lng, lat]; currentBearing.current = b; markerRef.current?.setLngLat([lng, lat] as any)
       if (markerElRef.current) markerElRef.current.style.transform = `rotate(0deg)`
-      if (followRef.current) { try { const mapB = lerpAngle(startMapB, useBearing, eased); currentMapBearing.current = mapB; map.jumpTo({ center: [lng, lat] as any, bearing: mapB, pitch: 60, padding: getPadding() }) } catch {} }
+      if (followRef.current) { try { const mapB = lerpAngle(startMapB, useBearing, eased); currentMapBearing.current = mapB; map.jumpTo({ center: [lng, lat] as any, bearing: mapB, pitch: route ? 45 : 0, padding: getPadding() }) } catch {} }
       if (t < 1) animRef.current = requestAnimationFrame(animate)
     }
     animRef.current = requestAnimationFrame(animate)
   }, [driverLocation, bearing, speedKmh])
   return (
-    <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, width: '100%', background: isDark ? '#0e0e10' : '#F8F9FA', overflow: 'hidden' }}>
+    <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, width: '100%', background: isDark ? '#0e0e10' : '#F2F3F5', overflow: 'hidden' }}>
       <div ref={containerRef} style={{ width: '100%', height: '100%' }} />
       {(mapFallbackReason || accuracy != null) && <div role="status" style={{ position: 'absolute', top: 8, left: 12, right: 72, zIndex: 2, padding: '8px 12px', borderRadius: 10, background: mapFallbackReason || (accuracy != null && accuracy > 100) ? '#FFF4CE' : '#E8F5E9', color: mapFallbackReason || (accuracy != null && accuracy > 100) ? '#663C00' : '#14532D', fontSize: 12, fontWeight: 700 }}>{mapFallbackReason || (accuracy != null ? `GPS accuracy ±${Math.round(accuracy)}m${accuracy > 100 ? '. Map is active; waiting for a more precise fix.' : ''}` : '')}</div>}
-      <div style={{ position: 'absolute', top: 80, right: 12, zIndex: 500, display: 'flex', flexDirection: 'column', gap: 8 }}>
-        <button onClick={() => mapRef.current?.zoomIn()} style={{ width: 44, height: 44, borderRadius: 12, background: isDark ? '#1c1c1e' : '#ffffff', color: isDark ? 'white' : '#111111', border: `1px solid ${isDark ? '#333' : '#ddd'}`, fontSize: 22, fontWeight: 900, display: 'grid', placeItems: 'center', boxShadow: '0 4px 16px rgba(0,0,0,.14)' }}>+</button>
-        <button onClick={() => mapRef.current?.zoomOut()} style={{ width: 44, height: 44, borderRadius: 12, background: isDark ? '#1c1c1e' : '#ffffff', color: isDark ? 'white' : '#111111', border: `1px solid ${isDark ? '#333' : '#ddd'}`, fontSize: 22, fontWeight: 900, display: 'grid', placeItems: 'center', boxShadow: '0 4px 16px rgba(0,0,0,.14)' }}>−</button>
+      {/* BOLT: zoom buttons - white circles, bottom right above sheet */}
+      <div style={{ position: 'absolute', right: 12, bottom: 220, zIndex: 500, display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <button onClick={() => mapRef.current?.zoomIn()} style={{ width: 44, height: 44, borderRadius: '50%', background: '#ffffff', color: '#111111', border: 'none', fontSize: 22, fontWeight: 400, display: 'grid', placeItems: 'center', boxShadow: '0 4px 16px rgba(0,0,0,.15)' }}>+</button>
+        <button onClick={() => mapRef.current?.zoomOut()} style={{ width: 44, height: 44, borderRadius: '50%', background: '#ffffff', color: '#111111', border: 'none', fontSize: 22, fontWeight: 400, display: 'grid', placeItems: 'center', boxShadow: '0 4px 16px rgba(0,0,0,.15)' }}>−</button>
+        <button onClick={() => { const m = mapRef.current; if (m && currentPos.current) m.easeTo({ center: currentPos.current as any, zoom: 16, bearing: currentBearing.current }) }} style={{ width: 44, height: 44, borderRadius: '50%', background: '#ffffff', color: '#111111', border: 'none', fontSize: 18, display: 'grid', placeItems: 'center', boxShadow: '0 4px 16px rgba(0,0,0,.15)' }}>◎</button>
       </div>
     </div>
   )

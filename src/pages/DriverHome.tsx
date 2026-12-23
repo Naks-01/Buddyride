@@ -24,9 +24,7 @@ const BLUE = '#0066FF'
 const BLUE_DARK = '#0052CC'
 const CATEGORIES = [
   { id: 'buddy_lite', name: 'Buddy Lite', seats: '2 seats', desc: 'Small car • Cheapest • Base 20 / R6 per km' },
-  // FIXED: Was 4 seats - Buddy Plus = 3 seats
   { id: 'buddy_plus', name: 'Buddy Plus', seats: '3 seats', desc: 'Standard • Most rides • Base 25 / R8 per km' },
-  // FIXED: Was 6-7 seats - Buddy Max = 7 seats
   { id: 'buddy_max', name: 'Buddy Max', seats: '7 seats', desc: 'XL • Groups & luggage • Base 40 / R12 per km' },
 ]
 const MIN_KM = 2
@@ -267,7 +265,6 @@ export function DriverHome({ profile }: { profile: Profile }) {
   })
   async function handlePhoto(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]; if (!file) return
-    // FIXED: Photo swap must un-verify - was keeping driver verified with new face
     if (!confirm('Change profile photo? Your account will go back to pending review and you cannot Go Online until Admin re-approves the new photo.')) { if (e.target) e.target.value = ''; return }
     setUploadingPhoto(true)
     try {
@@ -279,7 +276,6 @@ export function DriverHome({ profile }: { profile: Profile }) {
       const finalUrl = `${data.publicUrl}?t=${Date.now()}`
       const { error: profileError } = await supabase.from('profiles').update({ avatar_url: finalUrl, verification_status: 'pending_verification', is_verified: false } as any).eq('id', profile.id)
       if (profileError) throw profileError
-      // FIXED: Mark profile_photo doc pending so Admin sees it + canGoOnline docs check drops
       try {
         const { data: existing } = await supabase.from('driver_documents').select('id').eq('driver_id', profile.id).or(`doc_type.eq.profile_photo,document_type.eq.profile_photo`).maybeSingle()
         if (existing) await supabase.from('driver_documents').update({ status: 'pending', file_url: `profile-photos:${path}`, document_url: `profile-photos:${path}` } as any).eq('id', existing.id)
@@ -633,59 +629,70 @@ export function DriverHome({ profile }: { profile: Profile }) {
     </div>
   )
   return (
-    <div style={{ height: '100dvh', position: 'relative', overflow: 'hidden', background: THEME_BG }}>
+    <div style={{ height: '100dvh', position: 'relative', overflow: 'hidden', background: '#fff' }}>
       <input ref={fileRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={handlePhoto} />
-      <div style={{ position: 'absolute', top: 56, left: 0, right: 0, bottom: 0 }}>
+      {/* BOLT: MAP IS FULL SCREEN - no header bar */}
+      <div style={{ position: 'absolute', inset: 0 }}>
         <DriverMapboxMap center={location} driverLocation={location || undefined} accuracy={gpsAccuracy} route={route} followDriver={Boolean(ride)} routeColor={BLUE} routeDashed={normalizeRideStatus(ride?.status) === 'accepted' || normalizeRideStatus(ride?.status) === 'driver_assigned'} theme={theme} />
-        {ride && <div role="status" style={{ position: 'absolute', top: 12, left: 12, right: 68, zIndex: 4, padding: '12px 14px', borderRadius: 16, background: BLUE, color: 'white', boxShadow: '0 4px 16px #0004', display: 'flex', gap: 12, alignItems: 'center' }}>
-          <div style={{ width: 42, height: 42, flex: 'none', borderRadius: 12, background: 'rgba(255,255,255,0.2)', display: 'grid', placeItems: 'center', fontSize: 26 }}>{turnArrow}</div>
-          <div style={{ minWidth: 0 }}>
-            <div style={{ fontWeight: 800, fontSize: 15, lineHeight: 1.25 }}>{distanceLabel ? `${distanceLabel} — ` : ''}{instruction}</div>
-            <div style={{ color: '#DCE9FF', fontSize: 12, marginTop: 4 }}>Navigating to {normalizeRideStatus(ride.status) === 'in_progress' ? 'Drop-off' : 'Pickup'}{navigationMetrics ? ` • ${navigationMetrics.distanceKm.toFixed(1)}km • ${Math.max(1, Math.ceil(navigationMetrics.durationMin))} mins` : ''}</div>
+
+        {/* BOLT: Floating top bar - sits ON the map */}
+        <div style={{ position: 'absolute', top: 'calc(env(safe-area-inset-top) + 12px)', left: 12, right: 12, zIndex: 400, display: 'flex', gap: 10, alignItems: 'center' }}>
+          <button onClick={() => setShowMenu(true)} style={{ width: 48, height: 48, borderRadius: '50%', border: 'none', background: '#fff', display: 'grid', placeItems: 'center', fontSize: 20, fontWeight: 800, color: '#111', cursor: 'pointer', boxShadow: '0 4px 16px rgba(0,0,0,0.15)', flexShrink: 0 }}>☰</button>
+          {/* Online pill - Bolt style */}
+          <div style={{ flex: 1, height: 48, borderRadius: 999, background: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, boxShadow: '0 4px 16px rgba(0,0,0,0.15)' }}>
+            <span style={{ width: 10, height: 10, borderRadius: '50%', background: isOnline ? '#12B76A' : '#98A2B3', boxShadow: isOnline ? '0 0 0 4px #12B76A33' : 'none' }} />
+            <span style={{ fontSize: 14, fontWeight: 800, color: '#111' }}>{isOnline ? 'Online' : 'Offline'}</span>
+            <span style={{ fontSize: 12, color: '#667085' }}>• {selectedZones.length ? allZones.find(z => z.id === selectedZones[0])?.name || 'Polokwane' : 'Polokwane'}</span>
           </div>
-          <button onClick={() => setVoiceOn(v => !v)} style={{ marginLeft: 'auto', width: 36, height: 36, flex: 'none', border: 0, borderRadius: 10, background: 'rgba(255,255,255,0.2)', color: 'white', fontSize: 16 }}>{voiceOn ? '🔊' : '🔇'}</button>
-        </div>}
-      </div>
-      <header style={{ position: 'relative', zIndex: 300, display: 'flex', gap: 10, padding: 12, background: THEME_BG, borderBottom: `1px solid ${THEME_BORDER}`, alignItems: 'center' }}>
-        <button onClick={() => setShowMenu(true)} style={{ width: 44, height: 44, borderRadius: '50%', border: `1px solid ${THEME_BORDER}`, background: isDark ? '#1e293b' : '#fff', display: 'grid', placeItems: 'center', fontSize: 20, fontWeight: 800, color: THEME_TEXT, cursor: 'pointer', flexShrink: 0 }}>☰</button>
-        <button onClick={() => go('/driver/bundle')} style={{ flex: 1, borderRadius: 16, padding: '10px 12px', border: `1px solid ${isDark ? '#334155' : '#DBEAFE'}`, background: isDark ? '#1e293b' : '#EFF6FF', cursor: 'pointer', textAlign: 'left' }}>
-          <div style={{ fontSize: 12, fontWeight: 800, color: THEME_TEXT }}>📍 {selectedZones.length ? allZones.find(z => z.id === selectedZones[0])?.name || 'Polokwane' : 'Polokwane'}</div>
-          <div style={{ fontSize: 11, fontWeight: 700, color: BLUE, marginTop: 2 }}>{bundleCredits ?? 0} trips left • {bundleCount} bundles • {CATEGORIES.find(c => c.id === selectedRideType)?.name || 'Buddy Plus'}</div>
-        </button>
-        <button onClick={() => setTheme(isDark ? 'light' : 'dark')} style={{ width: 44, height: 44, borderRadius: '50%', border: `1px solid ${THEME_BORDER}`, background: isDark ? '#1e293b' : '#fff', display: 'grid', placeItems: 'center', fontSize: 18, cursor: 'pointer', flexShrink: 0 }}>{isDark ? '☀️' : '🌙'}</button>
-      </header>
-      {needsFix && (
-        <div onClick={() => setShowFix(true)} style={{ position: 'relative', zIndex: 250, margin: '8px 12px 0', padding: '10px 14px', borderRadius: 999, background: isDark ? '#7F1D1D' : '#FEF3F2', color: isDark ? '#FECACA' : '#B42318', fontSize: 12, fontWeight: 700, border: `1px solid ${isDark ? '#991B1B' : '#FECACA'}`, display: 'flex', justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer' }}>
-          <span>⚠️ Fix: {missingLabels.join(', ')}</span>
-          <span style={{ background: BLUE, color: '#fff', padding: '4px 10px', borderRadius: 999, fontSize: 11 }}>FIX →</span>
+          {/* Earnings pill */}
+          <button onClick={() => setShowEarnings(true)} style={{ height: 48, padding: '0 14px', borderRadius: 999, border: 'none', background: '#111827', color: '#fff', fontWeight: 800, fontSize: 14, cursor: 'pointer', boxShadow: '0 4px 16px rgba(0,0,0,0.25)', whiteSpace: 'nowrap' }}>R{todayEarnings.toFixed(0)}</button>
         </div>
-      )}
+
+        {/* BOLT: Turn-by-turn banner - floating card */}
+        {ride && <div role="status" style={{ position: 'absolute', top: 'calc(env(safe-area-inset-top) + 72px)', left: 12, right: 12, zIndex: 400, padding: '12px 14px', borderRadius: 16, background: '#111827', color: 'white', boxShadow: '0 8px 24px rgba(0,0,0,0.25)', display: 'flex', gap: 12, alignItems: 'center' }}>
+          <div style={{ width: 42, height: 42, flex: 'none', borderRadius: 12, background: 'rgba(255,255,255,0.15)', display: 'grid', placeItems: 'center', fontSize: 26 }}>{turnArrow}</div>
+          <div style={{ minWidth: 0, flex: 1 }}>
+            <div style={{ fontWeight: 800, fontSize: 15, lineHeight: 1.25 }}>{distanceLabel ? `${distanceLabel} — ` : ''}{instruction}</div>
+            <div style={{ color: '#CBD5E1', fontSize: 12, marginTop: 4 }}>Navigating to {normalizeRideStatus(ride.status) === 'in_progress' ? 'Drop-off' : 'Pickup'}{navigationMetrics ? ` • ${navigationMetrics.distanceKm.toFixed(1)}km • ${Math.max(1, Math.ceil(navigationMetrics.durationMin))} mins` : ''}</div>
+          </div>
+          <button onClick={() => setVoiceOn(v => !v)} style={{ width: 36, height: 36, flex: 'none', border: 0, borderRadius: 10, background: 'rgba(255,255,255,0.15)', color: 'white', fontSize: 16 }}>{voiceOn ? '🔊' : '🔇'}</button>
+        </div>}
+
+        {/* BOLT: Fix banner - floating */}
+        {needsFix && (
+          <div onClick={() => setShowFix(true)} style={{ position: 'absolute', top: 'calc(env(safe-area-inset-top) + 72px)', left: 12, right: 12, zIndex: 390, padding: '10px 14px', borderRadius: 999, background: '#FEF3F2', color: '#B42318', fontSize: 12, fontWeight: 700, border: '1px solid #FECACA', display: 'flex', justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer', boxShadow: '0 4px 16px rgba(0,0,0,0.1)' }}>
+            <span>⚠️ Fix: {missingLabels.join(', ')}</span>
+            <span style={{ background: BLUE, color: '#fff', padding: '4px 10px', borderRadius: 999, fontSize: 11 }}>FIX →</span>
+          </div>
+        )}
+      </div>
+
+      {/* BOLT: Bottom card - white rounded, sits on map */}
       <div style={{ position: 'absolute', bottom: 0, left: 0, right: 0, zIndex: 60 }}>
         <BottomSheet snapPoint={sheetSnap} onSnapChange={setSheetSnap} theme={theme}>
           {!ride ? (
-            <div style={{ padding: '0 4px 12px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                  <div style={{ width: 10, height: 10, borderRadius: '50%', background: isOnline ? '#12B76A' : '#98A2B3', boxShadow: isOnline ? '0 0 0 4px #12B76A33' : 'none' }} />
-                  <span style={{ fontSize: 14, fontWeight: 800, color: THEME_TEXT }}>{isOnline ? 'You are ONLINE • Searching...' : 'You are offline'}</span>
+            <div style={{ padding: '4px 4px 16px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
+                <div>
+                  <div style={{ fontSize: 20, fontWeight: 800, color: '#111' }}>{isOnline ? 'You\'re online' : 'You\'re offline'}</div>
+                  <div style={{ fontSize: 13, color: '#667085', marginTop: 2 }}>{isOnline ? 'Waiting for requests...' : 'Go online to receive requests'} • {todayTrips} trips today</div>
                 </div>
-                <span style={{ fontSize: 11, fontWeight: 800, color: THEME_SUB }}>{todayTrips} trips today</span>
-              </div>
-              <div style={{ background: isDark ? '#111a2a' : '#F8FAFC', border: `1px solid ${THEME_BORDER}`, borderRadius: 16, padding: 12, marginBottom: 12 }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <div><div style={{ fontSize: 11, color: THEME_SUB, fontWeight: 700 }}>Today earnings</div><div style={{ fontSize: 22, fontWeight: 800, color: THEME_TEXT }}>R{todayEarnings.toFixed(0)}</div></div>
-                  <div style={{ textAlign: 'right' }}><div style={{ fontSize: 11, color: THEME_SUB, fontWeight: 700 }}>Goal: R{DAILY_GOAL}</div><div style={{ fontSize: 13, fontWeight: 800, color: BLUE }}>{Math.min(100, Math.round(todayEarnings / DAILY_GOAL * 100))}%</div></div>
+                <div style={{ textAlign: 'right' }}>
+                  <div style={{ fontSize: 11, color: '#667085', fontWeight: 700 }}>Today</div>
+                  <div style={{ fontSize: 18, fontWeight: 800, color: '#111' }}>R{todayEarnings.toFixed(0)}</div>
                 </div>
-                <div style={{ height: 6, background: isDark ? '#29364a' : '#E4E7EC', borderRadius: 999, marginTop: 8, overflow: 'hidden' }}><div style={{ width: `${Math.min(100, todayEarnings / DAILY_GOAL * 100)}%`, height: 6, background: BLUE, borderRadius: 999 }} /></div>
-                <div style={{ fontSize: 11, color: THEME_SUB, marginTop: 6 }}>{todayEarnings >= DAILY_GOAL ? '🎉 Goal reached! Keep going!' : `R${Math.max(0, DAILY_GOAL - todayEarnings).toFixed(0)} left to reach your goal`}</div>
               </div>
-              <button onClick={() => { if (!isOnline && bundleCredits === 0 && driverApproved) go('/driver/bundle'); else void toggleOnline() }} disabled={!isOnline && (Boolean(ratingRide) || bundleLoading || !driverApproved || bundleCredits === null || (bundleCredits > 0 && !hasGpsFix))} style={{ width: '100%', minHeight: 56, padding: 16, borderRadius: 100, background: isOnline ? '#EF4444' : BLUE, color: 'white', border: 0, fontWeight: 800, fontSize: 16, cursor: 'pointer', boxShadow: isOnline ? '0 4px 12px rgba(239,68,68,.3)' : '0 4px 12px rgba(0,102,255,.3)' }}>
+              {/* Bolt goal bar - thin */}
+              <div style={{ height: 6, background: '#E4E7EC', borderRadius: 999, overflow: 'hidden', marginBottom: 14 }}><div style={{ width: `${Math.min(100, todayEarnings / DAILY_GOAL * 100)}%`, height: 6, background: BLUE, borderRadius: 999 }} /></div>
+              <div style={{ fontSize: 12, color: '#667085', marginBottom: 16 }}>{todayEarnings >= DAILY_GOAL ? '🎉 Goal reached!' : `R${Math.max(0, DAILY_GOAL - todayEarnings).toFixed(0)} left to reach R${DAILY_GOAL} goal`} • {bundleCredits ?? 0} trips left</div>
+
+              <button onClick={() => { if (!isOnline && bundleCredits === 0 && driverApproved) go('/driver/bundle'); else void toggleOnline() }} disabled={!isOnline && (Boolean(ratingRide) || bundleLoading || !driverApproved || bundleCredits === null || (bundleCredits > 0 && !hasGpsFix))} style={{ width: '100%', minHeight: 56, padding: 16, borderRadius: 999, background: isOnline ? '#111827' : BLUE, color: 'white', border: 0, fontWeight: 800, fontSize: 16, cursor: 'pointer', boxShadow: '0 8px 20px rgba(0,102,255,0.3)' }}>
                 {isOnline ? 'GO OFFLINE' : 'GO ONLINE'}
               </button>
               <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
-                <button onClick={() => go('/driver/bundle')} style={{ flex: 1, padding: 12, borderRadius: 14, border: `1px solid ${THEME_BORDER}`, background: isDark ? '#1e293b' : '#fff', color: THEME_TEXT, fontWeight: 800, fontSize: 12, cursor: 'pointer' }}>📦 Buy Trips</button>
-                <button onClick={() => setShowEarnings(true)} style={{ flex: 1, padding: 12, borderRadius: 14, border: `1px solid ${THEME_BORDER}`, background: isDark ? '#1e293b' : '#fff', color: THEME_TEXT, fontWeight: 800, fontSize: 12, cursor: 'pointer' }}>💰 Earnings</button>
-                <button onClick={() => setShowTrips(true)} style={{ flex: 1, padding: 12, borderRadius: 14, border: `1px solid ${THEME_BORDER}`, background: isDark ? '#1e293b' : '#fff', color: THEME_TEXT, fontWeight: 800, fontSize: 12, cursor: 'pointer' }}>🚕 My Trips</button>
+                <button onClick={() => go('/driver/bundle')} style={{ flex: 1, padding: 12, borderRadius: 999, border: '1px solid #E4E7EC', background: '#fff', color: '#111', fontWeight: 700, fontSize: 13, cursor: 'pointer' }}>📦 Buy Trips</button>
+                <button onClick={() => setShowEarnings(true)} style={{ flex: 1, padding: 12, borderRadius: 999, border: '1px solid #E4E7EC', background: '#fff', color: '#111', fontWeight: 700, fontSize: 13, cursor: 'pointer' }}>💰 Earnings</button>
+                <button onClick={() => setShowTrips(true)} style={{ flex: 1, padding: 12, borderRadius: 999, border: '1px solid #E4E7EC', background: '#fff', color: '#111', fontWeight: 700, fontSize: 13, cursor: 'pointer' }}>🚕 My Trips</button>
               </div>
               {!hasGpsFix && (
                 <div role="status" style={{ marginTop: 10, textAlign: 'center', color: THEME_SUB, fontSize: 12 }}>
@@ -695,22 +702,28 @@ export function DriverHome({ profile }: { profile: Profile }) {
               )}
             </div>
           ) : (
-            <div style={{ padding: '0 4px 12px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between' }}><h3 style={{ margin: 0, fontSize: 20, fontWeight: 800, color: THEME_TEXT }}>R{ride.fare}</h3><span style={{ background: isDark ? '#fff' : '#101828', color: isDark ? '#000' : '#fff', padding: '4px 10px', borderRadius: 99, fontSize: 11, fontWeight: 700 }}>CASH • CARD</span></div>
-              <p style={{ fontSize: 13, color: THEME_SUB, margin: '8px 0' }}>{ride.pickup_address} → {ride.dropoff_address}</p>
-              {routeRemaining && <p style={{ fontSize: 13, color: BLUE, fontWeight: 800, margin: '0 0 8px' }}>About {routeRemaining.distanceKm.toFixed(1)} km • {Math.max(1, Math.ceil(routeRemaining.durationMin))} min remaining</p>}
-              {normalizeRideStatus(ride.status) === 'accepted' && (
-                <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-                  <button type="button" disabled={cancellingRide} onClick={() => setShowCancelReasonSheet(true)} style={{ padding: '12px 14px', border: '1px solid #FECACA', borderRadius: 12, background: isDark ? '#451a1a' : '#FEF2F2', color: '#B42318', fontWeight: 800, opacity: cancellingRide ? 0.6 : 1 }}>Cancel Trip</button>
+            <div style={{ padding: '4px 4px 12px' }}>
+              {/* BOLT: Trip card - passenger + fare big */}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                <div>
+                  <div style={{ fontSize: 28, fontWeight: 800, color: '#111' }}>R{ride.fare}</div>
+                  <div style={{ fontSize: 12, color: '#667085', marginTop: 2 }}>{CATEGORIES.find(c => c.id === normalizeRideStatus(ride.ride_category || (ride as any).ride_type))?.name || 'Buddy Plus'} • {ride.payment_method || 'CASH'}</div>
                 </div>
-              )}
+                <span style={{ background: '#111827', color: '#fff', padding: '6px 12px', borderRadius: 999, fontSize: 11, fontWeight: 700 }}>{normalizeRideStatus(ride.status).toUpperCase()}</span>
+              </div>
+              <div style={{ margin: '14px 0', display: 'grid', gap: 8 }}>
+                <div style={{ display: 'flex', gap: 10 }}><span>🟢</span><span style={{ fontSize: 14, color: '#111', fontWeight: 600 }}>{ride.pickup_address}</span></div>
+                <div style={{ height: 1, background: '#E4E7EC', marginLeft: 22 }} />
+                <div style={{ display: 'flex', gap: 10 }}><span>🔴</span><span style={{ fontSize: 14, color: '#111', fontWeight: 600 }}>{ride.dropoff_address}</span></div>
+              </div>
+              {routeRemaining && <p style={{ fontSize: 13, color: BLUE, fontWeight: 800, margin: '0 0 8px' }}>About {routeRemaining.distanceKm.toFixed(1)} km • {Math.max(1, Math.ceil(routeRemaining.durationMin))} min remaining</p>}
               <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
-                <button onClick={() => setShowChat(true)} aria-label="Chat with passenger" style={{ padding: 12, borderRadius: 100, background: isDark ? '#1e293b' : '#F2F4F7', border: `1px solid ${THEME_BORDER}`, width: 48, height: 48 }}>💬</button>
-                <button onClick={() => void trip.handleTripAction(ride)} disabled={normalizeRideStatus(ride.status) === 'accepted' && !trip.canArrive(ride)} style={{ flex: 1, minHeight: 48, padding: 14, borderRadius: 100, background: normalizeRideStatus(ride.status) === 'accepted' && !trip.canArrive(ride) ? '#98A2B3' : BLUE, color: 'white', border: 0, fontWeight: 800, fontSize: 15 }}>
+                <button onClick={() => setShowChat(true)} aria-label="Chat with passenger" style={{ padding: 12, borderRadius: '50%', background: '#F2F4F7', border: '1px solid #E4E7EC', width: 52, height: 52, fontSize: 20 }}>💬</button>
+                <button onClick={() => void trip.handleTripAction(ride)} disabled={normalizeRideStatus(ride.status) === 'accepted' && !trip.canArrive(ride)} style={{ flex: 1, minHeight: 52, padding: 14, borderRadius: 999, background: normalizeRideStatus(ride.status) === 'accepted' && !trip.canArrive(ride) ? '#98A2B3' : BLUE, color: 'white', border: 0, fontWeight: 800, fontSize: 15 }}>
                   {normalizeRideStatus(ride.status) === 'accepted' ? 'Arrived' : normalizeRideStatus(ride.status) === 'arrived' ? 'Start ride' : normalizeRideStatus(ride.status) === 'in_progress' ? 'Complete ride' : 'Ride update unavailable'}
                 </button>
               </div>
-              {normalizeRideStatus(ride.status) === 'arrived' && <button type="button" onClick={() => setShowCancelReasonSheet(true)} disabled={cancellingRide} style={{ width: '100%', minHeight: 44, marginTop: 10, border: '1px solid #FECACA', borderRadius: 12, background: isDark ? '#451a1a' : '#FEF2F2', color: '#B42318', fontWeight: 800, opacity: cancellingRide ? 0.6 : 1 }}>{cancellingRide ? 'Cancelling…' : 'Cancel Trip'}</button>}
+              {(normalizeRideStatus(ride.status) === 'accepted' || normalizeRideStatus(ride.status) === 'arrived') && <button type="button" onClick={() => setShowCancelReasonSheet(true)} disabled={cancellingRide} style={{ width: '100%', minHeight: 44, marginTop: 10, border: 'none', borderRadius: 999, background: 'transparent', color: '#B42318', fontWeight: 700, opacity: cancellingRide ? 0.6 : 1 }}>{cancellingRide ? 'Cancelling…' : 'Cancel Trip'}</button>}
             </div>
           )}
         </BottomSheet>
