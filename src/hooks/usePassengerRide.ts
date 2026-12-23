@@ -1,4 +1,4 @@
-// src/hooks/usePassengerRide.ts - FULL FIXED - Always saves real TomTom road route
+// src/hooks/usePassengerRide.ts - FULL FIXED - Always saves real TomTom road route + Stars stay on 5
 // Active ride, realtime updates, cancel, rating, driver profile, map route
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { supabase, RIDE_SELECT_COLUMNS, type Profile, type Ride } from '../lib/supabase'
@@ -24,7 +24,7 @@ export function usePassengerRide(profile: Profile, previewRoute: any, onClearTri
   const [cancellingRide, setCancellingRide] = useState(false)
   const [showCancelConfirmation, setShowCancelConfirmation] = useState(false)
   const [searchSec, setSearchSec] = useState(0)
-  const [rating, setRating] = useState(0)
+  const [rating, setRating] = useState(5)
   const [ratingComment, setRatingComment] = useState('')
   const [ratingSubmitting, setRatingSubmitting] = useState(false)
   const [ratingStatus, setRatingStatus] = useState<'idle' | 'checking' | 'available' | 'already_rated' | 'error'>('idle')
@@ -137,7 +137,7 @@ export function usePassengerRide(profile: Profile, previewRoute: any, onClearTri
     setDriverProfile(null)
     setShowCancelConfirmation(false)
     setRideError('')
-    setRating(0)
+    setRating(5)
     setRatingComment('')
     fallbackFetchedForRef.current = null
     setFallbackTripRoute(null)
@@ -183,6 +183,7 @@ export function usePassengerRide(profile: Profile, previewRoute: any, onClearTri
     try { const dismissed = localStorage.getItem('buddyride-dismissed-completed'); if (dismissed === finishedRide.id) return } catch {}
     setCompletedRide(finishedRide)
     setCompletedReceipt(null)
+    setRating(5)
     clearActiveRideState()
     void checkPassengerRating(finishedRide)
   }, [clearActiveRideState, checkPassengerRating])
@@ -246,7 +247,7 @@ export function usePassengerRide(profile: Profile, previewRoute: any, onClearTri
       const oldStatus = prevStatusRef.current
       const newStatus = newRide.status
       if (newStatus === 'cancelled') { playSound('incoming'); handleRideCancelled(newRide as Ride); prevStatusRef.current = newStatus; return }
-      if (newStatus === 'rated') { setCompletedReceipt(newRide as Ride); setCompletedRide(null); clearActiveRideState(); setRating(0); setRatingComment(''); setRatingStatus('already_rated'); prevStatusRef.current = newStatus; return }
+      if (newStatus === 'rated') { setCompletedReceipt(newRide as Ride); setCompletedRide(null); clearActiveRideState(); setRating(5); setRatingComment(''); setRatingStatus('already_rated'); prevStatusRef.current = newStatus; return }
       if (newStatus === 'completed') { prevStatusRef.current = newStatus; handleRideCompleted(newRide as Ride); return }
       if (oldStatus !== newStatus) {
         if (['accepted', 'driver_assigned', 'arrived'].includes(newStatus)) playSound('incoming')
@@ -369,7 +370,6 @@ export function usePassengerRide(profile: Profile, previewRoute: any, onClearTri
 
   const requestRideCancellation = useCallback(() => {
     if (!ride || !['searching', 'accepted', 'arrived'].includes(rideStatus)) return
-    // FIXED: Was Date.parse(created_at) < 180000 (always true, epoch ms). Now: age < 3 mins = instant, else confirm.
     const createdMs = Date.parse(ride.created_at || '')
     const ageMs = Number.isFinite(createdMs) ? Date.now() - createdMs : 0
     const searchingUnderThreeMinutes = rideStatus === 'searching' && ageMs < 3 * 60 * 1000
@@ -382,14 +382,15 @@ export function usePassengerRide(profile: Profile, previewRoute: any, onClearTri
     if (!finishedRide) return
     if (finishedRide.status !== 'completed' || cancelledRideIdRef.current === finishedRide.id) { setRideError('Only completed rides can be rated.'); return }
     if (ratingStatus !== 'available') { setRideError('Rating availability has not been confirmed.'); return }
-    if (rating === 0 || !finishedRide.driver_id) { setRideError('Select a star rating before submitting.'); return }
+    if (!finishedRide.driver_id) { setRideError('Select a star rating before submitting.'); return }
+    if (rating < 1) { setRideError('Select a star rating before submitting.'); return }
     if (rating < 4 && !ratingComment.trim()) { setRideError('Please add a comment for ratings below 4 stars.'); return }
     setRatingSubmitting(true)
     try {
       const { error } = await supabase.rpc('submit_ride_rating', { p_ride_id: finishedRide.id, p_rating: rating, p_comment: ratingComment.trim() || null })
       if (error) throw error
       try { localStorage.setItem('buddyride-dismissed-completed', finishedRide.id) } catch {}
-      setCompletedReceipt(null); setCompletedRide(null); clearActiveRideState(); setRating(0); setRatingComment('')
+      setCompletedReceipt(null); setCompletedRide(null); clearActiveRideState(); setRating(5); setRatingComment('')
     } catch (e) { setRideError('Could not submit rating: ' + errMsg(e)) } finally { setRatingSubmitting(false) }
   }, [completedRide, completedReceipt, ratingStatus, rating, ratingComment, clearActiveRideState])
 

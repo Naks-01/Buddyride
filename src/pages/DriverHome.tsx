@@ -167,7 +167,7 @@ export function DriverHome({ profile }: { profile: Profile }) {
   const [avatarUrl, setAvatarUrl] = useState<string | null>((profile as any).avatar_url || null)
   const [avatarError, setAvatarError] = useState(false)
   const [ratingRide, setRatingRide] = useState<Ride | null>(null)
-  const [passengerRating, setPassengerRating] = useState(0)
+  const [passengerRating, setPassengerRating] = useState(5)
   const [passengerComment, setPassengerComment] = useState('')
   const [ratingBusy, setRatingBusy] = useState(false)
   const [ratingClosing, setRatingClosing] = useState(false)
@@ -226,7 +226,7 @@ export function DriverHome({ profile }: { profile: Profile }) {
     if (!['completed', 'rated'].includes(normalizeRideStatus(completedRide.status)) || (completedRide as any).rated) return
     if (ratingOpenedRef.current === completedRide.id) return
     ratingOpenedRef.current = completedRide.id
-    setRatingRide(completedRide); setPassengerRating(0); setPassengerComment(''); setRatingAvailability('checking'); setRatingCheckError('')
+    setRatingRide(completedRide); setPassengerRating(5); setPassengerComment(''); setRatingAvailability('checking'); setRatingCheckError('')
     const { data: passengerIdentity, error: passengerError } = await supabase.rpc('get_ride_passenger_identity', { p_ride_id: completedRide.id })
     if (passengerError) notifyError(`Could not load passenger details: ${passengerError.message}`)
     const ridePassengerName = completedRide.passenger_name?.trim() || ''
@@ -435,13 +435,13 @@ export function DriverHome({ profile }: { profile: Profile }) {
   async function submitPassengerRating() {
     if (!ratingRide) return
     if (!['completed', 'rated'].includes(normalizeRideStatus(ratingRide.status)) || ratingAvailability !== 'available') { notifyError('Only unrated completed rides can be rated.'); return }
-    if (passengerRating === 0) { notifyError('Select a star rating before submitting.'); return }
+    if (passengerRating < 1) { notifyError('Select a star rating before submitting.'); return }
     if (passengerRating < 4 && !passengerComment.trim()) { notifyError('Add a comment for ratings below 4 stars.'); return }
     setRatingBusy(true)
     try {
       const { error } = await supabase.rpc('submit_ride_rating', { p_ride_id: ratingRide.id, p_rating: passengerRating, p_comment: passengerComment.trim() || null })
       if (error) throw error
-      ratingOpenedRef.current = null; setRatingRide(null); setPassengerRating(0); setPassengerComment('')
+      ratingOpenedRef.current = null; setRatingRide(null); setPassengerRating(5); setPassengerComment('')
     } catch (error) { notifyError(`Could not submit passenger rating: ${error instanceof Error ? error.message : String(error)}`) } finally { setRatingBusy(false) }
   }
   async function closeDriverRating() {
@@ -638,17 +638,14 @@ export function DriverHome({ profile }: { profile: Profile }) {
         {/* BOLT: Floating top bar - sits ON the map */}
         <div style={{ position: 'absolute', top: 'calc(env(safe-area-inset-top) + 12px)', left: 12, right: 12, zIndex: 400, display: 'flex', gap: 10, alignItems: 'center' }}>
           <button onClick={() => setShowMenu(true)} style={{ width: 48, height: 48, borderRadius: '50%', border: 'none', background: '#fff', display: 'grid', placeItems: 'center', fontSize: 20, fontWeight: 800, color: '#111', cursor: 'pointer', boxShadow: '0 4px 16px rgba(0,0,0,0.15)', flexShrink: 0 }}>☰</button>
-          {/* Online pill - Bolt style */}
           <div style={{ flex: 1, height: 48, borderRadius: 999, background: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, boxShadow: '0 4px 16px rgba(0,0,0,0.15)' }}>
             <span style={{ width: 10, height: 10, borderRadius: '50%', background: isOnline ? '#12B76A' : '#98A2B3', boxShadow: isOnline ? '0 0 0 4px #12B76A33' : 'none' }} />
             <span style={{ fontSize: 14, fontWeight: 800, color: '#111' }}>{isOnline ? 'Online' : 'Offline'}</span>
             <span style={{ fontSize: 12, color: '#667085' }}>• {selectedZones.length ? allZones.find(z => z.id === selectedZones[0])?.name || 'Polokwane' : 'Polokwane'}</span>
           </div>
-          {/* Earnings pill */}
           <button onClick={() => setShowEarnings(true)} style={{ height: 48, padding: '0 14px', borderRadius: 999, border: 'none', background: '#111827', color: '#fff', fontWeight: 800, fontSize: 14, cursor: 'pointer', boxShadow: '0 4px 16px rgba(0,0,0,0.25)', whiteSpace: 'nowrap' }}>R{todayEarnings.toFixed(0)}</button>
         </div>
 
-        {/* BOLT: Turn-by-turn banner - floating card */}
         {ride && <div role="status" style={{ position: 'absolute', top: 'calc(env(safe-area-inset-top) + 72px)', left: 12, right: 12, zIndex: 400, padding: '12px 14px', borderRadius: 16, background: '#111827', color: 'white', boxShadow: '0 8px 24px rgba(0,0,0,0.25)', display: 'flex', gap: 12, alignItems: 'center' }}>
           <div style={{ width: 42, height: 42, flex: 'none', borderRadius: 12, background: 'rgba(255,255,255,0.15)', display: 'grid', placeItems: 'center', fontSize: 26 }}>{turnArrow}</div>
           <div style={{ minWidth: 0, flex: 1 }}>
@@ -658,7 +655,6 @@ export function DriverHome({ profile }: { profile: Profile }) {
           <button onClick={() => setVoiceOn(v => !v)} style={{ width: 36, height: 36, flex: 'none', border: 0, borderRadius: 10, background: 'rgba(255,255,255,0.15)', color: 'white', fontSize: 16 }}>{voiceOn ? '🔊' : '🔇'}</button>
         </div>}
 
-        {/* BOLT: Fix banner - floating */}
         {needsFix && (
           <div onClick={() => setShowFix(true)} style={{ position: 'absolute', top: 'calc(env(safe-area-inset-top) + 72px)', left: 12, right: 12, zIndex: 390, padding: '10px 14px', borderRadius: 999, background: '#FEF3F2', color: '#B42318', fontSize: 12, fontWeight: 700, border: '1px solid #FECACA', display: 'flex', justifyContent: 'space-between', alignItems: 'center', cursor: 'pointer', boxShadow: '0 4px 16px rgba(0,0,0,0.1)' }}>
             <span>⚠️ Fix: {missingLabels.join(', ')}</span>
@@ -667,7 +663,6 @@ export function DriverHome({ profile }: { profile: Profile }) {
         )}
       </div>
 
-      {/* BOLT: Bottom card - white rounded, sits on map */}
       <div style={{ position: 'absolute', bottom: 0, left: 0, right: 0, zIndex: 60 }}>
         <BottomSheet snapPoint={sheetSnap} onSnapChange={setSheetSnap} theme={theme}>
           {!ride ? (
@@ -682,7 +677,6 @@ export function DriverHome({ profile }: { profile: Profile }) {
                   <div style={{ fontSize: 18, fontWeight: 800, color: '#111' }}>R{todayEarnings.toFixed(0)}</div>
                 </div>
               </div>
-              {/* Bolt goal bar - thin */}
               <div style={{ height: 6, background: '#E4E7EC', borderRadius: 999, overflow: 'hidden', marginBottom: 14 }}><div style={{ width: `${Math.min(100, todayEarnings / DAILY_GOAL * 100)}%`, height: 6, background: BLUE, borderRadius: 999 }} /></div>
               <div style={{ fontSize: 12, color: '#667085', marginBottom: 16 }}>{todayEarnings >= DAILY_GOAL ? '🎉 Goal reached!' : `R${Math.max(0, DAILY_GOAL - todayEarnings).toFixed(0)} left to reach R${DAILY_GOAL} goal`} • {bundleCredits ?? 0} trips left</div>
 
@@ -703,7 +697,6 @@ export function DriverHome({ profile }: { profile: Profile }) {
             </div>
           ) : (
             <div style={{ padding: '4px 4px 12px' }}>
-              {/* BOLT: Trip card - passenger + fare big */}
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
                 <div>
                   <div style={{ fontSize: 28, fontWeight: 800, color: '#111' }}>R{ride.fare}</div>
@@ -759,8 +752,8 @@ export function DriverHome({ profile }: { profile: Profile }) {
               <div style={{ display: 'flex', justifyContent: 'center', gap: 4, margin: '12px 0' }}>
                 {[1, 2, 3, 4, 5].map(stars => (<button key={stars} onClick={() => setPassengerRating(stars)} aria-label={`${stars} stars`} style={{ minWidth: 44, minHeight: 44, fontSize: 34, color: passengerRating >= stars ? '#F59E0B' : THEME_SUB, background: 'transparent', border: 0 }}>{passengerRating >= stars ? '★' : '☆'}</button>))}
               </div>
-              <textarea value={passengerComment} onChange={event => setPassengerComment(event.target.value)} placeholder={passengerRating > 0 && passengerRating < 4 ? 'Comment required for ratings below 4 stars' : 'Comment (optional)'} style={{ width: '100%', minHeight: 80, boxSizing: 'border-box', padding: 12, borderRadius: 12, background: isDark ? '#0b1120' : '#F2F4F7', color: THEME_TEXT, border: `1px solid ${THEME_BORDER}` }} />
-              <button onClick={() => void submitPassengerRating()} disabled={ratingBusy || passengerRating === 0 || (passengerRating < 4 && !passengerComment.trim())} style={{ width: '100%', minHeight: 48, marginTop: 12, border: 0, borderRadius: 12, background: ratingBusy || passengerRating === 0 || (passengerRating < 4 && !passengerComment.trim()) ? '#98A2B3' : BLUE, color: 'white', fontWeight: 800 }}>{ratingBusy ? 'Submitting…' : passengerRating === 0 ? 'Select Stars' : passengerRating < 4 && !passengerComment.trim() ? 'Add a comment' : 'Submit rating'}</button>
+              <textarea value={passengerComment} onChange={event => setPassengerComment(event.target.value)} placeholder={passengerRating < 4 ? 'Comment required for ratings below 4 stars' : 'Comment (optional)'} style={{ width: '100%', minHeight: 80, boxSizing: 'border-box', padding: 12, borderRadius: 12, background: isDark ? '#0b1120' : '#F2F4F7', color: THEME_TEXT, border: `1px solid ${THEME_BORDER}` }} />
+              <button onClick={() => void submitPassengerRating()} disabled={ratingBusy || (passengerRating < 4 && !passengerComment.trim())} style={{ width: '100%', minHeight: 48, marginTop: 12, border: 0, borderRadius: 12, background: ratingBusy || (passengerRating < 4 && !passengerComment.trim()) ? '#98A2B3' : BLUE, color: 'white', fontWeight: 800 }}>{ratingBusy ? 'Submitting…' : passengerRating < 4 && !passengerComment.trim() ? 'Add a comment' : 'Submit rating'}</button>
             </>}
             <button type="button" onClick={() => void closeDriverRating()} disabled={ratingClosing} style={{ width: '100%', minHeight: 46, marginTop: 12, border: 0, borderRadius: 12, background: BLUE, color: 'white', fontWeight: 800, opacity: ratingClosing ? 0.6 : 1 }}>{ratingClosing ? 'Closing…' : 'Back to Home'}</button>
           </section>
