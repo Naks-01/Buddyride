@@ -131,7 +131,6 @@ export function AdminDashboard({ onBack, onDocs, onAdminModule }: { onBack: () =
         supabase.from('driver_vehicles').update({ is_approved: true, verification_status: 'verified' } as any).eq('driver_id', driverId),
         supabase.from('driver_documents').update({ status: 'VERIFIED', verification_status: 'VERIFIED' } as any).eq('driver_id', driverId).in('status', ['VERIFIED', 'APPROVED', 'verified', 'approved']),
       ])
-      // FIXED: Was only checking p1 - if driver_vehicles update failed, msg still said FIXED but driver still stuck
       if (p1.error) throw p1.error
       if (p2.error) throw new Error(`Vehicle approval failed: ${p2.error.message}`)
       if (p3.error) throw new Error(`Doc normalize failed: ${p3.error.message}`)
@@ -297,9 +296,12 @@ export function AdminDashboard({ onBack, onDocs, onAdminModule }: { onBack: () =
   }
 
   const mapCars = locations.map(l => ({ id: l.driver_id, lat: l.lat, lng: l.lng }))
+  // FIXED: No fake pin when 0 drivers. Was: serviceZoneCenter (Matlala Road pin). Now: null = no center pin, map uses its default Polokwane view.
+  // serviceZoneCenter is still loaded above for future zone display, but NOT used as a pin.
+  void serviceZoneCenter
   const mapCenter: [number, number] | null = mapCars.length
     ? [mapCars[0].lng, mapCars[0].lat]
-    : serviceZoneCenter
+    : null
 
   return <main style={{ minHeight: '100vh', background: bg, color: text, padding: '16px', fontFamily: 'Inter, system-ui' }}>
     <button onClick={onBack} style={{ marginBottom: '12px', background: bg2, color: text, border: `1px solid ${border}`, padding: '8px 14px', borderRadius: 999, fontWeight: 700, cursor: 'pointer' }}>← Admin home</button>
@@ -366,12 +368,12 @@ export function AdminDashboard({ onBack, onDocs, onAdminModule }: { onBack: () =
     <section style={{ ...card, marginTop: '14px' }}>
       <div style={{ display: 'flex', gap: 8, marginBottom: 12, flexWrap: 'wrap', alignItems: 'center' }}>
         <span style={{ padding: '6px 12px', borderRadius: 20, background: BLUE, color: 'white', fontSize: 12, fontWeight: 700 }}>Live Ride Monitoring</span>
-        <span style={{ padding: '6px 12px', borderRadius: 20, background: bg2, color: subText, fontSize: 12, border: `1px solid ${border}` }}>{locations.length} online • {locations.length ? 'live driver center' : 'active service area center'}</span>
+        <span style={{ padding: '6px 12px', borderRadius: 20, background: bg2, color: subText, fontSize: 12, border: `1px solid ${border}` }}>{locations.length} online • {locations.length ? 'live driver center' : 'no drivers online'}</span>
       </div>
       <div style={{ height: '420px', overflow: 'hidden', borderRadius: '10px', background: '#F2F4F7', border: `1px solid ${border}` }}>
         <PassengerTomTomMap center={mapCenter} availableCars={mapCars} theme="light" />
       </div>
-      <p style={{ fontSize: '12px', color: subText }}>Showing {locations.length} online driver location(s). The map centers on a live driver or a configured active service area. Driver bundle usage is determined by the active bundle model.</p>
+      <p style={{ fontSize: '12px', color: subText }}>Showing {locations.length} online driver(s). {locations.length === 0 ? 'No drivers online.' : 'Map centered on live driver.'}</p>
     </section>
 
     <section style={{ ...card, marginTop: '14px' }}>
