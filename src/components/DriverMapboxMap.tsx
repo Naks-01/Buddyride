@@ -107,8 +107,11 @@ export function DriverMapboxMap({ center, driverLocation, accuracy, route, beari
   useEffect(() => { followRef.current = followDriver }, [followDriver])
   useEffect(() => { moveRef.current = onMapMove }, [onMapMove])
   useEffect(() => { bottomRef.current = bottomOffset }, [bottomOffset])
-  // FIXED: top padding 230 on trip so polyline ahead is not hidden under nav banner
-  const padding = () => ({ top: hasRouteRef.current ? 230 : 56, bottom: bottomRef.current, left: 0, right: 0 } as any)
+  // FIXED: driver icon sits LOW on trip, polyline ahead fills screen above him.
+  // Was top:230 bottom:280, which pushed icon up under the nav banner.
+  const padding = () => hasRouteRef.current
+    ? ({ top: 360, bottom: 80, left: 0, right: 0 } as any)
+    : ({ top: 56, bottom: bottomRef.current, left: 0, right: 0 } as any)
 
   const draw = () => {
     const map = mapRef.current; if (!map?.isStyleLoaded()) return
@@ -121,7 +124,6 @@ export function DriverMapboxMap({ center, driverLocation, accuracy, route, beari
     if (!map.getSource('route')) {
       map.addSource('route-outline', { type: 'geojson', data: geo })
       map.addSource('route', { type: 'geojson', data: geo })
-      // FIXED: dark outline + thicker line, was white outline blending into light map
       map.addLayer({ id: 'route-outline', type: 'line', source: 'route-outline', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': '#003B8F', 'line-width': 13 } })
       map.addLayer({ id: 'route', type: 'line', source: 'route', layout: { 'line-join': 'round', 'line-cap': 'round' }, paint: { 'line-color': routeColor || BLUE, 'line-width': 9 } })
     } else {
@@ -219,7 +221,7 @@ export function DriverMapboxMap({ center, driverLocation, accuracy, route, beari
       <div style={{ position: 'absolute', right: 12, bottom: 220, zIndex: 500, display: 'flex', flexDirection: 'column', gap: 8 }}>
         <button onClick={() => mapRef.current?.zoomIn()} style={{ width: 44, height: 44, borderRadius: '50%', background: '#fff', border: 'none', fontSize: 22, boxShadow: '0 4px 16px rgba(0,0,0,.15)' }}>+</button>
         <button onClick={() => mapRef.current?.zoomOut()} style={{ width: 44, height: 44, borderRadius: '50%', background: '#fff', border: 'none', fontSize: 22, boxShadow: '0 4px 16px rgba(0,0,0,.15)' }}>−</button>
-        <button onClick={() => { if (posRef.current) mapRef.current?.easeTo({ center: posRef.current as any, zoom: 16, bearing: hasRoute ? bearingRef.current : 0, pitch: hasRoute ? 45 : 0 }) }} style={{ width: 44, height: 44, borderRadius: '50%', background: '#fff', border: 'none', fontSize: 18, boxShadow: '0 4px 16px rgba(0,0,0,.15)' }}>◎</button>
+        <button onClick={() => { if (posRef.current) mapRef.current?.easeTo({ center: posRef.current as any, zoom: 16, bearing: hasRoute ? bearingRef.current : 0, pitch: hasRoute ? 45 : 0, padding: padding() }) }} style={{ width: 44, height: 44, borderRadius: '50%', background: '#fff', border: 'none', fontSize: 18, boxShadow: '0 4px 16px rgba(0,0,0,.15)' }}>◎</button>
       </div>
     </div>
   )
