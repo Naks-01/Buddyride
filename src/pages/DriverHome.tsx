@@ -161,7 +161,6 @@ export function DriverHome({ profile }: { profile: Profile }) {
   const { bundleCredits, reloadBundle, loading: bundleLoading } = useBundle(profile.id)
   const { missingFields, missingLabels, vehicleOk, reloadVehicle, vehicle } = useVehicleCheck(profile.id) as any
   useDocsCheck(profile.id)
-  // FIX 1: bearing + speedKmh
   const { location: gpsLoc, bearing, speedKmh, lastLoc, accuracy: gpsAccuracy, gpsError, requestLocation } = useDriverLocation(profile.id, isOnline, !!ride)
   const rawLocation = gpsLoc && gpsLoc[0] !== 0 && gpsLoc[1] !== 0 ? gpsLoc : lastLoc.current
   const location = rawLocation ? toLngLat(rawLocation) : null
@@ -340,14 +339,14 @@ export function DriverHome({ profile }: { profile: Profile }) {
     } catch (e) { notifyError(`Could not update availability: ${e instanceof Error ? e.message : String(e)}`) }
   }
   useEffect(() => {
-    if (!isOnline) return
+    if (!isOnline && !ride) return
     const id = window.setInterval(async () => {
       const coords = locationRef.current || lastLoc.current; if (!coords) return
       const norm = toLngLat(coords)!
       await supabase.from('driver_status').upsert({ driver_id:profile.id, lat:norm[1], lng:norm[0], is_online:true, updated_at:new Date().toISOString() }, { onConflict:'driver_id' })
     }, 10000)
     return () => window.clearInterval(id)
-  }, [isOnline, profile.id])
+  }, [isOnline, ride, profile.id])
 
   async function submitPassengerRating() {
     if (!ratingRide || ratingAvailability !== 'available') return
@@ -499,13 +498,12 @@ export function DriverHome({ profile }: { profile: Profile }) {
     <div style={{ height:'100dvh', position:'relative', overflow:'hidden', background:'#fff' }}>
       <input ref={fileRef} type="file" accept="image/*" style={{ display:'none' }} onChange={handlePhoto} />
       <div style={{ position:'absolute', inset:0 }}>
-        {/* FIX 2: bearing + speedKmh passed to map */}
         <DriverMapboxMap center={location} driverLocation={location || undefined} bearing={bearing} speedKmh={speedKmh} accuracy={gpsAccuracy} route={route} followDriver={Boolean(ride)} bottomOffset={ride ? 280 : 320} routeColor={BLUE} routeDashed={normalizeRideStatus(ride?.status) === 'accepted' || normalizeRideStatus(ride?.status) === 'driver_assigned'} theme={theme} />
         <div style={{ position:'absolute', top:'calc(env(safe-area-inset-top) + 12px)', left:12, right:12, zIndex:400, display:'flex', gap:10, alignItems:'center' }}>
           <button onClick={() => setShowMenu(true)} style={{ width:48,height:48,borderRadius:'50%',border:'none',background:'#fff',fontSize:20,fontWeight:800,boxShadow:'0 4px 16px rgba(0,0,0,.15)' }}>☰</button>
           <div style={{ flex:1,height:48,borderRadius:999,background:'#fff',display:'flex',alignItems:'center',justifyContent:'center',gap:8,boxShadow:'0 4px 16px rgba(0,0,0,.15)' }}>
-            <span style={{ width:10,height:10,borderRadius:'50%',background:isOnline?'#12B76A':'#98A2B3' }} />
-            <span style={{ fontWeight:800 }}>{isOnline ? 'Online' : 'Offline'}</span>
+            <span style={{ width:10,height:10,borderRadius:'50%',background:ride?'#F79009':isOnline?'#12B76A':'#98A2B3' }} />
+            <span style={{ fontWeight:800 }}>{ride ? 'On Trip' : isOnline ? 'Online' : 'Offline'}</span>
             <span style={{ fontSize:12,color:'#667085' }}>• {selectedZones.length ? allZones.find(z=>z.id===selectedZones[0])?.name || 'Polokwane' : 'Polokwane'}</span>
           </div>
           <button onClick={() => setShowEarnings(true)} style={{ height:48,padding:'0 14px',borderRadius:999,border:'none',background:'#111827',color:'#fff',fontWeight:800 }}>R{todayEarnings.toFixed(0)}</button>

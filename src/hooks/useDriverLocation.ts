@@ -47,9 +47,10 @@ export function useDriverLocation(driverId: string, isOnline: boolean, hasRide: 
     if (last && !rideRef.current && distM([lng, lat], last) < 10 && now - lastUpload.current < 30000) return
     lastUpload.current = now; lastUploaded.current = [lng, lat]
     const updated_at = new Date().toISOString()
+    const effectiveOnline = onlineRef.current || rideRef.current
     const [a, b] = await Promise.all([
-      supabase.from('driver_locations').upsert({ driver_id: id, lat, lng, is_online: onlineRef.current, updated_at }, { onConflict: 'driver_id' }),
-      supabase.from('driver_status').update({ lat, lng, is_online: onlineRef.current, updated_at }).eq('driver_id', id),
+      supabase.from('driver_locations').upsert({ driver_id: id, lat, lng, is_online: effectiveOnline, updated_at }, { onConflict: 'driver_id' }),
+      supabase.from('driver_status').update({ lat, lng, is_online: effectiveOnline, updated_at }).eq('driver_id', id),
     ])
     if (a.error) console.warn('[GPS] upload failed', a.error.message)
     if (b.error) console.warn('[GPS] status failed', b.error.message)
@@ -119,13 +120,13 @@ export function useDriverLocation(driverId: string, isOnline: boolean, hasRide: 
   }, [])
 
   useEffect(() => {
-    if (isOnline || !driverId || !lastLoc.current) return
+    if (isOnline || hasRide || !driverId || !lastLoc.current) return
     const updated_at = new Date().toISOString()
     void Promise.all([
       supabase.from('driver_locations').upsert({ driver_id: driverId, lat: lastLoc.current[1], lng: lastLoc.current[0], is_online: false, updated_at }, { onConflict: 'driver_id' }),
       supabase.from('driver_status').update({ is_online: false, updated_at }).eq('driver_id', driverId),
     ])
-  }, [isOnline, driverId])
+  }, [isOnline, hasRide, driverId])
 
   return { location, bearing, speedKmh, lastLoc, gpsError, accuracy, permission, requestLocation }
 }
